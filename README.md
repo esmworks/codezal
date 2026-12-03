@@ -11,3 +11,8 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Trademark
+
+The name "Codezal" and the Codezal logo are trademarks of Esmworks and are not licensed under the MIT License.
+Forks and redistributions must use a different name and logo.
