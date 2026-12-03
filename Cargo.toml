@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/codezal"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/esmworks/codezal"
+rust-version = "1.85"
+
+[workspace.dependencies]
+codezal-protocol = { path = "crates/protocol" }
+codezal-exec = { path = "crates/exec" }
+codezal-store = { path = "crates/store" }
+codezal-providers = { path = "crates/providers" }
+codezal-tools = { path = "crates/tools" }
+codezal-core = { path = "crates/core" }
+codezal-client = { path = "crates/client" }
+codezal-tui = { path = "crates/tui" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.29"
+dirs = "6"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

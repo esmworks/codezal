@@ -1,0 +1,279 @@
+//! OpenAI Chat Completions (`POST {base}/chat/completions`, streamed).
+
+use std::collections::BTreeMap;
+
+use futures::StreamExt;
+use serde_json::{json, Value};
+
+use crate::history::{Item, Part};
+use crate::{post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig, ProviderError};
+
+pub struct ChatProvider {
+    pub(crate) cfg: ProviderConfig,
+    pub(crate) http: reqwest::Client,
+}
+
+fn user_content(parts: &[Part]) -> Value {
+    if parts.iter().all(|p| matches!(p, Part::Text { .. })) {
+        return Value::String(crate::history::parts_text(parts));
+    }
+    Value::Array(
+        parts
+            .iter()
+            .map(|p| match p {
+                Part::Text { text } => json!({"type": "text", "text": text}),
+                Part::Image { mime_type, data } => {
+                    json!({"type": "image_url", "image_url": {"url": format!("data:{mime_type};base64,{data}")}})
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Builds the `messages` array. Assistant text and the tool calls after it become one assistant message.
+pub fn messages(req: &ModelRequest) -> Vec<Value> {
+    let mut out = vec![json!({"role": "system", "content": req.system})];
+    let mut pending_assistant: Option<(String, Vec<Value>)> = None;
+    let flush = |out: &mut Vec<Value>, pending: &mut Option<(String, Vec<Value>)>| {
+        if let Some((text, calls)) = pending.take() {
+            let mut m = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text) }});
+            if !calls.is_empty() {
+                m["tool_calls"] = Value::Array(calls);
+            }
+            out.push(m);
+        }
+    };
+    for item in &req.items {
+        match item {
+            Item::Assistant { text } => {
+                flush(&mut out, &mut pending_assistant);
+                pending_assistant = Some((text.clone(), Vec::new()));
+            }
+            Item::ToolCall { call_id, name, arguments } => {
+                let entry = pending_assistant.get_or_insert_with(|| (String::new(), Vec::new()));
+                entry.1.push(json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}));
+            }
+            Item::ToolResult { call_id, output, .. } => {
+                flush(&mut out, &mut pending_assistant);
+                out.push(json!({"role": "tool", "tool_call_id": call_id, "content": output}));
+            }
+            Item::User { content } => {
+                flush(&mut out, &mut pending_assistant);
+                out.push(json!({"role": "user", "content": user_content(content)}));
+            }
+            Item::Summary { text } => {
+                flush(&mut out, &mut pending_assistant);
+                out.push(json!({"role": "user", "content": format!("Summary of the earlier conversation:\n{text}")}));
+            }
+        }
+    }
+    flush(&mut out, &mut pending_assistant);
+    out
+}
+
+pub fn body(req: &ModelRequest) -> Value {
+    let mut b = json!({
+        "model": req.model,
+        "messages": messages(req),
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "max_tokens": req.max_tokens,
+    });
+    if !req.tools.is_empty() {
+        b["tools"] = Value::Array(
+            req.tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+                .collect(),
+        );
+    }
+    b
+}
+
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+/// Folds streamed chunks into events. Tool calls are emitted whole when the stream reports its finish reason
+/// or ends.
+#[derive(Default)]
+pub struct ChatDecoder {
+    calls: BTreeMap<u64, PartialCall>,
+    finish: Option<FinishReason>,
+    done: bool,
+}
+
+impl ChatDecoder {
+    pub fn feed(&mut self, data: &str) -> Result<Vec<ModelEvent>, ProviderError> {
+        let mut out = Vec::new();
+        if data.trim() == "[DONE]" {
+            out.extend(self.finish());
+            return Ok(out);
+        }
+        let v: Value = serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("{e}: {data}")))?;
+        if let Some(err) = v.get("error") {
+            return Err(ProviderError::Http { status: 500, message: err.get("message").and_then(Value::as_str).unwrap_or("stream error").into() });
+        }
+        if let Some(choice) = v.get("choices").and_then(|c| c.get(0)) {
+            let delta = &choice["delta"];
+            for key in ["reasoning_content", "reasoning"] {
+                if let Some(t) = delta.get(key).and_then(Value::as_str) {
+                    if !t.is_empty() {
+                        out.push(ModelEvent::ReasoningDelta(t.into()));
+                    }
+                }
+            }
+            if let Some(t) = delta.get("content").and_then(Value::as_str) {
+                if !t.is_empty() {
+                    out.push(ModelEvent::TextDelta(t.into()));
+                }
+            }
+            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                for c in calls {
+                    let index = c.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    let p = self.calls.entry(index).or_default();
+                    if let Some(id) = c.get("id").and_then(Value::as_str) {
+                        p.id = id.into();
+                    }
+                    if let Some(n) = c.pointer("/function/name").and_then(Value::as_str) {
+                        p.name.push_str(n);
+                    }
+                    if let Some(a) = c.pointer("/function/arguments").and_then(Value::as_str) {
+                        p.args.push_str(a);
+                    }
+                }
+            }
+            if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+                self.finish = Some(match fr {
+                    "tool_calls" | "function_call" => FinishReason::ToolCalls,
+                    "length" => FinishReason::Length,
+                    "content_filter" => FinishReason::Refusal,
+                    _ => FinishReason::Stop,
+                });
+            }
+        }
+        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            out.push(ModelEvent::Usage {
+                input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+                output_tokens: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn finish(&mut self) -> Vec<ModelEvent> {
+        if self.done {
+            return Vec::new();
+        }
+        self.done = true;
+        let mut out = Vec::new();
+        let calls = std::mem::take(&mut self.calls);
+        let had_calls = !calls.is_empty();
+        for (i, c) in calls {
+            let call_id = if c.id.is_empty() { format!("call_{i}") } else { c.id };
+            let arguments = if c.args.trim().is_empty() { "{}".to_string() } else { c.args };
+            out.push(ModelEvent::ToolCall { call_id, name: c.name, arguments });
+        }
+        let reason = match self.finish {
+            Some(r) => r,
+            None if had_calls => FinishReason::ToolCalls,
+            None => FinishReason::Stop,
+        };
+        out.push(ModelEvent::Finished(if had_calls { FinishReason::ToolCalls } else { reason }));
+        out
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ChatProvider {
+    async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
+        let url = crate::join(&self.cfg.base_url, "chat/completions");
+        let resp = post_json(&self.http, &url, &self.cfg.headers, &body(req)).await?;
+        let events = sse::events(Box::pin(resp.bytes_stream()));
+        let stream = futures::stream::unfold(
+            (Box::pin(events), ChatDecoder::default(), std::collections::VecDeque::new()),
+            |(mut events, mut dec, mut queue)| async move {
+                loop {
+                    if let Some(ev) = queue.pop_front() {
+                        return Some((Ok(ev), (events, dec, queue)));
+                    }
+                    if dec.done {
+                        return None;
+                    }
+                    match events.next().await {
+                        Some(Ok(ev)) => match dec.feed(&ev.data) {
+                            Ok(evs) => queue.extend(evs),
+                            Err(e) => {
+                                dec.done = true;
+                                return Some((Err(e), (events, dec, queue)));
+                            }
+                        },
+                        Some(Err(e)) => {
+                            dec.done = true;
+                            return Some((Err(ProviderError::Network(e.to_string())), (events, dec, queue)));
+                        }
+                        None => queue.extend(dec.finish()),
+                    }
+                }
+            },
+        );
+        Ok(Box::pin(stream))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ToolSpec;
+
+    fn req(items: Vec<Item>) -> ModelRequest {
+        ModelRequest { model: "m".into(), system: "sys".into(), items, tools: vec![], max_tokens: 100 }
+    }
+
+    #[test]
+    fn groups_text_and_tool_calls_into_one_assistant_message() {
+        let r = req(vec![
+            Item::user_text("run it"),
+            Item::Assistant { text: "Running.".into() },
+            Item::ToolCall { call_id: "c1".into(), name: "shell".into(), arguments: "{\"command\":\"ls\"}".into() },
+            Item::ToolResult { call_id: "c1".into(), output: "a\n".into(), is_error: false },
+        ]);
+        let m = messages(&r);
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[2]["role"], "assistant");
+        assert_eq!(m[2]["content"], "Running.");
+        assert_eq!(m[2]["tool_calls"][0]["function"]["name"], "shell");
+        assert_eq!(m[3]["role"], "tool");
+    }
+
+    #[test]
+    fn tool_definitions_use_function_shape() {
+        let mut r = req(vec![Item::user_text("x")]);
+        r.tools.push(ToolSpec { name: "shell".into(), description: "d".into(), parameters: json!({"type":"object"}) });
+        assert_eq!(body(&r)["tools"][0]["function"]["name"], "shell");
+    }
+
+    #[test]
+    fn decodes_streamed_tool_call() {
+        let mut d = ChatDecoder::default();
+        let mut evs = vec![];
+        for line in [
+            r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"Running it."},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":"}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#,
+            "[DONE]",
+        ] {
+            evs.extend(d.feed(line).unwrap());
+        }
+        assert_eq!(evs[0], ModelEvent::TextDelta("Running it.".into()));
+        assert!(evs.contains(&ModelEvent::ToolCall { call_id: "call_1".into(), name: "shell".into(), arguments: "{\"command\":\"ls\"}".into() }));
+        assert!(evs.contains(&ModelEvent::Usage { input_tokens: 10, output_tokens: 3 }));
+        assert_eq!(evs.last(), Some(&ModelEvent::Finished(FinishReason::ToolCalls)));
+    }
+}

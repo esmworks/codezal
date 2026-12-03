@@ -1,0 +1,19 @@
+[package]
+name = "codezal-providers"
+description = "Model provider clients for Codezal: Chat Completions, Responses and Anthropic Messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+async-trait = "0.1"
+bytes = "1"

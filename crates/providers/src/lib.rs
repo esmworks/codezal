@@ -1,0 +1,257 @@
+//! Model provider clients.
+//!
+//! Each client takes a [`ModelRequest`] built from Codezal's own history and streams [`ModelEvent`]s back.
+//! Secrets (API keys, extra headers) live only in [`ProviderConfig`] in memory.
+
+pub mod anthropic;
+pub mod chat;
+pub mod history;
+pub mod responses;
+pub mod sse;
+
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use history::{Item, Part};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApiType {
+    /// OpenAI Chat Completions, which most OpenAI-compatible endpoints serve.
+    Chat,
+    /// OpenAI Responses.
+    Responses,
+    /// Anthropic Messages.
+    Anthropic,
+}
+
+impl ApiType {
+    /// Maps ACP's `apiType` values. `openai` means Chat Completions, the widest-supported OpenAI dialect;
+    /// the Responses API is asked for with `_openai-responses`.
+    pub fn from_acp(s: &str) -> Option<ApiType> {
+        match s {
+            "openai" | "_openai-chat" | "chat" => Some(ApiType::Chat),
+            "_openai-responses" | "responses" => Some(ApiType::Responses),
+            "anthropic" => Some(ApiType::Anthropic),
+            _ => None,
+        }
+    }
+    pub fn as_acp(self) -> &'static str {
+        match self {
+            ApiType::Chat => "openai",
+            ApiType::Responses => "_openai-responses",
+            ApiType::Anthropic => "anthropic",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub api: ApiType,
+    pub base_url: String,
+    /// Sent with every request; holds the credential.
+    pub headers: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values are secrets; only their names are printed.
+        f.debug_struct("ProviderConfig")
+            .field("id", &self.id)
+            .field("api", &self.api)
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl ProviderConfig {
+    /// A config whose only credential is an API key, put in the header the API expects.
+    pub fn with_key(id: &str, api: ApiType, base_url: &str, key: &str) -> Self {
+        let mut headers = BTreeMap::new();
+        match api {
+            ApiType::Anthropic => {
+                headers.insert("x-api-key".into(), key.into());
+            }
+            _ => {
+                headers.insert("Authorization".into(), format!("Bearer {key}"));
+            }
+        }
+        ProviderConfig { id: id.into(), api, base_url: base_url.trim_end_matches('/').into(), headers }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments object.
+    pub parameters: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelRequest {
+    pub model: String,
+    pub system: String,
+    pub items: Vec<Item>,
+    pub tools: Vec<ToolSpec>,
+    pub max_tokens: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishReason {
+    Stop,
+    ToolCalls,
+    Length,
+    Refusal,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelEvent {
+    TextDelta(String),
+    ReasoningDelta(String),
+    /// A complete tool call; emitted once its arguments are fully streamed.
+    ToolCall { call_id: String, name: String, arguments: String },
+    Usage { input_tokens: u64, output_tokens: u64 },
+    Finished(FinishReason),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ProviderError {
+    #[error("the provider rejected the credentials (HTTP {status}): {message}")]
+    Auth { status: u16, message: String },
+    #[error("HTTP {status}: {message}")]
+    Http { status: u16, message: String },
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("unexpected response: {0}")]
+    Protocol(String),
+}
+
+impl ProviderError {
+    fn retryable(&self) -> bool {
+        match self {
+            ProviderError::Network(_) => true,
+            ProviderError::Http { status, .. } => *status == 429 || *status == 408 || *status >= 500,
+            _ => false,
+        }
+    }
+}
+
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ProviderError>> + Send>>;
+
+#[async_trait::async_trait]
+pub trait Provider: Send + Sync {
+    async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError>;
+}
+
+/// Builds the client for `cfg`.
+pub fn make_provider(cfg: ProviderConfig, http: reqwest::Client) -> Arc<dyn Provider> {
+    match cfg.api {
+        ApiType::Chat => Arc::new(chat::ChatProvider { cfg, http }),
+        ApiType::Responses => Arc::new(responses::ResponsesProvider { cfg, http }),
+        ApiType::Anthropic => Arc::new(anthropic::AnthropicProvider { cfg, http }),
+    }
+}
+
+/// HTTP client shared by providers. No overall timeout, since streams can run long; connecting is bounded.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .user_agent(concat!("codezal/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("HTTP client")
+}
+
+const RETRIES: u32 = 3;
+
+/// Sends a JSON POST and returns the response once the status is a success, retrying network errors, 408,
+/// 429 and 5xx. 401 and 403 are returned at once as [`ProviderError::Auth`]: retrying a rejected key only
+/// delays telling the user.
+pub(crate) async fn post_json(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: &Value,
+) -> Result<reqwest::Response, ProviderError> {
+    let mut attempt = 0;
+    loop {
+        let mut req = http.post(url).json(body).header("accept", "text/event-stream");
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let result: Result<(), (ProviderError, Option<Duration>)> = match req.send().await {
+            Err(e) => Err((ProviderError::Network(e.to_string()), None)),
+            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let retry_after = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(Duration::from_secs);
+                let text = resp.text().await.unwrap_or_default();
+                let message = error_message(&text);
+                let err = if status == 401 || status == 403 {
+                    ProviderError::Auth { status, message }
+                } else {
+                    ProviderError::Http { status, message }
+                };
+                Err((err, retry_after))
+            }
+        };
+        let (err, retry_after) = result.unwrap_err();
+        attempt += 1;
+        if !err.retryable() || attempt >= RETRIES {
+            return Err(err);
+        }
+        let wait = retry_after.unwrap_or(Duration::from_millis(500 * 2u64.pow(attempt - 1))).min(Duration::from_secs(20));
+        tracing::warn!("provider request failed ({err}); retrying in {wait:?}");
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Pulls a readable message out of an error body, which is usually `{"error":{"message":...}}`.
+fn error_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("error"))
+                .and_then(|m| m.as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| body.chars().take(500).collect())
+}
+
+/// Joins a base URL and a path without doubling or dropping the slash.
+pub(crate) fn join(base: &str, path: &str) -> String {
+    format!("{}/{}", base.trim_end_matches('/'), path.trim_start_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_hides_header_values() {
+        let c = ProviderConfig::with_key("p", ApiType::Chat, "http://x/v1/", "sk-secret");
+        let s = format!("{c:?}");
+        assert!(!s.contains("sk-secret"));
+        assert_eq!(c.base_url, "http://x/v1");
+    }
+
+    #[test]
+    fn reads_error_messages() {
+        assert_eq!(error_message(r#"{"error":{"message":"bad key"}}"#), "bad key");
+        assert_eq!(error_message("plain"), "plain");
+    }
+}

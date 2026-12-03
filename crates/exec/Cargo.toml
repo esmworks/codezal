@@ -1,0 +1,17 @@
+[package]
+name = "codezal-exec"
+description = "Runs shell commands for Codezal in their own process groups and cleans them up"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
