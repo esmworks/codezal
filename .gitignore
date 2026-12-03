@@ -1,7 +1,7 @@
-# Local working notes; they stay out of the repository.
+# Local working notes (PRD, task list, everything under docs/); they stay out of the repository.
 /PRD.md
 /TASKS.md
-/docs/notes/
+/docs/
 
 /target/
 node_modules/
