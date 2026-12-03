@@ -1,0 +1,9 @@
+# Local working notes; they stay out of the repository.
+/PRD.md
+/TASKS.md
+/docs/notes/
+
+/target/
+node_modules/
+.DS_Store
+.env
