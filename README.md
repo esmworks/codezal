@@ -10,4 +10,4 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 
 ## License
 
-MIT (the license file is added with the first code).
+MIT, see [LICENSE](LICENSE).
