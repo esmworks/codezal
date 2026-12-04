@@ -1277,7 +1277,11 @@ mod tests {
 
     #[test]
     fn home_is_written_as_tilde() {
-        let home = std::env::var("HOME").unwrap();
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|h| !h.is_empty())
+            .unwrap();
         assert_eq!(home_relative(&format!("{home}/x/y")), "~/x/y");
         assert_eq!(home_relative(&home), "~");
         assert_eq!(

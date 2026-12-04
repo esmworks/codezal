@@ -40,3 +40,20 @@ jobs:
       # The end-to-end tests drive `codezal acp` and the terminal UI against the scripted providers in
       # tools/acp-record, so they need python3.
       - run: cargo test --workspace
+
+  # Windows has code of its own: commands run in job objects through Git for Windows' bash (preinstalled on the
+  # runner), and drive paths need their own checks. The end-to-end tests drive codezal from Python scripts that
+  # use Unix terminals and signals, so here only the crates' own tests run.
+  windows:
+    runs-on: windows-latest
+    steps:
+      # Test fixtures are compared byte for byte; a checkout with CRLF line ends would not match them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --lib
+      - run: cargo run -p codezal -- --version

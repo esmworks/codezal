@@ -401,6 +401,56 @@ mod tests {
         );
     }
 
+    /// On Windows the job object has to take the background child down with the shell.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn timeout_kills_the_whole_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pid");
+        // Git Bash numbers its processes itself; /proc/<pid>/winpid holds the Windows process id.
+        let cmd = format!(
+            "sleep 30 & sleep 0.5; cat /proc/$!/winpid > '{}'; wait",
+            marker.display().to_string().replace('\\', "/")
+        );
+        let r = run(
+            spec(&cmd, dir.path(), Duration::from_secs(3)),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.outcome, Outcome::TimedOut);
+        let pid: u32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !process_running(pid),
+            "background sleep survived the timeout"
+        );
+    }
+
+    #[cfg(windows)]
+    fn process_running(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: plain Win32 calls; the handle is closed again.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(process, &mut code) != 0;
+            CloseHandle(process);
+            ok && code == STILL_ACTIVE as u32
+        }
+    }
+
     #[tokio::test]
     async fn cancel_stops_a_running_command() {
         let dir = tempfile::tempdir().unwrap();

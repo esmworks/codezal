@@ -838,6 +838,7 @@ mod tests {
     fn a_relative_cwd_is_refused() {
         assert!(absolute_cwd("work").is_err());
         assert!(absolute_cwd("").is_err());
-        assert!(absolute_cwd("/work").is_ok());
+        let absolute = if cfg!(windows) { r"C:\work" } else { "/work" };
+        assert!(absolute_cwd(absolute).is_ok());
     }
 }
