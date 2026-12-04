@@ -271,18 +271,21 @@ async fn handle(
         method::SESSION_NEW => {
             let req: NewSessionRequest = parse(params)?;
             let cwd = absolute_cwd(&req.cwd)?;
+            let instructions = client_instructions(req.meta.as_ref())?;
             let id = uuid::Uuid::new_v4().to_string();
             engine
                 .store
                 .create(&id, &cwd, None, None)
                 .map_err(|e| RpcError::internal(format!("{e:#}")))?;
-            let s = Arc::new(Session::new(
+            let mut s = Session::new(
                 id.clone(),
                 cwd,
                 vec![],
                 None,
                 engine.config.default_mode.clone(),
-            ));
+            );
+            s.instructions = instructions;
+            let s = Arc::new(s);
             s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
             let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
             problems.extend(connect_mcp(engine, &s, &servers).await);
@@ -457,7 +460,7 @@ fn initialize() -> Value {
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
             "providers": {},
-            "_meta": {"steering": {"supported": true}}
+            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true}}
         },
         "agentInfo": {"name": "codezal", "title": "Codezal", "version": env!("CARGO_PKG_VERSION")},
         "authMethods": []
@@ -506,6 +509,7 @@ async fn open_session(
 ) -> Result<(Arc<Session>, Vec<usize>, Vec<String>), RpcError> {
     // Checked first, as `session/new` does, so a malformed request leaves an open session as it was.
     let cwd = absolute_cwd(&req.cwd)?;
+    let instructions = client_instructions(req.meta.as_ref())?;
     if let Some(s) = engine.session(&req.session_id) {
         if s.is_running() {
             return Err(RpcError::invalid_request(
@@ -547,6 +551,7 @@ async fn open_session(
     );
     s.parent = parent;
     s.agent = agent;
+    s.instructions = instructions;
     let s = Arc::new(s);
     // Subagents do not start subagents, even when opened on their own.
     if s.parent.is_none() {
@@ -557,6 +562,23 @@ async fn open_session(
     crate::subagent::narrow(&s);
     engine.insert_session(s.clone());
     Ok((s, skipped, problems))
+}
+
+/// The instructions a client gives for a session's system prompt in `_meta.codezal.instructions`; `None` when
+/// there are none or they are blank. ACP has no field for them, and writing them into the working folder as an
+/// `AGENTS.md` would change the user's files and reach every other program that reads that folder.
+fn client_instructions(meta: Option<&Value>) -> Result<Option<String>, RpcError> {
+    match meta
+        .and_then(|m| m.get("codezal"))
+        .and_then(|c| c.get("instructions"))
+    {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(RpcError::invalid_params(
+            "_meta.codezal.instructions must be a string",
+        )),
+    }
 }
 
 /// Puts the MCP servers left out (from the config file, or that did not connect) in the response's `_meta`, where
@@ -747,6 +769,30 @@ mod tests {
         assert_eq!(ok.unwrap(), 1);
         let failed: Result<u8, RpcError> = answered(async { panic!("a bug") }).await;
         assert_eq!(failed.unwrap_err().code, -32603);
+    }
+
+    #[test]
+    fn a_client_gives_instructions_in_meta() {
+        let meta = |v: Value| json!({ "codezal": { "instructions": v } });
+        assert_eq!(
+            client_instructions(Some(&meta(json!("Answer in Turkish.")))).unwrap(),
+            Some("Answer in Turkish.".to_string())
+        );
+        assert_eq!(
+            client_instructions(Some(&meta(json!("  \n")))).unwrap(),
+            None
+        );
+        assert_eq!(client_instructions(Some(&meta(Value::Null))).unwrap(), None);
+        assert_eq!(
+            client_instructions(Some(&json!({ "other": 1 }))).unwrap(),
+            None
+        );
+        assert_eq!(client_instructions(None).unwrap(), None);
+        assert!(client_instructions(Some(&meta(json!(["a"])))).is_err());
+        assert_eq!(
+            initialize()["agentCapabilities"]["_meta"]["codezal"]["instructions"],
+            json!(true)
+        );
     }
 
     #[test]

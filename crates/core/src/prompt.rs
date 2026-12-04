@@ -335,6 +335,15 @@ pub fn system_prompt(cwd: &Path, home: &Path) -> String {
     system_prompt_in(cwd, home, user_home().as_deref())
 }
 
+/// Adds the instructions the client gave when it opened the session. They go last, after the instruction files:
+/// the program driving codezal knows its own task best. They are not cut as files are, since the client chose
+/// them and a cut would drop part of what it asked for.
+pub fn add_client_instructions(prompt: &mut String, text: &str) {
+    prompt.push_str("\n# Instructions from the client that opened this session\n");
+    prompt.push_str(text.trim_end());
+    prompt.push('\n');
+}
+
 /// Expands `/skill:<name> [request]` into the skill's text followed by the request, so the model gets the skill
 /// as if the user had pasted it. `None` when `text` is not a skill command; an error when there is no such skill.
 pub fn expand_skill_command(text: &str, skills: &[Skill]) -> Option<Result<String, String>> {
@@ -531,5 +540,16 @@ mod tests {
             .unwrap()
             .is_err());
         assert_eq!(skill_commands(&skills)[0]["name"], "skill:deploy");
+    }
+
+    #[test]
+    fn the_clients_instructions_come_after_the_instruction_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, cwd) = (tmp.path().join("h"), tmp.path().join("w"));
+        write(&cwd.join("AGENTS.md"), "PROJECT");
+        let mut p = system_prompt_in(&cwd, &home, None);
+        add_client_instructions(&mut p, "CLIENT\n\n");
+        assert!(p.find("PROJECT").unwrap() < p.find("CLIENT").unwrap());
+        assert!(p.ends_with("# Instructions from the client that opened this session\nCLIENT\n"));
     }
 }
