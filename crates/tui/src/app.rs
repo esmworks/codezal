@@ -90,8 +90,15 @@ enum Done {
     Prompt(Result<Value, RpcError>),
     /// The answer to adding a message to the running turn, with the message.
     Steer(String, Result<Value, RpcError>),
-    /// A session opened, with why it could not be put in the mode the one before was in.
-    Loaded(String, Result<Value, RpcError>, Option<String>),
+    /// A session opened, or failed to.
+    Loaded {
+        id: String,
+        r: Result<Value, RpcError>,
+        /// Why it could not be put in the mode the one before was in.
+        mode_error: Option<String>,
+        /// The session left, to go back to if this one did not open.
+        back: Option<Previous>,
+    },
     /// Sessions for the picker: of every folder, or of this one.
     Listed(bool, Result<Value, RpcError>),
     Deleted(String, Result<Value, RpcError>),
@@ -127,9 +134,22 @@ fn mode_to_keep<'a>(before: &'a str, now: &str) -> Option<&'a str> {
     (!before.is_empty() && before != now).then_some(before)
 }
 
-/// The session to close after /clear or opening another: the one left, unless there was none or it is the one
-/// now open (opening the same session again).
-fn session_to_close(leaving: Option<String>, now: Option<&str>) -> Option<String> {
+/// What the transcript showed of a session left for another.
+struct Previous {
+    id: String,
+    entries: Vec<Entry>,
+    title: Option<String>,
+}
+
+/// The session to go back to when `failed` did not open: the one left for it, unless another was chosen since
+/// (`now` is no longer `failed`), since that later choice is the one to keep.
+fn back_to(back: Option<Previous>, failed: &str, now: Option<&str>) -> Option<Previous> {
+    back.filter(|_| now == Some(failed))
+}
+
+/// The session left by /clear or by opening another, unless there was none or it is the one now open (opening
+/// the same session again). It is closed once the other has opened, and gone back to if that fails.
+fn session_left(leaving: Option<String>, now: Option<&str>) -> Option<String> {
     leaving.filter(|id| Some(id.as_str()) != now)
 }
 
@@ -718,10 +738,13 @@ impl App {
     fn load(&mut self, id: String) {
         let leaving = self.session.clone();
         let mode = self.mode.clone();
-        self.entries = vec![Entry::Banner];
+        let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
+        let title = self.title.take();
+        // What to show again if `id` does not open: the session left stays open in the agent until then.
+        let back =
+            session_left(leaving.clone(), Some(&id)).map(|id| Previous { id, entries, title });
         self.pending = None;
         self.session = Some(id.clone());
-        self.title = None;
         self.scroll_up.set(0);
         let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
         tokio::spawn(async move {
@@ -749,13 +772,18 @@ impl App {
                         Err(e) => mode_error = Some(format!("not {mode}: {}", error_text(&e))),
                     }
                 }
-                if let Some(old) = session_to_close(leaving, Some(&id)) {
+                if let Some(old) = session_left(leaving, Some(&id)) {
                     let _ = client
                         .request(method::SESSION_CLOSE, json!({"sessionId": old}))
                         .await;
                 }
             }
-            let _ = tx.send(Done::Loaded(id, r, mode_error));
+            let _ = tx.send(Done::Loaded {
+                id,
+                r,
+                mode_error,
+                back,
+            });
         });
     }
 
@@ -926,7 +954,7 @@ impl App {
                     return;
                 }
                 if cmd == "/clear" {
-                    if let Some(old) = session_to_close(leaving, self.session.as_deref()) {
+                    if let Some(old) = session_left(leaving, self.session.as_deref()) {
                         self.close_session(old);
                     }
                     self.info("new session; the last one is closed, and /sessions opens it again");
@@ -1801,7 +1829,12 @@ impl App {
                     self.steer_failed(text, &e);
                 }
             }
-            Done::Loaded(id, r, mode_error) => match r {
+            Done::Loaded {
+                id,
+                r,
+                mode_error,
+                back,
+            } => match r {
                 Ok(v) => {
                     self.apply_state(&v);
                     self.info(format!("session {id}"));
@@ -1810,8 +1843,21 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    self.session = None;
-                    self.error(format!("cannot open {id}: {}", error_text(&e)));
+                    let why = format!("cannot open {id}: {}", error_text(&e));
+                    match back_to(back, &id, self.session.as_deref()) {
+                        Some(p) => {
+                            self.session = Some(p.id);
+                            self.entries = p.entries;
+                            self.title = p.title;
+                            self.error(format!("{why}; back in the session before"));
+                        }
+                        None => {
+                            if self.session.as_deref() == Some(id.as_str()) {
+                                self.session = None;
+                            }
+                            self.error(why);
+                        }
+                    }
                 }
             },
             Done::Checkpoints(r) => {
@@ -2265,11 +2311,30 @@ mod tests {
     #[test]
     fn the_session_left_is_closed_and_never_the_one_opened() {
         assert_eq!(
-            session_to_close(Some("old".into()), Some("new")),
+            session_left(Some("old".into()), Some("new")),
             Some("old".into())
         );
-        assert_eq!(session_to_close(None, Some("new")), None);
-        assert_eq!(session_to_close(Some("same".into()), Some("same")), None);
+        assert_eq!(session_left(None, Some("new")), None);
+        assert_eq!(session_left(Some("same".into()), Some("same")), None);
+    }
+
+    #[test]
+    fn a_session_that_does_not_open_goes_back_to_the_one_before() {
+        let before = || {
+            Some(Previous {
+                id: "old".into(),
+                entries: vec![Entry::Banner, Entry::User("hi".into())],
+                title: Some("Old".into()),
+            })
+        };
+        let p = back_to(before(), "new", Some("new")).unwrap();
+        assert_eq!(p.id, "old");
+        assert_eq!(p.entries.len(), 2);
+        assert_eq!(p.title.as_deref(), Some("Old"));
+        // Another session was chosen while this one was opening: that one stays.
+        assert!(back_to(before(), "new", Some("other")).is_none());
+        // Nothing to go back to: the first session at start, or the same one opened again.
+        assert!(back_to(None, "new", Some("new")).is_none());
     }
 
     #[test]
