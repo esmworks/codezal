@@ -80,7 +80,9 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   headers stay in memory. A session that stopped while a tool ran gets a placeholder result for that call when it
   is opened again.
 - **Commands** run in their own process group with secrets removed from their environment (variables that look
-  like keys, tokens or passwords). If Codezal is killed, a small watchdog process stops the commands it started.
+  like keys, tokens or passwords). `GITHUB_TOKEN` and `GH_TOKEN` are among them, so a tool such as `gh` uses the
+  login it stored itself (`gh auth login`). If Codezal is killed, a small watchdog process stops the commands it
+  started.
 - **Instructions.** Each folder from the repository root down to the working folder contributes its `AGENTS.md`, or
   its `CLAUDE.md` if it has no `AGENTS.md` (outside a repository, only the working folder's own). The global file is
   `~/.codezal/AGENTS.md`, or `~/.claude/CLAUDE.md` without one. When the agent reads a file in a subfolder, that

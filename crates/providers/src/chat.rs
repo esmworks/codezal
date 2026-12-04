@@ -35,7 +35,11 @@ fn user_content(parts: &[Part]) -> Value {
 
 /// Builds the `messages` array. Assistant text and the tool calls after it become one assistant message.
 pub fn messages(req: &ModelRequest) -> Vec<Value> {
-    let mut out = vec![json!({"role": "system", "content": req.system})];
+    // An empty system message is skipped: some servers reject one, and it tells the model nothing.
+    let mut out = Vec::new();
+    if !req.system.is_empty() {
+        out.push(json!({"role": "system", "content": req.system}));
+    }
     let mut pending_assistant: Option<(String, Vec<Value>)> = None;
     let flush = |out: &mut Vec<Value>, pending: &mut Option<(String, Vec<Value>)>| {
         if let Some((text, calls)) = pending.take() {
@@ -153,8 +157,15 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
         "messages": messages,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "max_tokens": req.max_tokens,
     });
+    // OpenAI deprecated `max_tokens` and its reasoning models refuse it; other servers that speak this format
+    // may know only the old name.
+    let limit = if crate::is_openai(base_url) {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    b[limit] = json!(req.max_tokens);
     if let Some(key) = crate::openai_cache_key(req, base_url) {
         b["prompt_cache_key"] = json!(key);
     }
@@ -373,6 +384,11 @@ mod tests {
         r.cache_key = Some("session-1".into());
         let b = body(&r, "https://api.openai.com/v1");
         assert_eq!(b["prompt_cache_key"], "session-1");
+        assert_eq!(b["max_completion_tokens"], 100);
+        assert!(b.get("max_tokens").is_none());
+        let local = body(&r, "http://localhost:11434/v1");
+        assert_eq!(local["max_tokens"], 100);
+        assert!(local.get("max_completion_tokens").is_none());
         assert!(b["messages"][0].get("content").unwrap().is_string());
         assert!(body(&r, "http://localhost:11434/v1")
             .get("prompt_cache_key")
@@ -396,6 +412,15 @@ mod tests {
         r.model = "openai/gpt-5".into();
         let b = body(&r, "https://openrouter.ai/api/v1");
         assert!(b["messages"][0]["content"].is_string());
+    }
+
+    #[test]
+    fn leaves_out_an_empty_system_message() {
+        let mut r = req(vec![Item::user_text("hi")]);
+        r.system.clear();
+        let m = messages(&r);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0]["role"], "user");
     }
 
     #[test]
