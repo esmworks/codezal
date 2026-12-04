@@ -222,45 +222,48 @@ fn entry_lines(
     }
 }
 
-/// Codezal's C mark, 12 by 12 pixels drawn by hand in half blocks, two pixels to a cell. Scaled down from the
-/// icon, its strokes ran together; drawn a pixel wide, the two Cs and their hooks stay apart. Braille kept them
-/// apart too, but its dots read as faint specks in most terminal fonts.
-const LOGO: [&str; 6] = [
-    "  ▄▀ ▄▀▀▀▀▄ ",
-    "▄▀ ▄▀  ▀▀▄▄▀",
-    "█ █         ",
-    "█ ▀▄     ▄▄ ",
-    "▀▄  ▀  ▄▀ ▄▀",
-    "  ▀▄▄▄▀  ▀  ",
+/// "codezal" in block letters, two pixels to a cell. A word in one colour stays clear at four rows, where the
+/// icon's thin curves broke into scattered pixels.
+const WORDMARK: [&str; 4] = [
+    "             ▄                ▄",
+    "█▀▀▀ █▀▀█ █▀▀█ █▀▀█ ▀▀█▀ ▀▀▀█ █",
+    "█    █  █ █  █ █▀▀▀ ▄▀   █▀▀█ █",
+    "▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀",
 ];
 
-/// The logo with the version and the three lines of help beside its middle rows. A line too long for `width`
-/// is cut short: wrapped, it would push the mark's lower rows apart.
+/// The word, the version at its foot and the help below. A screen too narrow for the word gets it as plain text;
+/// a help line too long for `width` is cut short rather than wrapped.
 fn banner_lines(width: u16) -> Vec<Line<'static>> {
-    let room = (width as usize).saturating_sub(LOGO[0].chars().count() + 2);
     let dim = Style::default().fg(Color::DarkGray);
-    let text: Vec<Span<'static>> = std::iter::once(Span::styled(
-        format!("codezal {}", env!("CARGO_PKG_VERSION")),
-        Style::default().add_modifier(Modifier::BOLD),
-    ))
-    .chain(crate::app::HELP.lines().map(|l| Span::styled(l, dim)))
-    .collect();
-    let top = (LOGO.len() - text.len()) / 2;
-    LOGO.iter()
-        .enumerate()
-        .map(|(i, logo)| {
-            let mut spans = vec![Span::raw(*logo)];
-            if let Some(t) = i.checked_sub(top).and_then(|j| text.get(j)) {
-                if room > 0 {
-                    spans.extend([
-                        Span::raw("  "),
-                        Span::styled(cut(&t.content, room), t.style),
-                    ]);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let version = env!("CARGO_PKG_VERSION");
+    let width = width as usize;
+    let mut lines: Vec<Line<'static>> = if width >= WORDMARK[0].chars().count() + 2 + version.len()
+    {
+        let last = WORDMARK.len() - 1;
+        WORDMARK
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut spans = vec![Span::styled(*row, bold)];
+                if i == last {
+                    spans.push(Span::styled(format!("  {version}"), dim));
                 }
-            }
-            Line::from(spans)
-        })
-        .collect()
+                Line::from(spans)
+            })
+            .collect()
+    } else {
+        vec![Line::styled(
+            cut(&format!("codezal {version}"), width),
+            bold,
+        )]
+    };
+    lines.extend(
+        crate::app::HELP
+            .lines()
+            .map(|l| Line::styled(cut(l, width), dim)),
+    );
+    lines
 }
 
 /// A tool call: a title line, its output, and how long it took. A command shows the end of its output, where
@@ -649,26 +652,26 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_puts_the_version_and_help_beside_the_logo() {
-        let lines = banner_lines(200);
-        assert_eq!(lines.len(), LOGO.len());
-        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        for (line, logo) in text.iter().zip(LOGO) {
-            assert!(line.starts_with(logo), "{line}");
+    fn the_banner_writes_the_word_then_the_help() {
+        let text = |w| -> Vec<String> { banner_lines(w).iter().map(|l| l.to_string()).collect() };
+        let wide = text(200);
+        assert_eq!(wide.len(), WORDMARK.len() + 3);
+        for (line, row) in wide.iter().zip(WORDMARK) {
+            assert!(line.starts_with(row), "{line}");
         }
-        // The four lines of text sit beside the middle rows; the top and bottom rows hold only the mark.
-        assert_eq!(text[0], LOGO[0]);
-        assert!(text[1].ends_with(&format!("codezal {}", env!("CARGO_PKG_VERSION"))));
-        assert!(text[2].contains("Enter send"));
-        assert!(text[4].contains("/quit"));
-        assert_eq!(text[5], LOGO[5]);
-        // Every row of the mark is as wide, so the text beside it lines up.
-        assert!(LOGO.iter().all(|r| r.chars().count() == 12));
-        // On a narrow screen the text is cut, not wrapped, so the mark keeps its rows.
-        let narrow: Vec<String> = banner_lines(40).iter().map(|l| l.to_string()).collect();
-        assert_eq!(narrow.len(), LOGO.len());
-        assert!(narrow.iter().all(|l| l.chars().count() <= 40), "{narrow:?}");
-        assert!(narrow[2].ends_with('…'));
+        assert!(wide[3].ends_with(env!("CARGO_PKG_VERSION")));
+        assert!(wide[4].contains("Enter send"));
+        assert!(wide[6].contains("/quit"));
+        // Every row of the word is as wide, so the version lines up at its foot.
+        assert!(WORDMARK
+            .iter()
+            .all(|r| r.chars().count() == WORDMARK[0].chars().count()));
+        // Too narrow for the word: plain text, and help cut rather than wrapped.
+        let narrow = text(30);
+        assert_eq!(narrow[0], format!("codezal {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(narrow.len(), 4);
+        assert!(narrow.iter().all(|l| l.chars().count() <= 30), "{narrow:?}");
+        assert!(narrow[1].ends_with('…'));
     }
 
     #[test]
