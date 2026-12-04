@@ -17,11 +17,7 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("resume", None, "open a session; or /resume <id>"),
     ("model", None, "choose the model; or /model <name>"),
     ("providers", None, "connect a provider or forget its key"),
-    (
-        "mode",
-        Some("ask|full-access"),
-        "ask before tools run, or not",
-    ),
+    ("mode", None, "ask before tools run, or not; or /mode <id>"),
     ("rewind", None, "go back to an earlier message, files too"),
     ("redo", None, "undo the last /rewind"),
     ("help", None, "keys and commands"),

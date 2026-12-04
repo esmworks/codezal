@@ -10,6 +10,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum Kind {
     /// Models of every connected provider, or of `Screen::provider` alone.
     Model,
+    /// The agent's modes: whether tools ask before they run.
+    Mode,
     /// Sessions of this folder, or of every folder.
     Sessions {
         all: bool,
@@ -334,6 +336,7 @@ impl Screen {
     pub fn hints(&self) -> String {
         match self.kind {
             Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
+            Kind::Mode => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Providers => {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }

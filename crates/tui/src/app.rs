@@ -119,6 +119,41 @@ mod connect {
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
 const DOUBLE_ESC: std::time::Duration = std::time::Duration::from_millis(600);
 
+/// The modes a session state offers, as id, name and description; None when it names none. A mode without a name
+/// goes by its id.
+fn modes_from(v: &Value) -> Option<Vec<(String, String, String)>> {
+    let list = v.pointer("/modes/availableModes")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|m| {
+                let id = m.get("id")?.as_str()?;
+                let name = m.get("name").and_then(Value::as_str).unwrap_or(id);
+                let description = m.get("description").and_then(Value::as_str);
+                Some((
+                    id.to_string(),
+                    name.to_string(),
+                    description.unwrap_or_default().to_string(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// The rows of the mode list: each mode's name, with what it does beside it, and `current` marked.
+fn mode_rows(modes: &[(String, String, String)], current: &str) -> Vec<crate::picker::Row> {
+    modes
+        .iter()
+        .map(|(id, name, description)| crate::picker::Row {
+            id: id.clone(),
+            title: name.clone(),
+            detail: description.clone(),
+            group: String::new(),
+            current: id == current,
+            deletable: false,
+        })
+        .collect()
+}
+
 fn rewind_choice(id: &str, title: &str, detail: &str) -> crate::picker::Row {
     crate::picker::Row {
         id: id.into(),
@@ -194,6 +229,8 @@ pub struct App {
     pub flash: Option<(String, tokio::time::Instant)>,
     /// Models the agent offers, from its `configOptions`: the value to send and the name to show.
     pub models: Vec<(String, String)>,
+    /// Modes the agent offers, from its `availableModes`: id, name and what the mode does.
+    modes: Vec<(String, String, String)>,
     /// The last list of providers the agent sent, for the names and variables the key field shows.
     providers: Vec<Value>,
     /// Where the agent keeps typed keys.
@@ -287,6 +324,7 @@ pub async fn run(opts: Options) -> Result<()> {
         scroll_up: Default::default(),
         drawn_rows: Default::default(),
         mode: String::new(),
+        modes: Vec::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
         selection: None,
@@ -517,6 +555,9 @@ impl App {
         if let Some(m) = v.pointer("/modes/currentModeId").and_then(Value::as_str) {
             self.mode = m.into();
         }
+        if let Some(modes) = modes_from(v) {
+            self.modes = modes;
+        }
         if let Some(opts) = v.get("configOptions").and_then(Value::as_array) {
             for o in opts {
                 if o.get("id").and_then(Value::as_str) == Some("model") {
@@ -691,30 +732,8 @@ impl App {
                 }
                 self.load(arg);
             }
-            "/mode" => {
-                // Bare `/mode` would ask the agent for a mode with no name; say which one is on and the choices.
-                if arg.is_empty() {
-                    self.info(format!("mode: {} · /mode ask|full-access", self.mode));
-                    return;
-                }
-                let Some(sid) = self.session.clone() else {
-                    return;
-                };
-                match self
-                    .client
-                    .request(
-                        method::SESSION_SET_MODE,
-                        json!({"sessionId": sid, "modeId": arg}),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        self.mode = arg;
-                        self.info(format!("mode: {}", self.mode));
-                    }
-                    Err(e) => self.error(error_text(&e)),
-                }
-            }
+            "/mode" if arg.is_empty() => self.open_modes(),
+            "/mode" => self.set_mode(arg).await,
             "/providers" | "/login" => self.open_providers(),
             "/model" => {
                 if arg.is_empty() {
@@ -906,6 +925,37 @@ impl App {
     }
 
     /// Opens the list of the session's messages to go back to.
+    /// The list of the agent's modes, the one on marked and chosen.
+    fn open_modes(&mut self) {
+        if self.modes.is_empty() {
+            self.error("the agent offers no modes to choose from");
+            return;
+        }
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Mode, "Mode");
+        screen.set_rows(mode_rows(&self.modes, &self.mode));
+        self.picker.push(screen);
+    }
+
+    async fn set_mode(&mut self, id: String) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        match self
+            .client
+            .request(
+                method::SESSION_SET_MODE,
+                json!({"sessionId": sid, "modeId": id}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.mode = id;
+                self.info(format!("mode: {}", self.mode));
+            }
+            Err(e) => self.error(error_text(&e)),
+        }
+    }
+
     fn open_rewind(&mut self) {
         let Some(sid) = self.session.clone() else {
             self.error("no session to go back in");
@@ -1190,6 +1240,12 @@ impl App {
                     self.picker.clear();
                     if id != self.model {
                         self.set_model(id).await;
+                    }
+                }
+                Kind::Mode => {
+                    self.picker.clear();
+                    if id != self.mode {
+                        self.set_mode(id).await;
                     }
                 }
                 Kind::Sessions { .. } => {
@@ -1973,6 +2029,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_mode_list_marks_and_chooses_the_mode_on() {
+        let modes = modes_from(&json!({
+            "modes": {
+                "currentModeId": "ask",
+                "availableModes": [
+                    {"id": "full-access", "name": "Full access", "description": "Run tools without asking"},
+                    {"id": "ask", "name": "Ask"}
+                ]
+            }
+        }))
+        .unwrap();
+        let rows = mode_rows(&modes, "ask");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Full access");
+        assert_eq!(rows[0].detail, "Run tools without asking");
+        assert!(!rows[0].current);
+        assert!(rows[1].current);
+        assert_eq!(rows[1].detail, "");
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Mode, "Mode");
+        screen.set_rows(rows);
+        assert_eq!(screen.selected_row().unwrap().id, "ask");
+        // A mode without a name shows its id; a state that lists no modes leaves the known ones as they are.
+        let plan = modes_from(&json!({"modes": {"availableModes": [{"id": "plan"}]}})).unwrap();
+        assert_eq!(plan[0].1, "plan");
+        assert!(modes_from(&json!({"modes": {"currentModeId": "ask"}})).is_none());
+    }
+
+    #[test]
     fn help_lists_keys_then_commands_in_aligned_columns() {
         // A description of several lines keeps only its first.
         let agent = vec![(
@@ -1984,7 +2068,7 @@ mod tests {
         assert_eq!(lines[0], "keys");
         let commands = lines.iter().position(|l| *l == "commands").unwrap();
         assert_eq!(commands, KEYS.len() + 1);
-        assert!(text.contains("/mode ask|full-access"));
+        assert!(text.contains("/mode "));
         assert!(lines.last().unwrap().starts_with("  /skill:deploy"));
         assert!(lines.last().unwrap().ends_with("  ship it"));
         // Within a section every description starts in the same column, counted in characters.
