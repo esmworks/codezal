@@ -1,4 +1,6 @@
 //! Smoke test of the terminal UI in a pseudo-terminal (tests/tui_smoke.py), against the scripted provider.
+//! Python's pseudo-terminals exist only on Unix.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;

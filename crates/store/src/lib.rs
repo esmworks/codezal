@@ -73,12 +73,21 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// The user's home folder: `HOME` when it is set (as on Unix, and in Git for Windows' bash), else the profile
+/// folder the system reports (`USERPROFILE` on Windows).
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
 /// `CODEZAL_HOME`, or `~/.codezal`.
 pub fn default_home() -> PathBuf {
     if let Some(h) = std::env::var_os("CODEZAL_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(h);
     }
-    dirs::home_dir()
+    home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".codezal")
 }

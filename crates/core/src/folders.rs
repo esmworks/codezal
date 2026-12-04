@@ -49,7 +49,7 @@ pub fn boundary(path: &Path) -> Option<PathBuf> {
             .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
     };
     let folder = repository(&dir).unwrap_or(dir);
-    let home = std::env::var_os("HOME").map(|h| real(Path::new(&h)));
+    let home = codezal_store::home_dir().map(|h| real(&h));
     let too_wide =
         folder.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&folder));
     (!too_wide).then_some(folder)
@@ -58,7 +58,7 @@ pub fn boundary(path: &Path) -> Option<PathBuf> {
 /// The repository root above a folder; never the file system root or the home folder, which would cover
 /// everything.
 fn repository(dir: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(|h| real(Path::new(&h)));
+    let home = codezal_store::home_dir().map(|h| real(&h));
     crate::prompt::git_root(dir).filter(|r| r.parent().is_some() && Some(r) != home.as_ref())
 }
 
@@ -105,7 +105,7 @@ pub struct Reach {
 }
 
 pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = codezal_store::home_dir();
     let mut reach = Reach::default();
     for words in commands {
         // A path may also be the value of `--out=/x` or `of=/x`.
@@ -126,8 +126,8 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
                         continue;
                     }
                 }
-            } else if w.starts_with('/') {
-                PathBuf::from(w)
+            } else if from_root(w) {
+                native(w)
             } else if w == ".." || w.starts_with("../") || w.contains("/../") || w.ends_with("/..")
             {
                 cwd.join(w)
@@ -147,9 +147,7 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
 /// the command runs (`$DIR`, a relative name after `cd $X`, what `xargs` hands over) are asked about. A working
 /// folder that holds the home folder or the whole disk holds nothing that may go unasked.
 pub fn removal_reaches_out(r: &Removals, cwd: &Path) -> bool {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| real(Path::new(&h)));
+    let home = codezal_store::home_dir().map(|h| real(&h));
     let temp = [real(&std::env::temp_dir()), real(Path::new("/tmp"))];
     reaches_out(r, cwd, home.as_deref(), &temp)
 }
@@ -198,7 +196,7 @@ fn removal_paths(target: &Target, cwd: &Path, home: Option<&Path>) -> Option<Vec
     if name.contains(['$', '`']) || ["{/", ",/", "{~", ",~"].iter().any(|b| name.contains(b)) {
         return None;
     }
-    if name.starts_with(['/', '~']) {
+    if from_root(name) || name.starts_with('~') {
         return Some(vec![removal_path(&place(name, cwd, home)?)?]);
     }
     let cds = &target.after_cd;
@@ -227,8 +225,38 @@ fn place(name: &str, base: &Path, home: Option<&Path>) -> Option<PathBuf> {
     } else if name.starts_with('~') {
         None
     } else {
-        Some(base.join(name))
+        Some(base.join(native(name)))
     }
+}
+
+/// Whether a word names a place from the top of the file system rather than from the working folder. On
+/// Windows also `C:\x`, `C:/x`, the drive-relative `C:x` and `\\server\share`, which bash passes on as they are.
+fn from_root(word: &str) -> bool {
+    let b = word.as_bytes();
+    word.starts_with('/')
+        || cfg!(windows)
+            && (word.starts_with('\\')
+                || b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+/// A path as the system reads it. Git for Windows' bash writes drive `C:` as `/c`, which Windows would read as
+/// the folder `c` at the top of the current drive.
+fn native(word: &str) -> PathBuf {
+    if cfg!(windows) {
+        let b = word.as_bytes();
+        if b.len() >= 2
+            && b[0] == b'/'
+            && b[1].is_ascii_alphabetic()
+            && (b.len() == 2 || b[2] == b'/')
+        {
+            return PathBuf::from(format!(
+                "{}:/{}",
+                b[1].to_ascii_uppercase() as char,
+                word[2..].trim_start_matches('/')
+            ));
+        }
+    }
+    PathBuf::from(word)
 }
 
 /// Where a path an `rm` names leads. A pattern may match all of the folder before its first wildcard when the
@@ -273,7 +301,7 @@ fn names_variable(word: &str) -> bool {
 
 /// A path for the user to read: the home folder shown as `~`.
 pub fn display(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(|h| real(Path::new(&h))) {
+    if let Some(home) = codezal_store::home_dir().map(|h| real(&h)) {
         if let Ok(rest) = path.strip_prefix(&home) {
             return if rest.as_os_str().is_empty() {
                 "~".into()
@@ -333,7 +361,7 @@ mod tests {
             Some(real(&tmp.path().join("notes")))
         );
         // Never the home folder, a folder above it, or the root.
-        let home = real(Path::new(&std::env::var_os("HOME").unwrap()));
+        let home = real(&codezal_store::home_dir().unwrap());
         assert_eq!(boundary(&home.join(".zshrc-codezal-test")), None);
         assert_eq!(boundary(&home), None);
         assert_eq!(boundary(Path::new("/")), None);

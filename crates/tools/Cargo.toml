@@ -15,7 +15,6 @@ futures.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
 async-trait = "0.1"
-libc.workspace = true
 codezal-protocol.workspace = true
 codezal-exec.workspace = true
 codezal-providers.workspace = true

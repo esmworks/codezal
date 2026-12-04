@@ -309,6 +309,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -362,7 +363,6 @@ dependencies = [
  "futures",
  "globset",
  "ignore",
- "libc",
  "regex",
  "reqwest",
  "serde",

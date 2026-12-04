@@ -31,7 +31,7 @@ type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>;
 struct StdioConn {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Mutex<Option<Child>>,
-    pgid: i32,
+    group: codezal_exec::ProcessGroup,
     pending: Pending,
 }
 
@@ -81,7 +81,7 @@ impl Connection {
                     Some(d) => cwd.join(d),
                     None => cwd.to_path_buf(),
                 };
-                let mut cmd = Command::new(command);
+                let mut cmd = Command::new(codezal_exec::program(command));
                 cmd.args(args)
                     .current_dir(&dir)
                     .env_clear()
@@ -91,20 +91,14 @@ impl Connection {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .kill_on_drop(true);
-                // SAFETY: setsid is async-signal-safe and only affects the child. Its own group lets the reaper
-                // stop the server and anything it starts if codezal dies.
-                unsafe {
-                    cmd.pre_exec(|| {
-                        libc::setsid();
-                        Ok(())
-                    });
-                }
+                // Its own group lets the server and anything it starts be stopped together, also if codezal dies.
+                codezal_exec::ProcessGroup::prepare(&mut cmd);
                 let mut child = cmd
                     .spawn()
                     .with_context(|| format!("starting MCP server `{command}`"))?;
-                let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+                let group = codezal_exec::ProcessGroup::attach(&child);
                 if let Some(r) = &reaper {
-                    r.register(pgid);
+                    r.register(group.id());
                 }
                 let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
                 let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
@@ -112,7 +106,7 @@ impl Connection {
                 let conn = StdioConn {
                     stdin: Arc::new(Mutex::new(stdin)),
                     child: Mutex::new(Some(child)),
-                    pgid,
+                    group,
                     pending: pending.clone(),
                 };
                 spawn_reader(stdout, pending, conn.stdin.clone());
@@ -305,17 +299,17 @@ impl Connection {
         match &self.transport {
             Transport::Stdio(c) => {
                 if let Some(mut child) = c.child.lock().await.take() {
-                    codezal_exec::kill_group(c.pgid, libc::SIGTERM);
+                    c.group.terminate();
                     if tokio::time::timeout(Duration::from_secs(2), child.wait())
                         .await
                         .is_err()
                     {
-                        codezal_exec::kill_group(c.pgid, libc::SIGKILL);
+                        c.group.kill();
                         let _ = child.wait().await;
                     }
                 }
                 if let Some(r) = &self.reaper {
-                    r.unregister(c.pgid);
+                    r.unregister(c.group.id());
                 }
             }
             Transport::Http(c) => {

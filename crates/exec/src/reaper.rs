@@ -4,15 +4,16 @@
 //! `-<pgid>` lines as groups start and end. When the pipe closes, because the agent exited or was killed, the
 //! reaper sends SIGTERM and then SIGKILL to every group still listed. The reaper runs in its own session, so
 //! a Ctrl-C in the terminal does not take it down before it has done its job.
+//!
+//! Windows needs no reaper: a command's job object ends its processes when codezal's handle to it closes,
+//! which the system does when codezal exits in any way. There [`Reaper::start`] starts nothing.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
 use std::sync::Mutex;
 use std::time::Duration;
-
-use crate::kill_group;
 
 pub struct Reaper {
     stdin: Mutex<Option<ChildStdin>>,
@@ -20,9 +21,20 @@ pub struct Reaper {
 }
 
 impl Reaper {
+    /// Starts nothing: see the module notes.
+    #[cfg(not(unix))]
+    pub fn start(_exe: &Path, _args: &[&str]) -> std::io::Result<Reaper> {
+        Ok(Reaper {
+            stdin: Mutex::new(None),
+            child: Mutex::new(None),
+        })
+    }
+
     /// Starts the watchdog as `exe args...`.
+    #[cfg(unix)]
     pub fn start(exe: &Path, args: &[&str]) -> std::io::Result<Reaper> {
         use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
         let mut cmd = Command::new(exe);
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -91,6 +103,7 @@ impl Drop for Reaper {
 
 /// Body of the reaper process. Reads stdin until it closes, then kills the remaining groups.
 pub fn reaper_main() -> ! {
+    #[cfg(unix)]
     // SAFETY: ignoring signals in a single-threaded process before any work.
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_IGN);
@@ -108,14 +121,20 @@ pub fn reaper_main() -> ! {
             groups.remove(&n);
         }
     }
-    for &g in &groups {
-        kill_group(g, libc::SIGTERM);
-    }
-    if !groups.is_empty() {
-        std::thread::sleep(Duration::from_millis(500));
+    #[cfg(unix)]
+    {
+        use crate::group::signal;
         for &g in &groups {
-            kill_group(g, libc::SIGKILL);
+            signal(g, libc::SIGTERM);
+        }
+        if !groups.is_empty() {
+            std::thread::sleep(Duration::from_millis(500));
+            for &g in &groups {
+                signal(g, libc::SIGKILL);
+            }
         }
     }
+    #[cfg(not(unix))]
+    let _ = (groups, Duration::ZERO);
     std::process::exit(0)
 }

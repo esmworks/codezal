@@ -1,15 +1,20 @@
 //! Shell commands for the agent.
 //!
-//! Every command starts a new session (`setsid`), so it and everything it spawns share one process group that
-//! can be signalled as a whole. A timeout or a cancel sends SIGTERM to the group and SIGKILL shortly after.
-//! Groups are also registered with a [`Reaper`], a small watchdog process that kills them when the agent's end
-//! of a pipe closes, which covers the agent being killed with SIGKILL, when no cleanup code of its own runs.
+//! Every command runs in a [`ProcessGroup`] with everything it spawns, so it can be stopped as a whole. A timeout
+//! or a cancel asks the group to stop (SIGTERM) and kills it shortly after. On Unix groups are also registered
+//! with a [`Reaper`], a small watchdog process that kills them when the agent's end of a pipe closes, which
+//! covers the agent being killed with SIGKILL, when no cleanup code of its own runs. On Windows the group's job
+//! object does that by itself.
 
 mod env;
+mod group;
 mod reaper;
+mod shell;
 
 pub use env::{is_secret_name, scrubbed_env};
+pub use group::ProcessGroup;
 pub use reaper::{reaper_main, Reaper};
+pub use shell::{program, shell};
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 pub const DEFAULT_MAX_OUTPUT: usize = 50 * 1024;
 /// How long a command may run when the caller gives no timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-/// Time between SIGTERM and SIGKILL.
+/// Time between asking a command to stop and killing it.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// After the shell exits, output still in flight is read for this long. A background job that inherited the
 /// pipe would otherwise keep the read open forever.
@@ -64,36 +69,13 @@ impl CommandOutput {
     }
 }
 
-fn shell() -> &'static str {
-    if Path::new("/bin/bash").exists() {
-        "/bin/bash"
-    } else {
-        "/bin/sh"
-    }
-}
-
-/// Sends `sig` to the process group `pgid`. Errors (group already gone) are ignored.
-pub fn kill_group(pgid: i32, sig: i32) {
-    if pgid > 1 {
-        // SAFETY: plain syscall on a pid we created; a stale pgid only yields ESRCH.
-        unsafe {
-            libc::killpg(pgid, sig);
-        }
-    }
-}
-
-fn group_alive(pgid: i32) -> bool {
-    // SAFETY: signal 0 only checks for existence.
-    pgid > 1 && unsafe { libc::killpg(pgid, 0) } == 0
-}
-
 /// Runs `spec.command` through the shell and returns once it ends, times out or `cancel` fires.
 pub async fn run(
     spec: CommandSpec<'_>,
     cancel: CancellationToken,
     reaper: Option<&Reaper>,
 ) -> anyhow::Result<CommandOutput> {
-    let mut cmd = Command::new(shell());
+    let mut cmd = Command::new(shell().map_err(|e| anyhow::anyhow!(e))?);
     cmd.arg("-c")
         .arg(spec.command)
         .current_dir(spec.cwd)
@@ -103,19 +85,11 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(false);
-    // SAFETY: setsid is async-signal-safe and touches only the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    ProcessGroup::prepare(&mut cmd);
     let mut child = cmd.spawn()?;
-    let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+    let group = ProcessGroup::attach(&child);
     if let Some(r) = reaper {
-        r.register(pgid);
+        r.register(group.id());
     }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -157,11 +131,11 @@ pub async fn run(
             status = child.wait() => break status?,
             _ = &mut deadline, if forced.is_none() => {
                 forced = Some(Outcome::TimedOut);
-                terminate(pgid).await;
+                terminate(&group).await;
             }
             _ = cancel.cancelled(), if forced.is_none() => {
                 forced = Some(Outcome::Cancelled);
-                terminate(pgid).await;
+                terminate(&group).await;
             }
         }
     };
@@ -178,18 +152,17 @@ pub async fn run(
     }
     if forced.is_some() {
         // A job that ignored SIGTERM may still hold the group; it has had its grace period.
-        kill_group(pgid, libc::SIGKILL);
+        group.kill();
     }
     // The group stays registered only while something in it still runs (a background job), so the reaper never
     // signals a group number the system has since given to someone else's processes.
-    if let Some(r) = reaper {
-        if !group_alive(pgid) {
-            r.unregister(pgid);
-        }
+    if group.alive() {
+        group.keep_until_exit();
+    } else if let Some(r) = reaper {
+        r.unregister(group.id());
     }
 
-    use std::os::unix::process::ExitStatusExt;
-    let outcome = forced.unwrap_or_else(|| match (status.code(), status.signal()) {
+    let outcome = forced.unwrap_or_else(|| match (status.code(), signal_of(&status)) {
         (Some(c), _) => Outcome::Exited(c),
         (None, Some(s)) => Outcome::Signalled(s),
         (None, None) => Outcome::Exited(-1),
@@ -197,13 +170,24 @@ pub async fn run(
     Ok(out.finish(outcome))
 }
 
-async fn terminate(pgid: i32) {
-    kill_group(pgid, libc::SIGTERM);
+#[cfg(unix)]
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+async fn terminate(group: &ProcessGroup) {
+    group.terminate();
     let start = tokio::time::Instant::now();
-    while group_alive(pgid) && start.elapsed() < KILL_GRACE {
+    while group.alive() && start.elapsed() < KILL_GRACE {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    kill_group(pgid, libc::SIGKILL);
+    group.kill();
 }
 
 /// Keeps the head and the tail of long output.
@@ -288,19 +272,24 @@ pub fn save_output(text: &str) -> Result<PathBuf, String> {
 
 /// The per-user folder under the temporary directory where long command output is saved for the model to read.
 pub fn spill_dir() -> PathBuf {
+    #[cfg(unix)]
     // SAFETY: getuid has no failure mode.
-    std::env::temp_dir().join(format!("codezal-{}", unsafe { libc::getuid() }))
+    return std::env::temp_dir().join(format!("codezal-{}", unsafe { libc::getuid() }));
+    // Windows gives each user a temporary folder of their own.
+    #[cfg(not(unix))]
+    return std::env::temp_dir().join("codezal");
 }
 
 /// A new file, readable only by this user, in [`spill_dir`].
 fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = spill_dir();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
         .create(&dir)
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now()
@@ -312,10 +301,11 @@ fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
         .open(&path)
         .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     Ok((path, file))
@@ -335,6 +325,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn cpu_seconds() -> f64 {
         // SAFETY: getrusage fills the struct we pass.
         let mut u: libc::rusage = unsafe { std::mem::zeroed() };
@@ -343,6 +334,7 @@ mod tests {
         t(u.ru_utime) + t(u.ru_stime)
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn waiting_on_a_command_without_output_does_not_spin() {
         let tmp = tempfile::tempdir().unwrap();
@@ -381,6 +373,7 @@ mod tests {
         assert!(r.output.contains("out") && r.output.contains("err"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn timeout_kills_the_whole_group() {
         let dir = tempfile::tempdir().unwrap();

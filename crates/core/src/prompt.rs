@@ -42,9 +42,7 @@ pub fn git_root(cwd: &Path) -> Option<PathBuf> {
 
 /// The user's home folder, for the files other agents keep there.
 pub(crate) fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
+    codezal_store::home_dir()
 }
 
 /// Directories searched for instruction files, outermost first.
@@ -295,6 +293,12 @@ fn system_prompt_in(cwd: &Path, home: &Path, user_home: Option<&Path>) -> String
         std::env::consts::ARCH,
         chrono::Local::now().format("%Y-%m-%d"),
     ));
+    if cfg!(windows) {
+        p.push_str(
+            "Shell: the bash tool runs Git for Windows' bash. Use Unix commands and forward slashes; drive C: is \
+             also /c there.\n",
+        );
+    }
     if let Some(root) = git_root(cwd) {
         p.push_str(&format!("Git repository root: {}\n", root.display()));
     }

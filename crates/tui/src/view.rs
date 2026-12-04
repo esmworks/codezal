@@ -920,16 +920,22 @@ fn tokens(n: u64) -> String {
 
 /// Writes the home folder as `~`.
 pub fn home_relative(path: &str) -> String {
-    let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned()) else {
+    // Windows has `USERPROFILE` where Unix has `HOME`, and separates folders with `\\` as well.
+    let Some(home) = ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|h| h.to_string_lossy().into_owned())
+        .find(|h| !h.is_empty())
+    else {
         return path.to_string();
     };
-    let home = home.trim_end_matches('/');
+    let home = home.trim_end_matches(['/', '\\']);
     if home.is_empty() {
         return path.to_string();
     }
     match path.strip_prefix(home) {
         Some("") => "~".to_string(),
-        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
         _ => path.to_string(),
     }
 }

@@ -41,6 +41,9 @@ pub struct AcpClient {
     child: tokio::sync::Mutex<Option<Child>>,
 }
 
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
 impl AcpClient {
     /// Starts `exe args...` with stderr going to `stderr_log` (or nowhere).
     pub async fn spawn(
@@ -60,15 +63,19 @@ impl AcpClient {
             }
             None => Stdio::null(),
         };
-        let mut child = Command::new(exe)
-            .args(args)
+        let mut cmd = Command::new(exe);
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
-            .kill_on_drop(true)
-            // Its own process group: a Ctrl-C in the terminal goes to the client, which turns it into
-            // session/cancel, instead of killing the agent. The agent still exits when its stdin closes.
-            .process_group(0)
+            .kill_on_drop(true);
+        // Its own process group: a Ctrl-C in the terminal goes to the client, which turns it into
+        // session/cancel, instead of killing the agent. The agent still exits when its stdin closes.
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", exe.display()))?;
         let mut stdin = child.stdin.take().context("no stdin")?;
@@ -76,6 +83,10 @@ impl AcpClient {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(line) = out_rx.recv().await {
+                if line.is_empty() {
+                    // Closing stdin is how the agent is told to stop where there are no signals.
+                    break;
+                }
                 if stdin.write_all(line.as_bytes()).await.is_err()
                     || stdin.write_all(b"\n").await.is_err()
                     || stdin.flush().await.is_err()
@@ -204,16 +215,19 @@ impl AcpClient {
         self.notify(method::SESSION_CANCEL, json!({"sessionId": session_id}));
     }
 
-    /// Asks the agent to stop (SIGTERM: it cancels running turns and stops its commands) and waits for it,
-    /// killing it if it takes too long.
+    /// Asks the agent to stop (SIGTERM, or its stdin closing where there are no signals: it cancels running
+    /// turns and stops its commands) and waits for it, killing it if it takes too long.
     pub async fn shutdown(&self) {
         if let Some(mut child) = self.child.lock().await.take() {
+            #[cfg(unix)]
             if let Some(pid) = child.id() {
                 // SAFETY: plain kill on our own child's pid.
                 unsafe {
                     libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
+            #[cfg(not(unix))]
+            let _ = self.out.send(String::new());
             if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
                 .await
                 .is_err()

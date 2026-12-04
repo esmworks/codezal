@@ -76,9 +76,9 @@ fn engine(home: PathBuf) -> Result<Arc<codezal_core::Engine>> {
 
 async fn run_acp() -> Result<()> {
     let engine = engine(codezal_store::default_home())?;
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    // serve runs as its own task so that on SIGTERM the turns are cancelled, not dropped: a cancelled turn
-    // stops its command and writes its results before codezal exits.
+    let stop = stop_requested()?;
+    // serve runs as its own task so that on a stop request the turns are cancelled, not dropped: a cancelled
+    // turn stops its command and writes its results before codezal exits.
     let mut server = tokio::spawn(codezal_core::server::serve(
         engine.clone(),
         tokio::io::stdin(),
@@ -86,20 +86,44 @@ async fn run_acp() -> Result<()> {
     ));
     tokio::select! {
         _ = &mut server => {}
-        _ = term.recv() => {
-            engine.cancel_all();
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-            while engine.all_sessions().iter().any(|s| s.is_running())
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        }
+        _ = stop => {}
+    }
+    // Also when stdin closed, which is how the client asks for a stop where there are no signals.
+    engine.cancel_all();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while engine.all_sessions().iter().any(|s| s.is_running())
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     if let Some(r) = &engine.reaper {
         r.shutdown();
     }
     Ok(())
+}
+
+/// Resolves when codezal is asked to stop: SIGTERM on Unix; Ctrl-C, Ctrl-Break or the console closing on
+/// Windows. The handlers are installed before this returns, so no request is missed.
+#[cfg(unix)]
+fn stop_requested() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate())?;
+    Ok(async move {
+        term.recv().await;
+    })
+}
+
+#[cfg(windows)]
+fn stop_requested() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let (mut c, mut b, mut close) = (ctrl_c()?, ctrl_break()?, ctrl_close()?);
+    Ok(async move {
+        tokio::select! {
+            _ = c.recv() => {}
+            _ = b.recv() => {}
+            _ = close.recv() => {}
+        }
+    })
 }
 
 fn main() -> Result<()> {
