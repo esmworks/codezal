@@ -155,7 +155,45 @@ pub enum ProviderError {
     Protocol(String),
 }
 
+/// Phrases providers use when a request is larger than the model's context window or the server's size limit.
+/// There is no common error code, so the message is what tells.
+const OVERFLOW_PHRASES: &[&str] = &[
+    "prompt is too long",
+    "prompt too long",
+    "request_too_large",
+    "decoded body exceeds",
+    "input is too long",
+    "exceeds the context window",
+    "maximum context length",
+    "context window exceeded",
+    "context_length_exceeded",
+    "context length exceeded",
+    "context window exceeds limit",
+    "exceeded model token limit",
+    "longer than the model's context length",
+    "exceeds the available context size",
+    "greater than the context length",
+    "reduce the length of the messages",
+    "maximum prompt length",
+    "token limit exceeded",
+    "too many tokens",
+    "range of input length",
+];
+
 impl ProviderError {
+    /// Whether the request was refused for being too large, which a shorter history can fix.
+    pub fn is_context_overflow(&self) -> bool {
+        let message = match self {
+            ProviderError::Http { status: 413, .. } => return true,
+            // Rate limits and server errors sometimes mention tokens too; they are not about size.
+            ProviderError::Http { status, .. } if *status == 429 || *status >= 500 => return false,
+            ProviderError::Http { message, .. } | ProviderError::Protocol(message) => message,
+            _ => return false,
+        };
+        let message = message.to_lowercase();
+        OVERFLOW_PHRASES.iter().any(|p| message.contains(p))
+    }
+
     fn retryable(&self) -> bool {
         match self {
             ProviderError::Network(_) => true,
@@ -325,6 +363,22 @@ mod tests {
         assert_eq!(h["X-OpenCode-Session"], "mine");
         assert!(!h.contains_key("x-opencode-session"));
         assert_eq!(request_headers(&BTreeMap::new(), None).len(), 0);
+    }
+
+    #[test]
+    fn recognises_context_overflow() {
+        let http = |status, message: &str| ProviderError::Http {
+            status,
+            message: message.into(),
+        };
+        assert!(http(400, "prompt is too long: 213462 tokens > 200000 maximum").is_context_overflow());
+        assert!(http(400, "Your input exceeds the context window of this model").is_context_overflow());
+        assert!(http(400, "This endpoint's maximum context length is 131072 tokens").is_context_overflow());
+        assert!(http(413, "").is_context_overflow());
+        assert!(ProviderError::Protocol("context_length_exceeded".into()).is_context_overflow());
+        assert!(!http(429, "Too many tokens per minute").is_context_overflow());
+        assert!(!http(400, "invalid tool schema").is_context_overflow());
+        assert!(!ProviderError::Network("prompt too long".into()).is_context_overflow());
     }
 
     #[test]

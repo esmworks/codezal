@@ -4,6 +4,7 @@
 //! reaper). [`session::Session`] runs turns. [`server`] speaks ACP over a pair of byte streams and is the only
 //! way clients reach the engine, the TUI included.
 
+pub mod compact;
 pub mod config;
 pub mod convert;
 pub mod prompt;

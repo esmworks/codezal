@@ -74,6 +74,9 @@ pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
+/// Most of the newest history compaction keeps as it is; the rest is summarised.
+const KEEP_RECENT_TOKENS: u64 = 20_000;
+
 const COMPACT_PROMPT: &str = "Summarise the conversation so far for yourself, so that work can continue from the \
 summary alone. Keep: the user's goals and constraints, decisions made and why, files and commands involved, what \
 was done, what failed, and what is still open. Be specific and concise; do not call tools.";
@@ -308,6 +311,9 @@ impl Session {
             usage: Some(usage.clone()),
         };
         let mut calls_made = 0u32;
+        // Set once a too-long request was answered by compacting, so a second refusal ends the turn instead of
+        // compacting again and again; cleared by the next answer.
+        let mut compacted_for_overflow = false;
         loop {
             if cancel.is_cancelled() {
                 return Ok(done(StopReason::Cancelled, &usage));
@@ -318,7 +324,7 @@ impl Session {
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
-            self.maybe_compact(eng, client, &provider, &model, cancel)
+            self.compact(eng, client, &provider, &model, cancel, false)
                 .await;
 
             let registry = self.registry();
@@ -334,7 +340,20 @@ impl Session {
                 r = provider.stream(&req) => r,
                 _ = cancel.cancelled() => return Ok(done(StopReason::Cancelled, &usage)),
             };
-            let mut stream = stream.map_err(provider_error)?;
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(e) if e.is_context_overflow() && !compacted_for_overflow => {
+                    compacted_for_overflow = true;
+                    if self
+                        .compact(eng, client, &provider, &model, cancel, true)
+                        .await
+                    {
+                        continue;
+                    }
+                    return Err(provider_error(e));
+                }
+                Err(e) => return Err(provider_error(e)),
+            };
 
             let mut text = String::new();
             let mut calls: Vec<ToolCallItem> = Vec::new();
@@ -393,10 +412,25 @@ impl Session {
                 }
                 StreamEnd::Done(finish) => {
                     if let Some(e) = stream_error {
+                        // Some providers refuse an oversized request only once the stream has started.
+                        if e.is_context_overflow()
+                            && !compacted_for_overflow
+                            && partial.is_none()
+                            && calls.is_empty()
+                        {
+                            compacted_for_overflow = true;
+                            if self
+                                .compact(eng, client, &provider, &model, cancel, true)
+                                .await
+                            {
+                                continue;
+                            }
+                        }
                         self.push(eng, partial.into_iter().collect()).await;
                         self.drop_calls(client, &calls, "the model response failed");
                         return Err(provider_error(e));
                     }
+                    compacted_for_overflow = false;
                     let mut items: Vec<Item> = partial.into_iter().collect();
                     items.extend(calls.iter().map(|c| Item::ToolCall {
                         call_id: c.call_id.clone(),
@@ -666,28 +700,30 @@ impl Session {
 
     /// Replaces older history with a summary once the context passes 80% of the window. The current turn's
     /// items (from the last user message on) stay as they are.
-    async fn maybe_compact(
+    /// Summarises the older part of the history once the last call used 80% of the context window, or at once
+    /// with `force` (the provider refused a request as too long). Returns whether the history was shortened.
+    async fn compact(
         &self,
         eng: &Arc<Engine>,
         client: &Arc<dyn Client>,
         provider: &Arc<dyn codezal_providers::Provider>,
         model: &str,
         cancel: &CancellationToken,
-    ) {
+        force: bool,
+    ) -> bool {
         let (items, tokens) = {
             let st = self.state.lock().await;
             (st.items.clone(), st.context_tokens)
         };
-        if tokens * 10 < eng.config.context_window * 8 {
-            return;
+        let window = eng.config.context_window;
+        if !force && tokens * 10 < window * 8 {
+            return false;
         }
-        let Some(split) = items.iter().rposition(|i| matches!(i, Item::User { .. })) else {
-            return;
+        let keep = (window / 5).min(KEEP_RECENT_TOKENS) as usize;
+        let Some(split) = crate::compact::split_point(&items, keep) else {
+            return false;
         };
-        if split == 0 {
-            return;
-        }
-        let mut old = items[..split].to_vec();
+        let mut old = crate::compact::summary_input(&items[..split], (window as usize) * 6 / 10);
         old.push(Item::user_text(COMPACT_PROMPT));
         let req = ModelRequest {
             model: model.into(),
@@ -700,14 +736,14 @@ impl Session {
         };
         let summary = tokio::select! {
             s = collect_text(provider.as_ref(), &req) => s,
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => return false,
         };
         let summary = match summary {
             Ok(s) if !s.trim().is_empty() => s,
-            Ok(_) => return,
+            Ok(_) => return false,
             Err(e) => {
                 tracing::warn!("compaction failed: {e}");
-                return;
+                return false;
             }
         };
         let mut new_items = vec![Item::Summary { text: summary }];
@@ -719,7 +755,7 @@ impl Session {
             }],
         ) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
-            return;
+            return false;
         }
         let mut st = self.state.lock().await;
         // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
@@ -736,6 +772,7 @@ impl Session {
                 message_id: None,
             },
         );
+        true
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<(), RpcError> {
@@ -760,6 +797,10 @@ fn provider_error(e: ProviderError) -> RpcError {
             "provider_auth",
             format!("the provider rejected the credentials (HTTP {status}): {message}"),
         ),
+        other if other.is_context_overflow() => RpcError::internal(format!(
+            "{other}. The conversation is too long for the model and summarising it did not make it fit; start a new session \
+             or raise contextWindow in the config if the model's window is larger."
+        )),
         other => RpcError::internal(other.to_string()),
     }
 }
