@@ -12,7 +12,8 @@ use codezal_protocol::{
 };
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+    MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::layout::{Position, Rect};
 use serde_json::{json, Value};
@@ -230,11 +231,25 @@ pub struct App {
 }
 
 pub async fn run(opts: Options) -> Result<()> {
-    let (client, mut events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
-    client
-        .initialize()
-        .await
-        .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+    // Asked first, before anything reads the keyboard: the terminal's answers arrive with the keys, and keys typed
+    // while the agent starts are kept rather than read as answers.
+    let answers = crate::term::ask();
+    let started = async {
+        let (client, events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
+        client
+            .initialize()
+            .await
+            .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+        anyhow::Ok((client, events))
+    };
+    let (client, mut events) = match started.await {
+        Ok(started) => started,
+        Err(e) => {
+            // The asking left raw mode on; the screen was never taken.
+            let _ = ratatui::crossterm::terminal::disable_raw_mode();
+            return Err(e);
+        }
+    };
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
     let history = crate::history::History::load(opts.home.join("prompt-history.jsonl"));
     let images = crate::images::Images::after(history.entries().iter().map(String::as_str));
@@ -297,6 +312,11 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     }
 
+    let typed = crate::term::typed_early();
+    if !typed.is_empty() {
+        app.insert_str(&typed);
+    }
+
     let (key_tx, mut keys) = mpsc::unbounded_channel();
     // crossterm's reads block; they run on their own thread for the life of the process.
     std::thread::spawn(move || {
@@ -319,10 +339,21 @@ pub async fn run(opts: Options) -> Result<()> {
     // reaches only that field.
     let _ =
         ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
+    // A terminal speaking the kitty keyboard protocol tells Shift+Enter from Enter once asked to. Asked on the
+    // alternate screen, which keeps its own setting, and put back before leaving it.
+    if answers.keyboard {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
     // ratatui's own panic hook restores the screen but not these two modes; left on, the shell would get escape
     // codes for every click and around every paste until `reset`.
     let restore_screen = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if answers.keyboard {
+            let _ = ratatui::crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = ratatui::crossterm::execute!(
             std::io::stdout(),
             DisableMouseCapture,
@@ -339,7 +370,10 @@ pub async fn run(opts: Options) -> Result<()> {
         loop {
             let due = last_draw.map(|t| t + MIN_FRAME);
             if dirty && (urgent || due.is_none_or(|d| d <= tokio::time::Instant::now())) {
-                terminal.draw(|f| crate::view::draw(f, &app))?;
+                terminal.draw(|f| {
+                    crate::view::draw(f, &app);
+                    crate::term::fit(f.buffer_mut(), crate::term::depth());
+                })?;
                 last_draw = Some(tokio::time::Instant::now());
                 dirty = false;
                 urgent = false;
@@ -374,7 +408,13 @@ pub async fn run(opts: Options) -> Result<()> {
                         break;
                     }
                 },
-                Some(d) = done_rx.recv() => app.on_done(d),
+                Some(d) = done_rx.recv() => {
+                    // What the agent sent before answering is read first: a turn's last words come before its end.
+                    while let Ok(ev) = events.try_recv() {
+                        app.on_agent(ev);
+                    }
+                    app.on_done(d);
+                }
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
                 _ = seconds.tick(), if app.subagent_working() || app.watching_jobs() => app.on_second(),
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
@@ -391,6 +431,9 @@ pub async fn run(opts: Options) -> Result<()> {
         Ok::<(), anyhow::Error>(())
     }
     .await;
+    if answers.keyboard {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         DisableMouseCapture,
@@ -471,6 +514,9 @@ impl App {
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Prompt(r) => {
+                // The answer's text still being let out is drawn whole: what is decided from it below (whether a
+                // plan was given) reads all of it.
+                self.flush_pending();
                 self.turn_ended();
                 if let Ok(v) = &r {
                     self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);

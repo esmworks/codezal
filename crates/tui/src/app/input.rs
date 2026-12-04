@@ -362,6 +362,15 @@ impl App {
                     self.last_esc = Some(now);
                 }
             }
+            // Where the terminal tells them from Enter: Alt+Enter in all but a few, Shift+Enter with the kitty
+            // keyboard protocol.
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                self.insert('\n')
+            }
             KeyCode::Enter => {
                 let text = self.composer.input.trim().to_string();
                 if text.is_empty() {

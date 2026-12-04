@@ -436,6 +436,7 @@ dependencies = [
  "codezal-protocol",
  "ignore",
  "image",
+ "libc",
  "pulldown-cmark",
  "ratatui",
  "serde_json",

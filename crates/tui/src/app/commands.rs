@@ -12,7 +12,10 @@ pub(super) const KEYS: &[(&str, &str)] = &[
     ("Tab", "during a turn, send after it"),
     ("↑↓", "messages typed before, in an empty input"),
     ("↓", "past the last of them, the subagents of the session"),
-    ("Ctrl+J", "new line"),
+    (
+        "Ctrl+J",
+        "new line; Alt+Enter too, and Shift+Enter where the terminal tells it from Enter",
+    ),
     ("@", "name a file or folder"),
     ("Ctrl+V", "paste a picture from the clipboard"),
     ("Shift+Tab", "next mode: full access, ask, plan"),

@@ -15,6 +15,7 @@ mod paste;
 mod picker;
 mod slash;
 mod stream;
+mod term;
 mod view;
 
 use std::path::{Path, PathBuf};
