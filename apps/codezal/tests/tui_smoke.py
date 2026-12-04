@@ -1,5 +1,5 @@
-"""Drives the terminal UI in a pseudo-terminal: chat, a permission question, a tool call, the session picker, stopping
-a turn with Esc and quitting with Ctrl-D. Usage: tui_smoke.py <scratch dir> <fake provider port> <codezal binary>.
+"""Drives the terminal UI in a pseudo-terminal: a paste, chat, a permission question, a tool call, the session picker,
+stopping a turn with Esc and quitting with Ctrl-D. Usage: tui_smoke.py <scratch dir> <fake provider port> <codezal binary>.
 Prints one "<needle>: yes|NO" line per expected text and the exit status."""
 import os, pty, sys, time, select, re, subprocess, json, signal
 iso = sys.argv[1]; port = sys.argv[2]
@@ -25,6 +25,8 @@ def pump(t):
 def send(s, wait=1.5):
     os.write(fd, s.encode()); pump(wait)
 pump(2)
+send("\x1b[200~a\nb\nc\x1b[201~", 1)  # a pasted text of several lines is shown as a label
+send("\x03", 1)     # Ctrl-C clears the input
 send("hello\r", 2)
 send("run the shell command please\r", 2)
 send("y", 2)        # allow the permission question
@@ -38,7 +40,7 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # Answers are drawn a few characters a frame, and the terminal is sent only the cells that changed, so a sentence
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
-for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done."]:
+for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done."]:
     # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
     found = re.sub(r"\s+", "", needle) in text
     print(f"{needle!r}: {'yes' if found else 'NO'}")

@@ -641,9 +641,52 @@ fn queued_lines(queued: &[String]) -> Vec<Line<'static>> {
     lines
 }
 
+/// Rows the input grows to before it scrolls.
+const INPUT_ROWS: usize = 6;
+
+/// The input's text in rows of at most `width` columns, a line too long for one going on in the next, and the row
+/// and column of the cursor (`cursor` counts characters). The cursor at the end of a full row starts the next one,
+/// so that it is always seen.
+fn input_rows(text: &str, cursor: usize, width: usize) -> (Vec<String>, (usize, usize)) {
+    let width = width.max(1);
+    let (mut rows, mut row, mut col) = (vec![String::new()], 0, 0);
+    let mut at = None;
+    for (i, c) in text.chars().enumerate() {
+        if i == cursor {
+            at = Some((row, col));
+        }
+        if c == '\n' {
+            rows.push(String::new());
+            (row, col) = (row + 1, 0);
+            continue;
+        }
+        let w = Span::raw(c.to_string()).width();
+        if col + w > width && col > 0 {
+            rows.push(String::new());
+            (row, col) = (row + 1, 0);
+            if i == cursor {
+                at = Some((row, 0));
+            }
+        }
+        rows[row].push(c);
+        col += w;
+    }
+    let at = at.unwrap_or_else(|| {
+        if col >= width {
+            rows.push(String::new());
+            (row + 1, 0)
+        } else {
+            (row, col)
+        }
+    });
+    (rows, at)
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
-    let input_lines = app.input.split('\n').count().clamp(1, 6) as u16;
+    // The input has borders above and below only, so its text has the whole width.
+    let (input_text, cursor_at) = input_rows(&app.input, app.cursor, area.width as usize);
+    let input_lines = input_text.len().clamp(1, INPUT_ROWS) as u16;
     // The question and, on its own line so a long command cannot push it out of sight, what each key does.
     let permission_height = if app.permission.is_some() { 4 } else { 0 };
     let waiting = queued_lines(&app.queued);
@@ -727,6 +770,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy {
         " working · Enter adds to the turn · Tab sends after it · Esc stops "
+    } else if app.pastes.shown_in(&app.input) {
+        " message · paste again to expand "
     } else {
         " message "
     };
@@ -740,18 +785,20 @@ pub fn draw(f: &mut Frame, app: &App) {
         );
     }
     let inner = block.inner(input);
-    f.render_widget(Paragraph::new(app.input.clone()).block(block), input);
+    // The rows around the cursor, when there are more than fit.
+    let (row, col) = cursor_at;
+    let first = row.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let shown: Vec<Line> = input_text
+        .into_iter()
+        .skip(first)
+        .take(inner.height as usize)
+        .map(Line::raw)
+        .collect();
+    f.render_widget(Paragraph::new(shown).block(block), input);
     if app.permission.is_none() {
-        let before: String = app.input.chars().take(app.cursor).collect();
-        let row = before.matches('\n').count() as u16;
-        let col = before
-            .rsplit('\n')
-            .next()
-            .map(|l| l.chars().count())
-            .unwrap_or(0) as u16;
         f.set_cursor_position(Position::new(
-            inner.x + col.min(inner.width.saturating_sub(1)),
-            inner.y + row.min(inner.height.saturating_sub(1)),
+            inner.x + (col as u16).min(inner.width.saturating_sub(1)),
+            inner.y + ((row - first) as u16).min(inner.height.saturating_sub(1)),
         ));
     }
 
@@ -1267,6 +1314,32 @@ fn permission_keys(always: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_input_wraps_long_lines_and_knows_where_the_cursor_is() {
+        let rows = |t: &str, c, w| input_rows(t, c, w);
+        assert_eq!(rows("", 0, 5), (vec![String::new()], (0, 0)));
+        assert_eq!(
+            rows("abcdefg", 7, 5),
+            (vec!["abcde".into(), "fg".into()], (1, 2))
+        );
+        assert_eq!(rows("abcdefg", 5, 5).1, (1, 0), "the first of the next row");
+        assert_eq!(rows("abcdefg", 2, 5).1, (0, 2));
+        // At the end of a full row the cursor starts a row of its own.
+        assert_eq!(
+            rows("abcde", 5, 5),
+            (vec!["abcde".into(), String::new()], (1, 0))
+        );
+        assert_eq!(
+            rows("ab\ncd", 4, 5),
+            (vec!["ab".into(), "cd".into()], (1, 1))
+        );
+        // A wide character that does not fit goes to the next row whole.
+        assert_eq!(
+            rows("abcd漢", 5, 5).0,
+            vec!["abcd".to_string(), "漢".into()]
+        );
+    }
 
     fn render_picker(stack: &[crate::picker::Screen]) -> String {
         let backend = ratatui::backend::TestBackend::new(90, 30);

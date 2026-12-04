@@ -416,6 +416,8 @@ pub struct App {
     pub input: String,
     /// Cursor position in `input`, in chars.
     pub cursor: usize,
+    /// Long pastes, shown in the input as labels.
+    pub pastes: crate::paste::Pastes,
     pub busy: bool,
     /// A rewind or redo is waiting for its answer: nothing is sent until it comes, as the agent would refuse it
     /// and the message would be lost.
@@ -547,6 +549,7 @@ pub async fn run(opts: Options) -> Result<()> {
         cache_read: None,
         branch: git_branch(&opts.cwd),
         input: String::new(),
+        pastes: Default::default(),
         cursor: 0,
         busy: false,
         permission: None,
@@ -981,8 +984,8 @@ impl App {
             self.error("a command cannot wait for the turn; stop it with Esc first");
             return;
         }
-        self.input.clear();
-        self.cursor = 0;
+        let text = self.pastes.expand(&text);
+        self.clear_input();
         self.history.add(&text);
         self.queued.push(text);
     }
@@ -996,7 +999,7 @@ impl App {
         if stopped {
             let mut back = std::mem::take(&mut self.queued);
             if !self.input.trim().is_empty() {
-                back.push(std::mem::take(&mut self.input));
+                back.push(self.pastes.expand(&std::mem::take(&mut self.input)));
             }
             self.set_input(back.join("\n"));
             self.info("the waiting messages are back in the input");
@@ -1022,7 +1025,7 @@ impl App {
             ));
             return;
         }
-        let input = std::mem::take(&mut self.input);
+        let input = self.pastes.expand(&std::mem::take(&mut self.input));
         let joined = if input.trim().is_empty() {
             text
         } else {
@@ -1789,9 +1792,7 @@ impl App {
             if let Some(top) = self.picker.last_mut() {
                 top.paste(text);
             } else {
-                for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
-                    self.insert(c);
-                }
+                self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
             }
             return;
         }
@@ -1877,7 +1878,9 @@ impl App {
         true
     }
 
+    /// Puts `text` in the input in place of what was there, labels included.
     fn set_input(&mut self, text: String) {
+        self.pastes.clear();
         self.input = text;
         self.cursor = self.input.chars().count();
         self.edited();
@@ -1908,8 +1911,7 @@ impl App {
                 if self.busy {
                     self.stop();
                 } else if !self.input.is_empty() {
-                    self.input.clear();
-                    self.cursor = 0;
+                    self.clear_input();
                 } else {
                     self.quit = true;
                 }
@@ -1928,8 +1930,7 @@ impl App {
                 if self.busy {
                     self.stop();
                 } else if !self.input.is_empty() {
-                    self.input.clear();
-                    self.cursor = 0;
+                    self.clear_input();
                 } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
                     self.open_rewind();
                 } else {
@@ -1945,8 +1946,8 @@ impl App {
                     self.error("going back is not done yet; send this once it is");
                     return;
                 }
-                self.input.clear();
-                self.cursor = 0;
+                let text = self.pastes.expand(&text);
+                self.clear_input();
                 self.history.add(&text);
                 if text.starts_with('/') {
                     self.command(&text).await;
@@ -1960,16 +1961,30 @@ impl App {
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace => {
                 if self.cursor > 0 {
-                    let at = self.byte_at(self.cursor - 1);
-                    self.input.remove(at);
-                    self.cursor -= 1;
+                    // A paste's label goes whole: a label missing a character would be sent as typed.
+                    let end = self.byte_at(self.cursor);
+                    let len = self.pastes.ending(&self.input[..end]).map_or_else(
+                        || {
+                            self.input[..end]
+                                .chars()
+                                .next_back()
+                                .map_or(0, char::len_utf8)
+                        },
+                        str::len,
+                    );
+                    self.cursor -= self.input[end - len..end].chars().count();
+                    self.input.replace_range(end - len..end, "");
                     self.edited();
                 }
             }
             KeyCode::Delete => {
                 if self.cursor < self.input.chars().count() {
                     let at = self.byte_at(self.cursor);
-                    self.input.remove(at);
+                    let len = self.pastes.starting(&self.input[at..]).map_or_else(
+                        || self.input[at..].chars().next().map_or(0, char::len_utf8),
+                        str::len,
+                    );
+                    self.input.replace_range(at..at + len, "");
                     self.edited();
                 }
             }
@@ -2001,6 +2016,35 @@ impl App {
         self.input.insert(at, c);
         self.cursor += 1;
         self.edited();
+    }
+
+    fn insert_str(&mut self, text: &str) {
+        let at = self.byte_at(self.cursor);
+        self.input.insert_str(at, text);
+        self.cursor += text.chars().count();
+        self.edited();
+    }
+
+    /// Pasted text: a long one goes in as a label, and pasting it again while its label is there puts the text
+    /// itself in the label's place.
+    fn paste(&mut self, text: &str) {
+        if let Some((label, whole)) = self.pastes.take_same(&self.input, text) {
+            let at = self.input.find(&label).unwrap_or_default();
+            self.input.replace_range(at..at + label.len(), &whole);
+            self.cursor = self.input[..at + whole.len()].chars().count();
+            self.edited();
+            return;
+        }
+        match self.pastes.add(text) {
+            Some(label) => self.insert_str(&label),
+            None => self.insert_str(text),
+        }
+    }
+
+    fn clear_input(&mut self) {
+        self.input.clear();
+        self.cursor = 0;
+        self.pastes.clear();
     }
 
     fn on_done(&mut self, d: Done) {
