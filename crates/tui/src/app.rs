@@ -45,6 +45,9 @@ pub enum Entry {
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript.
     Banner,
+    /// The `/help` list: a row per key or command, cut at the screen's edge rather than wrapped, so a long
+    /// description cannot push the next name out of its column.
+    Help(String),
     Info(String),
     Error(String),
 }
@@ -249,6 +252,8 @@ pub fn help_text(agent: &[(String, String)]) -> String {
             .unwrap_or(0);
         for (name, description) in rows {
             let pad = width - name.chars().count();
+            // A skill's description can run to a paragraph; its first line is enough to tell what it is for.
+            let description = description.lines().next().unwrap_or("");
             text.push_str(&format!("\n  {name}{}  {description}", " ".repeat(pad)));
         }
     }
@@ -667,7 +672,7 @@ impl App {
             return;
         }
         match cmd {
-            "/help" => self.info(help_text(&self.commands)),
+            "/help" => self.entries.push(Entry::Help(help_text(&self.commands))),
             "/quit" | "/exit" => self.quit = true,
             "/new" => {
                 self.entries = vec![Entry::Banner];
@@ -1969,7 +1974,11 @@ mod tests {
 
     #[test]
     fn help_lists_keys_then_commands_in_aligned_columns() {
-        let agent = vec![("skill:deploy".to_string(), "ship it".to_string())];
+        // A description of several lines keeps only its first.
+        let agent = vec![(
+            "skill:deploy".to_string(),
+            "ship it\nUse this skill whenever a release is due.".to_string(),
+        )];
         let text = help_text(&agent);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "keys");

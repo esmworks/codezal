@@ -217,6 +217,7 @@ fn entry_lines(
             (lines, None)
         }
         Entry::Banner => (banner_lines(width), None),
+        Entry::Help(t) => (help_lines(t, width), None),
         Entry::Info(t) => (plain(t, dim), None),
         Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
     }
@@ -262,6 +263,15 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
     lines.push(Line::default());
     lines.push(Line::styled(cut(crate::app::START, width), dim));
     lines
+}
+
+/// The `/help` list with each row cut to `width`: a wrapped row would start its second line under the names.
+fn help_lines(text: &str, width: u16) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(Color::DarkGray);
+    clean(text)
+        .lines()
+        .map(|l| Line::styled(cut(l, width as usize), dim))
+        .collect()
 }
 
 /// A tool call: a title line, its output, and how long it took. A command shows the end of its output, where
@@ -1068,6 +1078,16 @@ mod tests {
             select(&mut buf, area, Position::new(0, 0), Position::new(5, 0)),
             "a界b"
         );
+    }
+
+    #[test]
+    fn a_long_help_row_is_cut_at_the_edge_not_wrapped() {
+        let text = "keys\n  Enter  send\n  /skill:pdf  Use this skill whenever the user wants to do anything";
+        let lines: Vec<String> = help_lines(text, 30).iter().map(|l| l.to_string()).collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "  Enter  send");
+        assert_eq!(lines[2].chars().count(), 30);
+        assert!(lines[2].ends_with('…'));
     }
 
     #[test]
