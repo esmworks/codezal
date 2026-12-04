@@ -1,15 +1,18 @@
 //! State and input handling.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
     method, ContentBlock, PermissionOutcome, PlanEntry, RequestPermissionRequest,
-    RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus,
+    RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
-    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -28,8 +31,13 @@ pub enum Entry {
     Tool {
         id: String,
         title: String,
+        kind: Option<ToolKind>,
+        /// Shown after the title in a dimmer colour: a command's timeout, the lines a read asked for.
+        detail: String,
         status: ToolCallStatus,
         output: String,
+        /// How long the call ran, when it ran in this TUI (not for a replayed session).
+        took: Option<Duration>,
     },
     Plan(Vec<PlanEntry>),
     Info(String),
@@ -61,6 +69,14 @@ pub struct App {
     /// Answer text received during a turn and not drawn yet.
     pending: Option<Pending>,
     pub draw_cache: std::cell::RefCell<crate::view::DrawCache>,
+    /// Tool output shown whole instead of its first or last lines (Ctrl+O).
+    pub expand_tools: bool,
+    /// When each running tool call started.
+    tool_started: HashMap<String, Instant>,
+    /// Tokens sent and received over the session's turns in this TUI.
+    pub tokens: (u64, u64),
+    /// The git branch of the working folder, if it is in a repository.
+    pub branch: Option<String>,
     pub input: String,
     /// Cursor position in `input`, in chars.
     pub cursor: usize,
@@ -78,7 +94,8 @@ pub struct App {
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
-const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop · PgUp/PgDn scroll\n\
+const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
+wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output (Shift-drag selects text)\n\
 /new  new session · /sessions  list sessions · /load <n|id>  open one · /mode ask|full-access · /model <name> · /quit";
 
 pub async fn run(opts: Options) -> Result<()> {
@@ -100,6 +117,10 @@ pub async fn run(opts: Options) -> Result<()> {
         ))],
         pending: None,
         draw_cache: Default::default(),
+        expand_tools: false,
+        tool_started: HashMap::new(),
+        tokens: (0, 0),
+        branch: git_branch(&opts.cwd),
         input: String::new(),
         cursor: 0,
         busy: false,
@@ -132,6 +153,9 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
+    // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection; most
+    // terminals still select with Shift (or Option) held while dragging.
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     // Frames are drawn at most every MIN_FRAME. A fast stream sends many small updates; all that arrive between
     // two frames are applied first and drawn once. Keys are drawn at once, so typing never waits for a frame.
     let mut last_draw: Option<tokio::time::Instant> = None;
@@ -176,6 +200,7 @@ pub async fn run(opts: Options) -> Result<()> {
         Ok::<(), anyhow::Error>(())
     }
     .await;
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     if let Some(s) = &app.session {
         if app.busy {
@@ -190,6 +215,68 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     result
+}
+
+/// Lines the wheel moves per event. Local macOS terminals send one event per line, already sped up by the
+/// system; elsewhere, and over SSH, an event is one notch.
+fn wheel_lines() -> u16 {
+    let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if cfg!(target_os = "macos") && !ssh {
+        1
+    } else {
+        3
+    }
+}
+
+/// What a tool call's arguments add to its title: a command's timeout, the lines a read asks for.
+fn tool_detail(kind: Option<ToolKind>, input: Option<&Value>) -> String {
+    let Some(input) = input else {
+        return String::new();
+    };
+    let num = |k: &str| input.get(k).and_then(Value::as_u64);
+    match kind {
+        Some(ToolKind::Execute) => num("timeout")
+            .map(|t| format!(" (timeout {t}s)"))
+            .unwrap_or_default(),
+        Some(ToolKind::Read) => match (num("offset"), num("limit")) {
+            (Some(o), Some(l)) => format!(":{o}-{}", o + l.saturating_sub(1)),
+            (Some(o), None) => format!(":{o}-"),
+            (None, Some(l)) => format!(":1-{l}"),
+            (None, None) => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The branch checked out in the repository holding `dir`, or the short commit when none is.
+pub fn git_branch(dir: &std::path::Path) -> Option<String> {
+    let mut d = Some(dir);
+    while let Some(here) = d {
+        let git = here.join(".git");
+        let git_dir = if git.is_dir() {
+            git
+        } else if let Ok(s) = std::fs::read_to_string(&git) {
+            // A worktree or submodule: `.git` is a file naming the real folder.
+            let p = std::path::PathBuf::from(s.strip_prefix("gitdir:")?.trim());
+            if p.is_absolute() {
+                p
+            } else {
+                here.join(p)
+            }
+        } else {
+            d = here.parent();
+            continue;
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let head = head.trim();
+        return Some(match head.strip_prefix("ref: refs/heads/") {
+            Some(b) => b.to_string(),
+            None => head.chars().take(7).collect(),
+        });
+    }
+    None
 }
 
 fn error_text(e: &RpcError) -> String {
@@ -432,6 +519,18 @@ impl App {
     }
 
     async fn on_term(&mut self, ev: TermEvent) {
+        if let TermEvent::Mouse(m) = &ev {
+            match m.kind {
+                MouseEventKind::ScrollUp => {
+                    self.scroll_up = self.scroll_up.saturating_add(wheel_lines())
+                }
+                MouseEventKind::ScrollDown => {
+                    self.scroll_up = self.scroll_up.saturating_sub(wheel_lines())
+                }
+                _ => {}
+            }
+            return;
+        }
         let TermEvent::Key(key) = ev else { return };
         if key.kind != KeyEventKind::Press {
             return;
@@ -500,6 +599,7 @@ impl App {
                     self.send_prompt(text);
                 }
             }
+            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace => {
                 if self.cursor > 0 {
@@ -516,6 +616,8 @@ impl App {
             }
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
+            KeyCode::Home if ctrl => self.scroll_up = u16::MAX,
+            KeyCode::End if ctrl => self.scroll_up = 0,
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.input.chars().count(),
             KeyCode::PageUp => self.scroll_up = self.scroll_up.saturating_add(10),
@@ -544,6 +646,12 @@ impl App {
         match d {
             Done::Prompt(r) => {
                 self.busy = false;
+                if let Ok(v) = &r {
+                    self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);
+                    self.tokens.1 += v["usage"]["outputTokens"].as_u64().unwrap_or(0);
+                }
+                // A turn may have switched branches.
+                self.branch = git_branch(std::path::Path::new(&self.cwd));
                 if let Some(p) = self.permission.take() {
                     drop(p);
                 }
@@ -701,12 +809,21 @@ impl App {
                     } => {
                         self.entries.push(Entry::User(text));
                     }
-                    SessionUpdate::ToolCall(t) => self.entries.push(Entry::Tool {
-                        id: t.tool_call_id,
-                        title: t.title,
-                        status: t.status.unwrap_or(ToolCallStatus::Pending),
-                        output: String::new(),
-                    }),
+                    SessionUpdate::ToolCall(t) => {
+                        if self.busy {
+                            self.tool_started
+                                .insert(t.tool_call_id.clone(), Instant::now());
+                        }
+                        self.entries.push(Entry::Tool {
+                            id: t.tool_call_id,
+                            detail: tool_detail(t.kind, t.raw_input.as_ref()),
+                            kind: t.kind,
+                            title: t.title,
+                            status: t.status.unwrap_or(ToolCallStatus::Pending),
+                            output: String::new(),
+                            took: None,
+                        })
+                    }
                     SessionUpdate::ToolCallUpdate(u) => {
                         let text: Option<String> = u.content.as_ref().map(|c| {
                             c.iter()
@@ -722,15 +839,28 @@ impl App {
                                 .collect::<Vec<_>>()
                                 .join("\n")
                         });
+                        let finished = matches!(
+                            u.status,
+                            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                        );
+                        let started = if finished {
+                            self.tool_started.remove(&u.tool_call_id)
+                        } else {
+                            None
+                        };
                         if let Some(Entry::Tool {
                             title,
                             status,
                             output,
+                            took,
                             ..
                         }) = self.tool_mut(&u.tool_call_id)
                         {
                             if let Some(s) = u.status {
                                 *status = s;
+                            }
+                            if let Some(t) = started {
+                                *took = Some(t.elapsed());
                             }
                             if let Some(t) = u.title {
                                 *title = t;

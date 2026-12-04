@@ -3,12 +3,14 @@
 
 use std::collections::HashMap;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 const TAB_STOP: usize = 4;
-const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TASKLISTS);
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_TABLES);
 
 /// Expands tabs and drops escape sequences and other control characters. The terminal acts on them instead of
 /// drawing them: a tab moves the cursor past cells ratatui thinks it filled, leaving old text on screen, and
@@ -84,6 +86,67 @@ struct Renderer {
     link: Option<String>,
     /// The last block was a paragraph, so a list that follows belongs under it.
     after_paragraph: bool,
+    table: Option<Table>,
+}
+
+/// A table being read: its cells' text, drawn with borders once it ends.
+struct Table {
+    align: Vec<Alignment>,
+    rows: Vec<Vec<Vec<Span<'static>>>>,
+    row: Vec<Vec<Span<'static>>>,
+}
+
+impl Table {
+    fn lines(self) -> Vec<Line<'static>> {
+        let border = Style::default().fg(Color::DarkGray);
+        let cols = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let width = |c: &[Span<'_>]| c.iter().map(Span::width).sum::<usize>();
+        let widths: Vec<usize> = (0..cols)
+            .map(|i| {
+                self.rows
+                    .iter()
+                    .filter_map(|r| r.get(i))
+                    .map(|c| width(c))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let rule = |l: &str, m: &str, r: &str| {
+            let mid: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+            Line::styled(format!("{l}{}{r}", mid.join(m)), border)
+        };
+        let mut lines = vec![rule("┌", "┬", "┐")];
+        let last = self.rows.len().saturating_sub(1);
+        for (n, row) in self.rows.into_iter().enumerate() {
+            let mut spans = vec![Span::styled("│", border)];
+            for (i, w) in widths.iter().enumerate() {
+                let cell = row.get(i).cloned().unwrap_or_default();
+                let room = w - width(&cell);
+                let (before, after) = match self.align.get(i) {
+                    Some(Alignment::Right) => (room, 0),
+                    Some(Alignment::Center) => (room / 2, room - room / 2),
+                    _ => (0, room),
+                };
+                spans.push(Span::raw(" ".repeat(before + 1)));
+                if n == 0 {
+                    spans.extend(cell.into_iter().map(|s| {
+                        let style = s.style.add_modifier(Modifier::BOLD);
+                        s.style(style)
+                    }));
+                } else {
+                    spans.extend(cell);
+                }
+                spans.push(Span::raw(" ".repeat(after + 1)));
+                spans.push(Span::styled("│", border));
+            }
+            lines.push(Line::from(spans));
+            if n < last {
+                lines.push(rule("├", "┼", "┤"));
+            }
+        }
+        lines.push(rule("└", "┴", "┘"));
+        lines
+    }
 }
 
 impl Renderer {
@@ -140,6 +203,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         in_code: false,
         link: None,
         after_paragraph: false,
+        table: None,
     };
     let code = Style::default().fg(Color::Yellow);
     let dim = Style::default().fg(Color::DarkGray);
@@ -195,6 +259,14 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                     r.quote += 1;
                 }
                 Tag::HtmlBlock => r.flush(),
+                Tag::Table(align) => {
+                    r.flush();
+                    r.table = Some(Table {
+                        align,
+                        rows: Vec::new(),
+                        row: Vec::new(),
+                    });
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -230,6 +302,24 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                 // An HTML block is a block of its own: what follows starts on a new line after a gap, not on its
                 // last line.
                 TagEnd::HtmlBlock => r.gap(),
+                TagEnd::TableCell => {
+                    let cell = std::mem::take(&mut r.spans);
+                    if let Some(t) = &mut r.table {
+                        t.row.push(cell);
+                    }
+                }
+                TagEnd::TableHead | TagEnd::TableRow => {
+                    if let Some(t) = &mut r.table {
+                        let row = std::mem::take(&mut t.row);
+                        t.rows.push(row);
+                    }
+                }
+                TagEnd::Table => {
+                    if let Some(t) = r.table.take() {
+                        r.lines.extend(t.lines());
+                    }
+                    r.gap();
+                }
                 TagEnd::BlockQuote(_) => {
                     r.flush();
                     r.quote = r.quote.saturating_sub(1);
@@ -517,6 +607,7 @@ mod tests {
             "[ref][1] link\n\n[1]: https://x.dev",
             "```\nopen code\n``",
             "<div>\nhi\n</div>\n\nafter\n\n<!-- note -->\n- item",
+            "intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend",
         ];
         for s in samples {
             let mut cache = Blocks::default();
@@ -560,6 +651,29 @@ mod tests {
             texts(&render("intro\n\n<details>\n\n**bold**")),
             ["intro", "", "<details>", "", "bold"]
         );
+    }
+
+    #[test]
+    fn tables_are_drawn_with_borders() {
+        let lines =
+            render("| Modül | Görev |\n|---|--:|\n| `core` | oturum |\n| tui | ekran |\n\nsonra");
+        assert_eq!(
+            texts(&lines),
+            [
+                "┌───────┬────────┐",
+                "│ Modül │  Görev │",
+                "├───────┼────────┤",
+                "│ core  │ oturum │",
+                "├───────┼────────┤",
+                "│ tui   │  ekran │",
+                "└───────┴────────┘",
+                "",
+                "sonra",
+            ]
+        );
+        assert!(lines[1].spans[1..]
+            .iter()
+            .any(|s| s.style.add_modifier.contains(Modifier::BOLD)));
     }
 
     #[test]

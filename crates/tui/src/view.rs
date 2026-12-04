@@ -1,31 +1,80 @@
 //! Drawing.
 
-use codezal_protocol::ToolCallStatus;
-use ratatui::layout::{Constraint, Layout, Position};
+use std::sync::OnceLock;
+
+use codezal_protocol::{ToolCallStatus, ToolKind};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Entry};
 use crate::markdown::{clean, plain, render_cached, Blocks};
 
-/// Tool output lines shown under a tool call.
-const TOOL_PREVIEW_LINES: usize = 6;
+/// Output lines shown for a tool call until the output is expanded.
+const TOOL_PREVIEW_LINES: usize = 10;
 
-/// An entry as last drawn, with its lines wrapped to `width`.
+/// Background colours of the panels that hold your messages and tool calls.
+struct Palette {
+    user: Color,
+    running: Color,
+    done: Color,
+    failed: Color,
+}
+
+/// Panels need a background that differs from the terminal's a little. Terminals that say so in `COLORFGBG`
+/// (`fg;bg`, with 7 or 15 for a light background) get light panels; the rest, most of them dark, get dark ones.
+fn palette() -> &'static Palette {
+    static P: OnceLock<Palette> = OnceLock::new();
+    P.get_or_init(|| {
+        let light = std::env::var("COLORFGBG")
+            .ok()
+            .and_then(|v| v.rsplit(';').next().map(str::to_string))
+            .is_some_and(|bg| bg == "7" || bg == "15");
+        if light {
+            Palette {
+                user: Color::Rgb(226, 232, 244),
+                running: Color::Rgb(232, 232, 236),
+                done: Color::Rgb(226, 238, 232),
+                failed: Color::Rgb(244, 230, 226),
+            }
+        } else {
+            Palette {
+                user: Color::Rgb(30, 41, 59),
+                running: Color::Rgb(44, 46, 54),
+                done: Color::Rgb(24, 58, 44),
+                failed: Color::Rgb(70, 36, 28),
+            }
+        }
+    })
+}
+
+/// An entry as last drawn: its lines, the panel behind them if any, and its height at `width`.
 struct Drawn {
     entry: Entry,
     width: u16,
+    expanded: bool,
     lines: Vec<Line<'static>>,
+    panel: Option<Color>,
+    /// Rows of text, wrapped inside the panel's padding when there is one.
+    content: usize,
+    /// Rows in all: the text, the panel's padding above and below, and the gap after the entry.
     rows: usize,
     /// The answer's Markdown blocks, so a growing answer redraws only its last block.
     blocks: Blocks,
 }
 
+impl Drawn {
+    fn pad(&self) -> usize {
+        usize::from(self.panel.is_some())
+    }
+}
+
 /// Lines of the transcript, kept per entry. Drawing Markdown and wrapping lines costs time in proportion to the
-/// whole conversation, while a frame changes at most the last few entries: an entry is drawn again only when it
-/// or the width differs from the last time.
+/// whole conversation, while a frame changes at most the last few entries: an entry is drawn again only when it,
+/// the width or the expanded state differs from the last time.
 #[derive(Default)]
 pub struct DrawCache {
     drawn: Vec<Drawn>,
@@ -33,11 +82,11 @@ pub struct DrawCache {
 
 impl DrawCache {
     /// Brings the cache up to date with `entries` and returns each entry's height in rows.
-    fn update(&mut self, entries: &[Entry], width: u16) -> Vec<usize> {
+    fn update(&mut self, entries: &[Entry], width: u16, expanded: bool) -> Vec<usize> {
         self.drawn.truncate(entries.len());
         for (i, e) in entries.iter().enumerate() {
             if let Some(d) = self.drawn.get(i) {
-                if d.width == width && d.entry == *e {
+                if d.width == width && d.expanded == expanded && d.entry == *e {
                     continue;
                 }
             }
@@ -46,15 +95,20 @@ impl DrawCache {
                 .get_mut(i)
                 .map(|d| std::mem::take(&mut d.blocks))
                 .unwrap_or_default();
-            let lines = entry_lines(e, &mut blocks);
-            let rows = Paragraph::new(lines.clone())
+            let (lines, panel) = entry_lines(e, &mut blocks, expanded);
+            let pad = usize::from(panel.is_some());
+            let inner = width.saturating_sub(2 * pad as u16).max(1);
+            let content = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
-                .line_count(width);
+                .line_count(inner);
             let d = Drawn {
                 entry: e.clone(),
                 width,
+                expanded,
                 lines,
-                rows,
+                panel,
+                content,
+                rows: content + 2 * pad + 1,
                 blocks,
             };
             match self.drawn.get_mut(i) {
@@ -79,68 +133,166 @@ fn window(rows: &[usize], height: usize, up: usize) -> (usize, usize) {
     (first, top - above)
 }
 
-fn entry_lines(e: &Entry, blocks: &mut Blocks) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(Color::DarkGray);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    match e {
-        Entry::User(t) => {
-            for (i, l) in clean(t).lines().enumerate() {
-                let prefix = if i == 0 { "› " } else { "  " };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        prefix,
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(l.to_string(), Style::default().add_modifier(Modifier::BOLD)),
-                ]));
+/// Draws the entries that reach `area`, each in its own rows: the panel's background first, then its text, which
+/// is scrolled when the entry starts above the screen.
+fn draw_transcript(buf: &mut Buffer, area: Rect, drawn: &[Drawn], first: usize, skip: usize) {
+    let height = area.height as usize;
+    let mut y = 0usize;
+    for (i, d) in drawn[first..].iter().enumerate() {
+        if y >= height {
+            break;
+        }
+        let from = if i == 0 { skip } else { 0 };
+        let shown = (d.rows - from).min(height - y);
+        let to = from + shown;
+        let row = |local: usize| area.y + (y + local - from) as u16;
+        if let Some(bg) = d.panel {
+            let end = to.min(d.rows - 1);
+            if end > from {
+                let r = Rect::new(area.x, row(from), area.width, (end - from) as u16);
+                buf.set_style(r, Style::default().bg(bg));
             }
         }
-        Entry::Agent(t) => lines.extend(render_cached(t, blocks)),
-        Entry::Thought(t) => lines.extend(plain(t, dim)),
-        Entry::Tool {
-            title,
-            status,
-            output,
-            ..
-        } => {
-            let (mark, color) = match status {
-                ToolCallStatus::Pending => ("○", Color::Yellow),
-                ToolCallStatus::InProgress => ("◐", Color::Yellow),
-                ToolCallStatus::Completed => ("✓", Color::Green),
-                ToolCallStatus::Failed => ("✗", Color::Red),
+        let pad = d.pad();
+        let (a, b) = (from.max(pad), to.min(pad + d.content));
+        if b > a {
+            let r = Rect::new(
+                area.x + pad as u16,
+                row(a),
+                area.width.saturating_sub(2 * pad as u16),
+                (b - a) as u16,
+            );
+            Paragraph::new(d.lines.clone())
+                .wrap(Wrap { trim: false })
+                .scroll(((a - pad) as u16, 0))
+                .render(r, buf);
+        }
+        y += shown;
+    }
+}
+
+fn entry_lines(
+    e: &Entry,
+    blocks: &mut Blocks,
+    expanded: bool,
+) -> (Vec<Line<'static>>, Option<Color>) {
+    let dim = Style::default().fg(Color::DarkGray);
+    match e {
+        Entry::User(t) => (plain(t, Style::default()), Some(palette().user)),
+        Entry::Agent(t) => (render_cached(t, blocks), None),
+        Entry::Thought(t) => (plain(t, dim.add_modifier(Modifier::ITALIC)), None),
+        Entry::Tool { status, .. } => {
+            let p = palette();
+            let bg = match status {
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => p.running,
+                ToolCallStatus::Completed => p.done,
+                ToolCallStatus::Failed => p.failed,
             };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{mark} "), Style::default().fg(color)),
-                Span::styled(clean(title), Style::default().fg(Color::Blue)),
-            ]));
-            let output = clean(output);
-            let out: Vec<&str> = output.lines().collect();
-            for l in out.iter().take(TOOL_PREVIEW_LINES) {
-                lines.push(Line::styled(format!("  {l}"), dim));
-            }
-            if out.len() > TOOL_PREVIEW_LINES {
-                lines.push(Line::styled(
-                    format!("  … {} more lines", out.len() - TOOL_PREVIEW_LINES),
-                    dim,
-                ));
-            }
+            (tool_lines(e, expanded), Some(bg))
         }
         Entry::Plan(entries) => {
-            for p in entries {
-                let mark = match p.status.as_str() {
-                    "completed" => "[x]",
-                    "in_progress" => "[>]",
-                    _ => "[ ]",
-                };
-                lines.push(Line::from(format!("{mark} {}", clean(&p.content))));
-            }
+            let lines = entries
+                .iter()
+                .map(|p| {
+                    let (mark, style) = match p.status.as_str() {
+                        "completed" => ("[x]", dim),
+                        "in_progress" => ("[>]", Style::default().add_modifier(Modifier::BOLD)),
+                        _ => ("[ ]", Style::default()),
+                    };
+                    Line::styled(format!("{mark} {}", clean(&p.content)), style)
+                })
+                .collect();
+            (lines, None)
         }
-        Entry::Info(t) => lines.extend(plain(t, dim)),
-        Entry::Error(t) => lines.extend(plain(t, Style::default().fg(Color::Red))),
+        Entry::Info(t) => (plain(t, dim), None),
+        Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
     }
-    lines.push(Line::default());
+}
+
+/// A tool call: a title line, its output, and how long it took. A command shows the end of its output, where
+/// results and errors are; a file that was read is hidden, since the model read it, not you; other output shows
+/// its start. Ctrl+O shows all of it.
+fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
+    let Entry::Tool {
+        title,
+        kind,
+        detail,
+        status,
+        output,
+        took,
+        ..
+    } = e
+    else {
+        return Vec::new();
+    };
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let title = clean(title);
+    let mut head = Vec::new();
+    match status {
+        ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+            head.push(Span::styled("◐ ", Style::default().fg(Color::Yellow)))
+        }
+        ToolCallStatus::Failed => head.push(Span::styled("✗ ", Style::default().fg(Color::Red))),
+        ToolCallStatus::Completed => {}
+    }
+    if *kind == Some(ToolKind::Execute) {
+        head.push(Span::styled(format!("$ {title}"), bold));
+    } else {
+        match title.split_once(' ') {
+            Some((verb, rest)) => {
+                head.push(Span::styled(verb.to_string(), bold));
+                head.push(Span::raw(format!(" {rest}")));
+            }
+            None => head.push(Span::styled(title, bold)),
+        }
+    }
+    if !detail.is_empty() {
+        head.push(Span::styled(detail.clone(), dim));
+    }
+    let mut lines = vec![Line::from(head)];
+
+    let output = clean(output);
+    let out: Vec<&str> = output.lines().collect();
+    let hide_read = *kind == Some(ToolKind::Read) && *status != ToolCallStatus::Failed;
+    let shown: Vec<Line<'static>> = if out.is_empty() || (hide_read && !expanded) {
+        Vec::new()
+    } else if expanded || out.len() <= TOOL_PREVIEW_LINES {
+        out.iter().map(|l| Line::raw(l.to_string())).collect()
+    } else if *kind == Some(ToolKind::Execute) {
+        let skipped = out.len() - TOOL_PREVIEW_LINES;
+        std::iter::once(Line::styled(
+            format!("… {skipped} earlier lines (ctrl+o to expand)"),
+            dim,
+        ))
+        .chain(out[skipped..].iter().map(|l| Line::raw(l.to_string())))
+        .collect()
+    } else {
+        out[..TOOL_PREVIEW_LINES]
+            .iter()
+            .map(|l| Line::raw(l.to_string()))
+            .chain(std::iter::once(Line::styled(
+                format!(
+                    "… {} more lines (ctrl+o to expand)",
+                    out.len() - TOOL_PREVIEW_LINES
+                ),
+                dim,
+            )))
+            .collect()
+    };
+    if !shown.is_empty() {
+        lines.push(Line::default());
+        lines.extend(shown);
+    }
+    if let Some(t) = took {
+        lines.push(Line::default());
+        let took = if t.as_millis() < 1000 {
+            format!("Took {}ms", t.as_millis())
+        } else {
+            format!("Took {:.1}s", t.as_secs_f64())
+        };
+        lines.push(Line::styled(took, dim));
+    }
     lines
 }
 
@@ -152,26 +304,29 @@ pub fn draw(f: &mut Frame, app: &App) {
         Constraint::Min(1),
         Constraint::Length(permission_height),
         Constraint::Length(input_lines + 2),
-        Constraint::Length(1),
+        Constraint::Length(2),
     ])
     .areas(area);
 
-    // Only the entries that reach the screen are handed to the paragraph.
+    // Only the entries that reach the screen are drawn.
     let mut cache = app.draw_cache.borrow_mut();
-    let rows = cache.update(&app.entries, main.width);
-    let (first, skip) = window(&rows, main.height as usize, app.scroll_up as usize);
-    let mut lines = Vec::new();
-    let mut taken = 0;
-    for d in &cache.drawn[first..] {
-        if taken >= skip + main.height as usize {
-            break;
-        }
-        lines.extend(d.lines.iter().cloned());
-        taken += d.rows;
-    }
+    let rows = cache.update(&app.entries, main.width, app.expand_tools);
+    let total: usize = rows.iter().sum();
+    let up = (app.scroll_up as usize).min(total.saturating_sub(main.height as usize));
+    let (first, skip) = window(&rows, main.height as usize, up);
+    draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
     drop(cache);
-    let para = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
-    f.render_widget(para.scroll((skip as u16, 0)), main);
+    if up > 0 && main.height > 0 {
+        let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                " ↓ Jump to latest · Ctrl+End ",
+                Style::default().add_modifier(Modifier::REVERSED),
+            ))
+            .alignment(Alignment::Center),
+            bar,
+        );
+    }
 
     if let Some(p) = &app.permission {
         let text = Line::from(vec![
@@ -192,14 +347,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         );
     }
 
+    let dim = Style::default().fg(Color::DarkGray);
     let hint = if app.busy {
         " working · Enter adds to the turn · Esc stops "
     } else {
         " message "
     };
     let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Span::styled(hint, Style::default().fg(Color::DarkGray)));
+        .borders(Borders::TOP | Borders::BOTTOM)
+        .border_style(dim)
+        .title(Span::styled(hint, dim));
     let inner = block.inner(input);
     f.render_widget(Paragraph::new(app.input.clone()).block(block), input);
     if app.permission.is_none() {
@@ -216,32 +373,51 @@ pub fn draw(f: &mut Frame, app: &App) {
         ));
     }
 
-    let mut parts = vec!["codezal".to_string()];
-    if let Some(t) = &app.title {
-        parts.push(t.chars().take(40).collect());
+    let [first_line, second_line] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(status);
+    let width = status.width as usize;
+    // First line: the folder and branch, and the session's title on the right.
+    let title: String = app
+        .title
+        .as_deref()
+        .map(|t| t.chars().take(40).collect())
+        .unwrap_or_default();
+    let place_room = width.saturating_sub(title.chars().count() + 2);
+    let mut place = home_relative(&app.cwd);
+    if let Some(b) = &app.branch {
+        place = format!("{place} ({b})");
     }
-    if !app.mode.is_empty() {
-        parts.push(app.mode.clone());
-    }
-    if !app.model.is_empty() {
-        parts.push(app.model.clone());
-    }
-    if let Some((used, size)) = app.context {
-        parts.push(context_label(used, size));
-    }
-    let head = parts.join(" · ");
-    // The folder goes last and gives way first: what is left of the row after the rest, cut from the left so the
-    // end of the path, the part that tells folders apart, stays visible.
-    let room = (status.width as usize).saturating_sub(head.chars().count() + 3);
-    let path = fit_path(&home_relative(&app.cwd), room);
-    let text = if path.is_empty() {
-        head
-    } else {
-        format!("{head} · {path}")
-    };
     f.render_widget(
-        Paragraph::new(Line::styled(text, Style::default().fg(Color::DarkGray))),
-        status,
+        Paragraph::new(Line::styled(fit_path(&place, place_room), dim)),
+        first_line,
+    );
+    f.render_widget(
+        Paragraph::new(Line::styled(title, dim)).alignment(Alignment::Right),
+        first_line,
+    );
+    // Second line: context and tokens on the left, the model and mode on the right.
+    let mut left = Vec::new();
+    if let Some((used, size)) = app.context {
+        left.push(context_label(used, size));
+    }
+    if app.tokens != (0, 0) {
+        left.push(format!(
+            "↑{} ↓{}",
+            tokens(app.tokens.0),
+            tokens(app.tokens.1)
+        ));
+    }
+    let right: Vec<&str> = [app.model.as_str(), app.mode.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    f.render_widget(
+        Paragraph::new(Line::styled(left.join(" · "), dim)),
+        second_line,
+    );
+    f.render_widget(
+        Paragraph::new(Line::styled(right.join(" · "), dim)).alignment(Alignment::Right),
+        second_line,
     );
 }
 
@@ -314,14 +490,84 @@ mod tests {
     fn an_entry_is_drawn_again_only_when_it_changes() {
         let mut cache = DrawCache::default();
         let mut entries = vec![Entry::Info("a".into()), Entry::Agent("one".into())];
-        assert_eq!(cache.update(&entries, 40), [2, 2]);
+        // One content row and a gap each.
+        assert_eq!(cache.update(&entries, 40, false), [2, 2]);
         let first = cache.drawn[0].lines.as_ptr();
         entries[1] = Entry::Agent("one\n\ntwo".into());
-        assert_eq!(cache.update(&entries, 40), [2, 4]);
+        assert_eq!(cache.update(&entries, 40, false), [2, 4]);
         assert_eq!(cache.drawn[0].lines.as_ptr(), first);
-        assert_eq!(cache.update(&entries, 2), [2, 6]);
+        // "one" and "two" wrap at width 2.
+        assert_eq!(cache.update(&entries, 2, false), [2, 6]);
         entries.pop();
-        assert_eq!(cache.update(&entries, 2), [2]);
+        assert_eq!(cache.update(&entries, 2, false), [2]);
+    }
+
+    #[test]
+    fn panels_add_padding_and_wrap_inside_it() {
+        let mut cache = DrawCache::default();
+        // A padding row above and below, a gap, and the text wrapped to width - 2.
+        let entries = vec![Entry::User("abcdef".into())];
+        assert_eq!(cache.update(&entries, 8, false), [4]);
+        assert_eq!(cache.update(&entries, 5, false), [5]);
+    }
+
+    fn tool(kind: ToolKind, title: &str, output: &str, status: ToolCallStatus) -> Entry {
+        Entry::Tool {
+            id: "t".into(),
+            title: title.into(),
+            kind: Some(kind),
+            detail: String::new(),
+            status,
+            output: output.into(),
+            took: Some(std::time::Duration::from_millis(1234)),
+        }
+    }
+
+    fn texts(lines: &[Line<'_>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn commands_show_their_last_lines_and_expand() {
+        let out: Vec<String> = (1..=15).map(|i| format!("line {i}")).collect();
+        let e = tool(
+            ToolKind::Execute,
+            "ls",
+            &out.join("\n"),
+            ToolCallStatus::Completed,
+        );
+        let shown = texts(&tool_lines(&e, false));
+        assert_eq!(shown[0], "$ ls");
+        assert_eq!(shown[2], "… 5 earlier lines (ctrl+o to expand)");
+        assert_eq!(shown[3], "line 6");
+        assert_eq!(shown[12], "line 15");
+        assert_eq!(shown.last().unwrap(), "Took 1.2s");
+        assert_eq!(tool_lines(&e, true).len(), 1 + 1 + 15 + 2);
+    }
+
+    #[test]
+    fn a_finished_read_hides_the_file_until_expanded() {
+        let e = tool(
+            ToolKind::Read,
+            "Read src/a.rs",
+            "fn a() {}",
+            ToolCallStatus::Completed,
+        );
+        assert_eq!(
+            texts(&tool_lines(&e, false)),
+            ["Read src/a.rs", "", "Took 1.2s"]
+        );
+        assert!(texts(&tool_lines(&e, true)).contains(&"fn a() {}".to_string()));
+        let failed = tool(
+            ToolKind::Read,
+            "Read x",
+            "no such file",
+            ToolCallStatus::Failed,
+        );
+        assert!(texts(&tool_lines(&failed, false)).contains(&"no such file".to_string()));
     }
 
     #[test]
