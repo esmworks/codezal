@@ -63,6 +63,8 @@ pub fn clip(text: &str) -> String {
 /// The updates that show a stored history to a client (`session/load`).
 pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
     let mut out = Vec::new();
+    // Calls of the `subagent` tool, whose results name their session.
+    let mut subagents = std::collections::HashSet::new();
     for item in items {
         match item {
             Item::User { content, .. } => {
@@ -98,6 +100,10 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
             } => {
                 let args = parse_args(arguments).unwrap_or_default();
                 let tool = registry.get(name);
+                let meta = crate::subagent::call_meta(name, None);
+                if meta.is_some() {
+                    subagents.insert(call_id.as_str());
+                }
                 out.push(SessionUpdate::ToolCall(ToolCall {
                     tool_call_id: call_id.clone(),
                     title: tool
@@ -110,7 +116,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                     locations: vec![],
                     raw_input: Some(args),
                     raw_output: None,
-                    meta: None,
+                    meta,
                 }));
             }
             Item::ToolResult {
@@ -128,6 +134,15 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 content: Some(vec![ToolCallContent::Content {
                     content: ContentBlock::text(clip(output)),
                 }]),
+                // Read from the whole output: a long answer is clipped above, and its last line with it.
+                meta: if subagents.contains(call_id.as_str()) {
+                    crate::subagent::call_meta(
+                        crate::subagent::NAME,
+                        crate::subagent::session_in_output(output),
+                    )
+                } else {
+                    None
+                },
                 ..Default::default()
             })),
         }
@@ -198,6 +213,46 @@ mod tests {
         assert!(
             matches!(&u[3], SessionUpdate::ToolCallUpdate(t) if t.status == Some(ToolCallStatus::Completed))
         );
+    }
+
+    #[test]
+    fn a_replayed_subagent_names_its_session_even_when_its_answer_is_clipped() {
+        let answer = format!(
+            "{}\n\nsession_id: kid-1 (pass it to continue this subagent)",
+            "x".repeat(200 * 1024)
+        );
+        let items = vec![
+            Item::ToolCall {
+                call_id: "s".into(),
+                name: crate::subagent::NAME.into(),
+                arguments: "{\"prompt\":\"look\"}".into(),
+            },
+            Item::ToolResult {
+                call_id: "s".into(),
+                output: answer,
+                is_error: false,
+                images: vec![],
+            },
+            Item::ToolCall {
+                call_id: "b".into(),
+                name: "bash".into(),
+                arguments: "{\"command\":\"ls\"}".into(),
+            },
+        ];
+        let u = replay(&items, &Registry::builtin());
+        let SessionUpdate::ToolCall(call) = &u[0] else {
+            panic!("{:?}", u[0]);
+        };
+        assert_eq!(call.meta.as_ref().unwrap()["codezal"]["subagent"], true);
+        let SessionUpdate::ToolCallUpdate(done) = &u[1] else {
+            panic!("{:?}", u[1]);
+        };
+        assert_eq!(
+            done.meta.as_ref().unwrap()["codezal"]["subagentSessionId"],
+            "kid-1"
+        );
+        // Other tools carry nothing.
+        assert!(matches!(&u[2], SessionUpdate::ToolCall(t) if t.meta.is_none()));
     }
 
     #[test]

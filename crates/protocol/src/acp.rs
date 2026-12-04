@@ -29,6 +29,10 @@ pub mod method {
     pub const SESSION_CHECKPOINTS: &str = "_codezal/session/checkpoints";
     pub const SESSION_REWIND: &str = "_codezal/session/rewind";
     pub const SESSION_REDO: &str = "_codezal/session/redo";
+    /// A subagent's work, Codezal's own: `{sessionId, subagentId}` gives `{updates}`, the `session/update`s that
+    /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
+    /// A `subagent` call names that session in `_meta.codezal.subagentSessionId` once it has one.
+    pub const SESSION_HISTORY: &str = "_codezal/session/history";
     /// Provider configuration (unstable in ACP). Secrets travel in `headers` and stay in memory.
     pub const PROVIDERS_SET: &str = "providers/set";
     pub const PROVIDERS_LIST: &str = "providers/list";
@@ -342,6 +346,14 @@ pub struct LoadSessionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SessionIdParams {
     pub session_id: String,
+}
+
+/// Parameters of [`method::SESSION_HISTORY`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryParams {
+    pub session_id: String,
+    pub subagent_id: String,
 }
 
 /// Parameters of [`method::SESSION_REWIND`].

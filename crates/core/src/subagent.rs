@@ -36,6 +36,35 @@ pub const MAX_TOGETHER: usize = 4;
 /// Longest answer given back to the parent, as for other tool outputs.
 const MAX_ANSWER_BYTES: usize = 50 * 1024;
 const DEFAULT_AGENT: &str = "general";
+/// How a subagent's answer starts its last line, which names its session so the model can continue it.
+const FOOTER: &str = "session_id: ";
+
+fn footer(id: &str) -> String {
+    format!("{FOOTER}{id} (pass it to continue this subagent)")
+}
+
+/// The subagent session a `subagent` call's output names in its last line.
+pub fn session_in_output(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .last()?
+        .strip_prefix(FOOTER)?
+        .split_whitespace()
+        .next()
+}
+
+/// `_meta` for a call of the `subagent` tool, None for any other: a client can then draw it as a subagent rather
+/// than as one more tool, and fetch its work from `session` (`_codezal/session/history`) once there is one.
+pub fn call_meta(name: &str, session: Option<&str>) -> Option<Value> {
+    if name != NAME {
+        return None;
+    }
+    let mut meta = json!({ "codezal": { "subagent": true } });
+    if let Some(s) = session {
+        meta["codezal"]["subagentSessionId"] = json!(s);
+    }
+    Some(meta)
+}
 
 /// The tool as the model sees it. Running it needs the engine and the client, so the session runs it itself
 /// ([`Session::run_subagent`]); this only describes it.
@@ -383,6 +412,7 @@ impl Session {
             update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: c.call_id.clone(),
                 status: Some(ToolCallStatus::InProgress),
+                meta: call_meta(NAME, Some(&child.id)),
                 ..Default::default()
             }),
         });
@@ -394,10 +424,7 @@ impl Session {
         });
         let result = run_child(&child, eng, &child_client, start, args.prompt).await;
         let answer = final_answer(&child.state.lock().await.items);
-        let footer = format!(
-            "session_id: {} (pass it to continue this subagent)",
-            child.id
-        );
+        let footer = footer(&child.id);
         let problem = match result {
             Ok(r) => {
                 if let (Some(u), Ok(mut all)) = (r.usage, self.child_usage.lock()) {

@@ -1119,7 +1119,7 @@ impl Session {
                     .unwrap_or_default(),
                 raw_input: Some(args),
                 raw_output: None,
-                meta: None,
+                meta: crate::subagent::call_meta(name, None),
             }),
         );
     }

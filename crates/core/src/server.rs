@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, ContentBlock, LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest,
-    RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError, SessionIdParams,
-    SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest,
-    SetProviderRequest, SteeringRequest, PROTOCOL_VERSION,
+    method, ContentBlock, HistoryParams, LoadSessionRequest, McpServer, Message, NewSessionRequest,
+    PromptRequest, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
+    SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
+    SetModeRequest, SetProviderRequest, SteeringRequest, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
@@ -370,6 +370,31 @@ async fn handle(
                 .map(|c| json!({"index": c.index, "text": c.text, "files": c.files}))
                 .collect();
             Ok(json!({ "checkpoints": list }))
+        }
+        method::SESSION_HISTORY => {
+            let p: HistoryParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let open = s.children.lock().await.get(&p.subagent_id).cloned();
+            let (items, registry) = match open {
+                // As it stands, mid-turn too: each response and each result is in it once it is complete.
+                Some(child) => (child.state.lock().await.items.clone(), child.registry()),
+                // Read only; opening it would start its MCP servers to show a finished history.
+                None => {
+                    let data = engine
+                        .store
+                        .load(&p.subagent_id)
+                        .map_err(|e| RpcError::internal(format!("{e:#}")))?
+                        .filter(|d| d.parent.as_deref() == Some(s.id.as_str()))
+                        .ok_or_else(|| {
+                            RpcError::resource_not_found(format!(
+                                "no subagent {} in this session",
+                                p.subagent_id
+                            ))
+                        })?;
+                    (data.items, codezal_tools::Registry::builtin())
+                }
+            };
+            Ok(json!({ "updates": replay(&items, &registry) }))
         }
         method::SESSION_REWIND => {
             let p: RewindParams = parse(params)?;

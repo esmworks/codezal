@@ -166,15 +166,23 @@ for line in agent.stdout:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
         prompt(3, "do two things")
-    elif m.get("id") in (3, 4, 5, 7, 8):
+    elif m.get("id") in (3, 4, 5, 7, 8, 9, 10):
         results[m["id"]] = m.get("result") or m.get("error")
         if m["id"] == 3:
+            # A subagent's work can be read while the session still holds it...
+            send({"jsonrpc": "2.0", "id": 9, "method": "_codezal/session/history",
+                  "params": {"sessionId": sid, "subagentId": explore_id}})
+        elif m["id"] == 9:
             prompt(4, f"CONTINUE {child_id}")
         elif m["id"] == 4:
             # Loading the session again forgets the subagents it ran; continuing one reads it from disk.
             send({"jsonrpc": "2.0", "id": 7, "method": "session/load",
                   "params": {"sessionId": sid, "cwd": project, "mcpServers": []}})
         elif m["id"] == 7:
+            # ...and from disk once it has forgotten it.
+            send({"jsonrpc": "2.0", "id": 10, "method": "_codezal/session/history",
+                  "params": {"sessionId": sid, "subagentId": child_id}})
+        elif m["id"] == 10:
             prompt(8, f"CONTINUE_EXPLORE {explore_id}")
         elif m["id"] == 8:
             prompt(5, "SLOW")
@@ -188,7 +196,16 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, 7, 8, "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, 9, 10, "cancel_took", "list"}, f"not every request was answered: {results}")
+# The client is told which calls run subagents and which session each runs in, to read its work by.
+named = [(u.get("_meta") or {}).get("codezal", {}) for u in updates if u["toolCallId"] == "p1"]
+calls = [u for u in updates if u["toolCallId"] == "p1" and u["sessionUpdate"] == "tool_call"]
+check(calls and all(u["_meta"]["codezal"]["subagent"] for u in calls), f"the subagent call is not marked: {calls}")
+check(any(n.get("subagentSessionId") == explore_id for n in named), f"the subagent's session is not named: {named}")
+kinds = [u["sessionUpdate"] for u in results[9]["updates"]]
+check(kinds[0] == "user_message_chunk" and "tool_call" in kinds, f"the explore subagent's work: {kinds}")
+users = [u["content"]["text"] for u in results[10]["updates"] if u["sessionUpdate"] == "user_message_chunk"]
+check(users == ["GENERAL run echo", "GENERAL follow-up"], f"the general subagent's work read from disk: {users}")
 parent_tools = next(r["tools"] for r in REQUESTS if not r["child"])
 check("subagent" in parent_tools, "the parent is not offered the subagent tool")
 explore = [r for r in REQUESTS if r["child"] and r["first"] == "EXPLORE"]
