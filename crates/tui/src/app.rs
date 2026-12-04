@@ -176,6 +176,10 @@ pub struct App {
     pub expand_tools: bool,
     /// When each running tool call started.
     tool_started: HashMap<String, Instant>,
+    /// How long each turn of this TUI ran, by its message's place in `entries`; a session read back has none.
+    pub turn_took: HashMap<usize, Duration>,
+    /// The running turn's message and when it was sent.
+    turn_from: Option<(usize, Instant)>,
     /// Tokens sent and received over the session's turns in this TUI.
     pub tokens: (u64, u64),
     /// Of the tokens sent, those read from the provider's prompt cache, once a provider has reported any.
@@ -274,6 +278,8 @@ pub async fn run(opts: Options) -> Result<()> {
         hold: Default::default(),
         expand_tools: false,
         tool_started: HashMap::new(),
+        turn_took: HashMap::new(),
+        turn_from: None,
         tokens: (0, 0),
         cache_read: None,
         branch: git_branch(&opts.cwd),

@@ -105,6 +105,7 @@ impl App {
             "/new" | "/clear" => {
                 let leaving = self.session.clone();
                 self.entries = vec![Entry::Banner];
+                self.forget_turns();
                 self.pending = None;
                 if !self.new_session().await {
                     return;

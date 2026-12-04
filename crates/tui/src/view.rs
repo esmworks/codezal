@@ -1,7 +1,8 @@
 //! Drawing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use codezal_protocol::{ToolCallStatus, ToolKind};
 use ratatui::buffer::Buffer;
@@ -69,6 +70,8 @@ struct Drawn {
     place: Option<Place>,
     /// The key of the group a click on it opens or closes.
     toggle: Option<String>,
+    /// How long the turn ran, on a turn's folded work.
+    took: Option<Duration>,
 }
 
 /// What a click on a row of the transcript does.
@@ -151,7 +154,8 @@ pub struct DrawCache {
 impl DrawCache {
     /// Brings the cache up to date with `entries` and returns each item's height in rows. Groups whose key is in
     /// `open` show what they hold; `expanded` shows every entry on its own, with all of its output. `fold`, when
-    /// set, says whether the last turn still runs, and the work of the finished ones is folded.
+    /// set, says whether the last turn still runs, and the work of the finished ones is folded, with how long the
+    /// turn ran from `took`, by its message's place in `entries`.
     fn update(
         &mut self,
         entries: &[Entry],
@@ -159,6 +163,7 @@ impl DrawCache {
         expanded: bool,
         open: &HashSet<String>,
         fold: Option<bool>,
+        took: &HashMap<usize, Duration>,
     ) -> Vec<usize> {
         let items = groups::items(entries, open, expanded, fold);
         self.drawn.truncate(items.len());
@@ -169,12 +174,22 @@ impl DrawCache {
                 Item::One(j) => places[j].clone(),
                 _ => None,
             };
+            // Work starts right after the message of its turn.
+            let turn_took = match item {
+                Item::Steps { .. } => range
+                    .start
+                    .checked_sub(1)
+                    .and_then(|u| took.get(&u))
+                    .copied(),
+                _ => None,
+            };
             if let Some(d) = self.drawn.get(i) {
                 if d.width == width
                     && d.expanded == expanded
                     && same_shape(&d.item, &item)
                     && d.entries[..] == entries[range.clone()]
                     && d.place == place
+                    && d.took == turn_took
                 {
                     continue;
                 }
@@ -191,7 +206,7 @@ impl DrawCache {
                     (explored_lines(&entries[range.clone()], *open), None)
                 }
                 (Item::Steps { open, .. }, _) => {
-                    (steps_lines(&entries[range.clone()], *open), None)
+                    (steps_lines(&entries[range.clone()], *open, turn_took), None)
                 }
             };
             let toggle = groups::key(entries, &item);
@@ -213,6 +228,7 @@ impl DrawCache {
                 blocks,
                 place,
                 toggle,
+                took: turn_took,
             };
             match self.drawn.get_mut(i) {
                 Some(slot) => *slot = d,
@@ -669,8 +685,9 @@ fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
     lines
 }
 
-/// A finished turn's work on one line: how many steps, and what they did. A click opens it.
-fn steps_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
+/// A finished turn's work on one line: how many steps, what they did, and how long the turn ran when this TUI ran
+/// it. A click opens it.
+fn steps_lines(entries: &[Entry], open: bool, took: Option<Duration>) -> Vec<Line<'static>> {
     let dim = Style::default().fg(Color::DarkGray);
     let steps = entries
         .iter()
@@ -696,7 +713,22 @@ fn steps_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" · {}", groups::work_counts(entries)), dim),
+        Span::styled(
+            took.map(|t| format!(" · {}", turn_label(t)))
+                .unwrap_or_default(),
+            dim,
+        ),
     ])]
+}
+
+/// How long a turn ran, to the second: "45s", "3m 12s", "1h 5m".
+fn turn_label(t: Duration) -> String {
+    let s = t.as_secs();
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, m, _) => format!("{h}h {m}m"),
+    }
 }
 
 /// Most of a running subagent's calls shown under its title; the earlier ones are counted.
@@ -1003,6 +1035,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 app.expand_tools,
                 &app.open,
                 Some(app.busy()),
+                &app.turn_took,
             );
             let total: usize = rows.iter().sum();
             let before = app.drawn_rows.replace(total);
@@ -1216,7 +1249,14 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
     }
     let mut cache = app.sub_cache.borrow_mut();
     // A subagent's work is what this view is opened to see, so it is not folded.
-    let rows = cache.update(&v.entries, body.width, app.expand_tools, &app.open, None);
+    let rows = cache.update(
+        &v.entries,
+        body.width,
+        app.expand_tools,
+        &app.open,
+        None,
+        &HashMap::new(),
+    );
     let total: usize = rows.iter().sum();
     let before = app.sub_rows.replace(total);
     let height = body.height as usize;
@@ -1910,23 +1950,26 @@ mod tests {
         let mut entries = vec![Entry::Info("a".into()), Entry::Agent("one".into())];
         // One content row and a gap each.
         assert_eq!(
-            cache.update(&entries, 40, false, &HashSet::new(), None),
+            cache.update(&entries, 40, false, &HashSet::new(), None, &HashMap::new()),
             [2, 2]
         );
         let first = cache.drawn[0].lines.as_ptr();
         entries[1] = Entry::Agent("one\n\ntwo".into());
         assert_eq!(
-            cache.update(&entries, 40, false, &HashSet::new(), None),
+            cache.update(&entries, 40, false, &HashSet::new(), None, &HashMap::new()),
             [2, 4]
         );
         assert_eq!(cache.drawn[0].lines.as_ptr(), first);
         // "one" and "two" wrap at width 2.
         assert_eq!(
-            cache.update(&entries, 2, false, &HashSet::new(), None),
+            cache.update(&entries, 2, false, &HashSet::new(), None, &HashMap::new()),
             [2, 6]
         );
         entries.pop();
-        assert_eq!(cache.update(&entries, 2, false, &HashSet::new(), None), [2]);
+        assert_eq!(
+            cache.update(&entries, 2, false, &HashSet::new(), None, &HashMap::new()),
+            [2]
+        );
     }
 
     #[test]
@@ -1934,8 +1977,14 @@ mod tests {
         let mut cache = DrawCache::default();
         // A padding row above and below, a gap, and the text wrapped to width - 2.
         let entries = vec![Entry::User("abcdef".into())];
-        assert_eq!(cache.update(&entries, 8, false, &HashSet::new(), None), [4]);
-        assert_eq!(cache.update(&entries, 5, false, &HashSet::new(), None), [5]);
+        assert_eq!(
+            cache.update(&entries, 8, false, &HashSet::new(), None, &HashMap::new()),
+            [4]
+        );
+        assert_eq!(
+            cache.update(&entries, 5, false, &HashSet::new(), None, &HashMap::new()),
+            [5]
+        );
     }
 
     fn tool(kind: ToolKind, title: &str, output: &str, status: ToolCallStatus) -> Entry {
@@ -1991,7 +2040,7 @@ mod tests {
         let mut cache = DrawCache::default();
         // The heading and the first row; the last row and the gap after the list; the answer and its gap.
         assert_eq!(
-            cache.update(&entries, 60, false, &HashSet::new(), None),
+            cache.update(&entries, 60, false, &HashSet::new(), None, &HashMap::new()),
             [2, 2, 2]
         );
         let a = texts(&cache.drawn[0].lines);
@@ -2009,7 +2058,7 @@ mod tests {
         let mut more = entries.clone();
         more.insert(2, subagent("c", 0, ToolCallStatus::InProgress));
         assert_eq!(
-            cache.update(&more, 60, false, &HashSet::new(), None),
+            cache.update(&more, 60, false, &HashSet::new(), None, &HashMap::new()),
             [2, 1, 2, 2]
         );
         assert!(texts(&cache.drawn[1].lines)[0].starts_with("  ├ ✓"));
@@ -2026,7 +2075,14 @@ mod tests {
             *took = None;
         }
         let mut c = DrawCache::default();
-        c.update(&[works, waits], 70, false, &HashSet::new(), None);
+        c.update(
+            &[works, waits],
+            70,
+            false,
+            &HashSet::new(),
+            None,
+            &HashMap::new(),
+        );
         let head = texts(&c.drawn[0].lines);
         assert_eq!(
             head[0],
@@ -2046,7 +2102,14 @@ mod tests {
         // A narrow screen cuts the rows rather than wrapping them.
         for width in [24, 12] {
             assert_eq!(
-                cache.update(&entries, width, false, &HashSet::new(), None),
+                cache.update(
+                    &entries,
+                    width,
+                    false,
+                    &HashSet::new(),
+                    None,
+                    &HashMap::new()
+                ),
                 [2, 2, 2]
             );
             for d in &cache.drawn[..2] {
@@ -2057,7 +2120,7 @@ mod tests {
         }
 
         // Ctrl+O lists each one's calls under its row.
-        let rows = cache.update(&entries, 60, true, &HashSet::new(), None);
+        let rows = cache.update(&entries, 60, true, &HashSet::new(), None, &HashMap::new());
         assert_eq!(rows, [4, 5, 2]);
         assert_eq!(texts(&cache.drawn[0].lines)[2], "  │     ⎿ ✓ Read f1");
     }
@@ -2070,7 +2133,7 @@ mod tests {
             subagent("b", 1, ToolCallStatus::Completed),
         ];
         let mut cache = DrawCache::default();
-        let rows = cache.update(&entries, 40, false, &HashSet::new(), None);
+        let rows = cache.update(&entries, 40, false, &HashSet::new(), None, &HashMap::new());
         assert_eq!(rows, [2, 2, 2]);
         let a = Some(Target::Subagent("a".into()));
         let b = Some(Target::Subagent("b".into()));
@@ -2130,7 +2193,10 @@ mod tests {
         assert_eq!(shown[4], "    … 12 more lines");
         // Nothing of it sits on a panel.
         let mut cache = DrawCache::default();
-        assert_eq!(cache.update(&[e], 40, false, &HashSet::new(), None), [6]);
+        assert_eq!(
+            cache.update(&[e], 40, false, &HashSet::new(), None, &HashMap::new()),
+            [6]
+        );
         assert_eq!(cache.drawn[0].panel, None);
     }
 
@@ -2187,7 +2253,10 @@ mod tests {
         let mut cache = DrawCache::default();
         let none = HashSet::new();
         // While one runs, it shows under the line.
-        assert_eq!(cache.update(&entries, 60, false, &none, None), [2, 3]);
+        assert_eq!(
+            cache.update(&entries, 60, false, &none, None, &HashMap::new()),
+            [2, 3]
+        );
         assert_eq!(
             texts(&cache.drawn[1].lines),
             [
@@ -2199,7 +2268,10 @@ mod tests {
         if let Entry::Tool { status, .. } = &mut entries[3] {
             *status = ToolCallStatus::Completed;
         }
-        assert_eq!(cache.update(&entries, 60, false, &none, None), [2, 2]);
+        assert_eq!(
+            cache.update(&entries, 60, false, &none, None, &HashMap::new()),
+            [2, 2]
+        );
         assert_eq!(
             texts(&cache.drawn[1].lines),
             ["▸ Explored 1 file, 1 search · 1.0s"]
@@ -2210,7 +2282,10 @@ mod tests {
             [None, None, Some(key.clone()), None, None]
         );
         let open = HashSet::from(["explored:a".to_string()]);
-        assert_eq!(cache.update(&entries, 60, false, &open, None), [2, 5]);
+        assert_eq!(
+            cache.update(&entries, 60, false, &open, None, &HashMap::new()),
+            [2, 5]
+        );
         assert_eq!(
             texts(&cache.drawn[1].lines),
             [
@@ -2222,7 +2297,12 @@ mod tests {
         );
         assert_eq!(cache.row_of("explored:a"), Some(2));
         // Ctrl+O shows each call on its own, with its output.
-        assert_eq!(cache.update(&entries, 60, true, &none, None).len(), 4);
+        assert_eq!(
+            cache
+                .update(&entries, 60, true, &none, None, &HashMap::new())
+                .len(),
+            4
+        );
     }
 
     #[test]
@@ -2232,11 +2312,13 @@ mod tests {
         let none = HashSet::new();
         // Running, every step shows.
         assert_eq!(
-            cache.update(&entries, 80, false, &none, Some(true)).len(),
+            cache
+                .update(&entries, 80, false, &none, Some(true), &HashMap::new())
+                .len(),
             9
         );
         // Ended: the message, the steps' line, the failed call and the error, the answer.
-        let rows = cache.update(&entries, 80, false, &none, Some(false));
+        let rows = cache.update(&entries, 80, false, &none, Some(false), &HashMap::new());
         assert_eq!(rows, [4, 2, 3, 2, 2]);
         assert_eq!(
             texts(&cache.drawn[1].lines),
@@ -2247,10 +2329,24 @@ mod tests {
         assert_eq!(cache.targets(0, 0, 6), [None, None, None, None, key, None]);
         // Opened: the line, then each step, the reads together.
         let open = HashSet::from(["steps:a".to_string()]);
-        let rows = cache.update(&entries, 80, false, &open, Some(false));
+        let rows = cache.update(&entries, 80, false, &open, Some(false), &HashMap::new());
         assert_eq!(rows.len(), 10);
         assert!(texts(&cache.drawn[1].lines)[0].starts_with("▾ 7 steps"));
         assert!(texts(&cache.drawn[3].lines)[0].starts_with("▸ Explored 2 files"));
+        // Run in this TUI, the turn's time follows, kept by its message's place.
+        let took = HashMap::from([(0, Duration::from_secs(72))]);
+        cache.update(&entries, 80, false, &none, Some(false), &took);
+        assert_eq!(
+            texts(&cache.drawn[1].lines),
+            ["▸ 7 steps · 1 edit, 2 commands, 2 reads, 1 message, 1 thought · 1m 12s"]
+        );
+    }
+
+    #[test]
+    fn a_turns_time_is_whole_seconds_minutes_and_hours() {
+        assert_eq!(turn_label(Duration::from_millis(45_900)), "45s");
+        assert_eq!(turn_label(Duration::from_secs(192)), "3m 12s");
+        assert_eq!(turn_label(Duration::from_secs(3900)), "1h 5m");
     }
 
     #[test]

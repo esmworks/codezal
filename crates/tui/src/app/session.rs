@@ -160,6 +160,7 @@ impl App {
         let leaving = self.session.clone();
         let mode = self.mode.clone();
         let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
+        self.forget_turns();
         let title = self.title.take();
         // What to show again if `id` does not open: the session left stays open in the agent until then.
         let back =
@@ -214,6 +215,7 @@ impl App {
             return;
         };
         self.sent = Some((text.clone(), self.entries.len()));
+        self.time_turn(self.entries.len());
         self.entries.push(Entry::User(text.clone()));
         self.turn = Turn::Running;
         self.scroll_up.set(0);
@@ -279,6 +281,7 @@ impl App {
     pub(super) fn refused(&mut self, text: String, at: usize) {
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
+            self.forget_turn(at);
         }
         let input = self
             .composer
@@ -296,6 +299,7 @@ impl App {
         // The place it was shown at, unless the transcript was cleared or replaced since.
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
+            self.forget_turn(at);
         }
         if self.busy() {
             self.queued.insert(0, text);
@@ -334,6 +338,7 @@ impl App {
             return;
         };
         let at = self.entries.len();
+        self.time_turn(at);
         self.entries.push(Entry::User(text.clone()));
         self.scroll_up.set(0);
         let prompt = self.prompt(text.clone());
@@ -439,6 +444,7 @@ impl App {
             return;
         };
         self.entries = vec![Entry::Banner];
+        self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
         self.turn = Turn::GoingBack;
@@ -509,6 +515,7 @@ impl App {
             return;
         }
         self.entries = vec![Entry::Banner];
+        self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
         self.turn = Turn::GoingBack;
@@ -535,6 +542,34 @@ impl App {
         if self.turn == Turn::Running {
             self.turn = Turn::Idle;
         }
+        if let Some((at, from)) = self.turn_from.take() {
+            self.turn_took.insert(at, from.elapsed());
+        }
+    }
+
+    /// Starts timing the turn of the message about to be shown at `at`. A message sent while a turn runs starts a
+    /// turn of its own in the transcript, so the one before it ends there.
+    fn time_turn(&mut self, at: usize) {
+        if let Some((before, from)) = self.turn_from.replace((at, Instant::now())) {
+            self.turn_took.insert(before, from.elapsed());
+        }
+    }
+
+    /// The message at `at` left the transcript: its time goes, and the turns after it move up one place.
+    pub(super) fn forget_turn(&mut self, at: usize) {
+        self.turn_took = std::mem::take(&mut self.turn_took)
+            .into_iter()
+            .filter_map(|(i, took)| moved_up(i, at).map(|i| (i, took)))
+            .collect();
+        self.turn_from = self
+            .turn_from
+            .and_then(|(i, from)| moved_up(i, at).map(|i| (i, from)));
+    }
+
+    /// The transcript was replaced: the times kept were of the entries before.
+    pub(super) fn forget_turns(&mut self) {
+        self.turn_took.clear();
+        self.turn_from = None;
     }
 
     /// The answer to going back or redoing came.
@@ -548,6 +583,15 @@ impl App {
         if let (true, Some(s)) = (self.busy(), &self.session) {
             self.client.cancel(s);
         }
+    }
+}
+
+/// Where the entry at `i` is once the one at `at` is taken out; none for that one.
+fn moved_up(i: usize, at: usize) -> Option<usize> {
+    match i.cmp(&at) {
+        std::cmp::Ordering::Less => Some(i),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(i - 1),
     }
 }
 
@@ -590,5 +634,12 @@ mod tests {
         assert!(back_to(before(), "new", Some("other")).is_none());
         // Nothing to go back to: the first session at start, or the same one opened again.
         assert!(back_to(None, "new", Some("new")).is_none());
+    }
+
+    #[test]
+    fn a_message_taken_out_moves_the_turns_after_it_up() {
+        assert_eq!(moved_up(3, 5), Some(3));
+        assert_eq!(moved_up(5, 5), None);
+        assert_eq!(moved_up(8, 5), Some(7));
     }
 }

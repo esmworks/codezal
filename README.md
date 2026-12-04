@@ -88,9 +88,10 @@ goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, o
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it;
 reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
-Once a turn has ended, its work before the answer folds into one line that counts it ("7 steps · 1 edit, 2
-commands, 2 reads"), with failed calls, errors, the latest plan, a plan offered to be carried out, and its last
-text when no answer follows, left in sight; a click opens it. Ctrl+O shows every call with its whole output.
+Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
+window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
+subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in
+sight; a click opens it. Ctrl+O shows every call with its whole output.
 
 ## Models and providers
 
