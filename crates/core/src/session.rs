@@ -968,14 +968,21 @@ impl Session {
             Err(e) => return ToolOutput::error(e),
         };
         let mode = self.state.lock().await.mode.clone();
+        // A deletion that may reach outside the working folder is asked about in every mode, each time.
+        let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd);
         let req = if mode == MODE_ASK {
             self.request(eng, tool.as_ref(), &args)
         } else {
             Request::default()
         };
-        let allowed = mode != MODE_ASK || self.state.lock().await.allows(&c.name, &req);
+        let allowed =
+            !reaches_out && (mode != MODE_ASK || self.state.lock().await.allows(&c.name, &req));
         if !allowed {
-            let offer = Remember::offer(&req);
+            let offer = if reaches_out {
+                None
+            } else {
+                Remember::offer(&req)
+            };
             let always = offer.as_ref().map(Remember::option_name);
             match self
                 .ask(client, tool.as_ref(), c, &args, always, cancel)

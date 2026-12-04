@@ -135,6 +135,11 @@ impl Tool for BashTool {
             .and_then(crate::command::split)
             .map_or(Approval::Once, Approval::Commands)
     }
+    fn removals(&self, args: &Value) -> crate::removal::Removals {
+        str_arg(args, "command")
+            .map(crate::removal::removals)
+            .unwrap_or_default()
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");

@@ -9,6 +9,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use codezal_tools::removal::Removals;
+
 /// The folders a session may read without asking.
 #[derive(Debug, Clone)]
 pub struct Folders {
@@ -138,6 +140,77 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
     reach
 }
 
+/// Whether a recursive or forced deletion may reach beyond what the working folder holds, and is asked about in
+/// every mode. It may go unasked only when each of its targets lies inside the working folder or its repository
+/// (`target`, `node_modules`, `build/*`) or inside the temporary folder. The folders themselves, a target that
+/// leaves them, a repository's `.git` and a target that cannot be known before the command runs (`$DIR`, a
+/// relative path after `cd`, what `xargs` hands over) are asked about. A working folder that holds the home
+/// folder or the whole disk holds nothing that may go unasked.
+pub fn removal_reaches_out(r: &Removals, cwd: &Path) -> bool {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| real(Path::new(&h)));
+    let temp = [real(&std::env::temp_dir()), real(Path::new("/tmp"))];
+    reaches_out(r, cwd, home.as_deref(), &temp)
+}
+
+fn reaches_out(r: &Removals, cwd: &Path, home: Option<&Path>, temp: &[PathBuf]) -> bool {
+    if !r.found {
+        return false;
+    }
+    if r.unknown {
+        return true;
+    }
+    let cwd = real(cwd);
+    let mut free = vec![cwd.clone()];
+    if let Some(root) = repository(&cwd) {
+        free.push(root);
+    }
+    free.retain(|d| d.parent().is_some() && !home.is_some_and(|h| h.starts_with(d)));
+    free.extend_from_slice(temp);
+    r.targets.iter().any(|t| {
+        let Some(path) = removal_target(t, &cwd, home, r.moves) else {
+            return true;
+        };
+        // The working folder itself, or one it is in, is never free, also inside its repository.
+        cwd.starts_with(&path)
+            || !free.iter().any(|d| {
+                path.strip_prefix(d).is_ok_and(|rest| {
+                    rest.components().next().is_some()
+                        && !rest.components().any(|c| c.as_os_str() == ".git")
+                })
+            })
+    })
+}
+
+/// Where an `rm` target leads; for a pattern, the folder before its first wildcard, since the pattern may match
+/// all of that folder. `None` when that cannot be known before the command runs.
+fn removal_target(target: &str, cwd: &Path, home: Option<&Path>, moves: bool) -> Option<PathBuf> {
+    if names_variable(target) || target.contains('`') || target.contains("$(") {
+        return None;
+    }
+    let path = if target == "~" || target.starts_with("~/") {
+        home?.join(target.trim_start_matches('~').trim_start_matches('/'))
+    } else if target.starts_with('~') {
+        return None;
+    } else if target.starts_with('/') {
+        PathBuf::from(target)
+    } else if moves {
+        return None;
+    } else {
+        cwd.join(target)
+    };
+    let fixed: PathBuf = path
+        .components()
+        .take_while(|c| {
+            !c.as_os_str()
+                .to_string_lossy()
+                .contains(['*', '?', '[', '{'])
+        })
+        .collect();
+    Some(real(&fixed))
+}
+
 /// `$HOME`, `${X}`, `$_x`: a variable, unlike the `$` that ends a pattern such as `'^a$'`.
 fn names_variable(word: &str) -> bool {
     word.as_bytes()
@@ -238,5 +311,67 @@ mod tests {
             command_reach(&words("git push origin main"), cwd),
             Reach::default()
         );
+    }
+
+    #[test]
+    fn a_forceful_removal_is_free_only_inside_the_working_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let app = repo.join("app");
+        let home = tmp.path().join("home");
+        let scratch = tmp.path().join("scratch");
+        for d in [
+            repo.join(".git"),
+            app.join("build"),
+            home.clone(),
+            scratch.clone(),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::create_dir_all(tmp.path().join("other")).unwrap();
+        let temp = [real(&scratch)];
+        let out = |cwd: &Path, home: &Path, command: &str| {
+            let r = codezal_tools::removal::removals(command);
+            reaches_out(&r, cwd, Some(&real(home)), &temp)
+        };
+        for free in [
+            "rm a.txt",
+            "rm -rf target",
+            "rm -rf build/*",
+            "rm -rf node_modules dist",
+            "rm -rf ../lib",
+            "rm -rf build 2>/dev/null",
+            &format!("rm -rf {}", app.join("build").display()),
+            &format!("rm -rf {}/x", scratch.display()),
+        ] {
+            assert!(!out(&app, &home, free), "`{free}` should run unasked");
+        }
+        for asked in [
+            "rm -rf .",
+            "rm -rf ./",
+            "rm -rf *",
+            "rm -rf ..",
+            "rm -rf ../.git",
+            "rm -rf ~",
+            "rm -rf ~/x",
+            "rm -rf ~bob",
+            "rm -rf /",
+            "rm -rf ../../other",
+            "rm -rf $DIR",
+            "rm -f \"$(cat list)\"",
+            "cd /tmp && rm -rf x",
+            "ls | xargs rm -rf",
+            "rm -rf target ../../other",
+            &format!("rm -rf {}", scratch.display()),
+        ] {
+            assert!(out(&app, &home, asked), "`{asked}` should be asked");
+        }
+        // Working in the home folder, all of it is the user's.
+        assert!(out(&home, &home, "rm -rf Documents"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path().join("other"), app.join("link")).unwrap();
+            assert!(out(&app, &home, "rm -rf link/*"));
+        }
     }
 }

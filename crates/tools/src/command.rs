@@ -55,7 +55,7 @@ fn quote(w: &str) -> String {
 }
 
 /// Programs that run a command given in their arguments, so their first words say nothing about what runs.
-const RUNS_OTHERS: &[&str] = &[
+pub(crate) const RUNS_OTHERS: &[&str] = &[
     "sudo",
     "doas",
     "su",
@@ -93,7 +93,7 @@ const RUNS_OTHERS: &[&str] = &[
 ];
 
 /// Shell words that begin something other than a simple command.
-const KEYWORDS: &[&str] = &[
+pub(crate) const KEYWORDS: &[&str] = &[
     "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
     "done", "in", "function", "coproc", "{", "}", "!", "[[", "]]",
 ];

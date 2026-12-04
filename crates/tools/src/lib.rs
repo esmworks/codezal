@@ -7,6 +7,7 @@
 pub mod builtin;
 pub mod command;
 pub mod mcp;
+pub mod removal;
 pub mod search;
 
 use std::path::{Path, PathBuf};
@@ -102,6 +103,11 @@ pub trait Tool: Send + Sync {
     /// What answering "always allow" to this call would cover.
     fn approval(&self, _args: &Value) -> Approval {
         Approval::Tool
+    }
+    /// The recursive or forced deletions this call makes, which are asked about in every mode when they may reach
+    /// outside the working folder.
+    fn removals(&self, _args: &Value) -> removal::Removals {
+        removal::Removals::default()
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput;
 }
