@@ -208,12 +208,41 @@ pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
 /// Most of the newest history compaction keeps as it is; the rest is summarised.
 const KEEP_RECENT_TOKENS: u64 = 20_000;
-/// Summary requests sent before compaction gives up, each with half the history of the one before.
-const SUMMARY_ATTEMPTS: u32 = 3;
+/// The room the summary request's transcript gets at each attempt, in percent of the first: a request refused
+/// as too long is sent again a little shorter each time, so that as much detail as fits survives.
+const SUMMARY_ROOM_PERCENT: [usize; 4] = [100, 70, 50, 35];
+/// Longest summary asked for; notes much longer than this would take back the room compaction freed.
+const SUMMARY_MAX_TOKENS: u32 = 16_384;
 
-const COMPACT_PROMPT: &str = "Summarise the conversation so far for yourself, so that work can continue from the \
-summary alone. Keep: the user's goals and constraints, decisions made and why, files and commands involved, what \
-was done, what failed, and what is still open. Be specific and concise; do not call tools.";
+/// Why a compaction runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Why {
+    /// Checked before every model call; runs only when the context is full enough.
+    Full,
+    /// The provider refused a request as too long.
+    TooLong,
+}
+
+/// What a compaction did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Compacted {
+    /// The history was replaced by a summary; estimated tokens before and after.
+    Done {
+        before: usize,
+        after: usize,
+    },
+    /// The context is not full enough to compact on its own.
+    NotNeeded,
+    /// There is no place to cut, for example a history of one message.
+    NothingToCut,
+    Failed(String),
+}
+
+impl Compacted {
+    fn done(&self) -> bool {
+        matches!(self, Compacted::Done { .. })
+    }
+}
 
 enum StreamEnd {
     Done(Option<FinishReason>),
@@ -486,7 +515,7 @@ impl Session {
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
-            self.compact(eng, client, &provider, &model, cancel, false)
+            self.compact(eng, client, &provider, &model, cancel, Why::Full)
                 .await;
 
             let registry = self.registry();
@@ -508,8 +537,9 @@ impl Session {
                 Err(e) if e.is_context_overflow() && !compacted_for_overflow => {
                     compacted_for_overflow = true;
                     if self
-                        .compact(eng, client, &provider, &model, cancel, true)
+                        .compact(eng, client, &provider, &model, cancel, Why::TooLong)
                         .await
+                        .done()
                     {
                         continue;
                     }
@@ -609,8 +639,9 @@ impl Session {
                         {
                             compacted_for_overflow = true;
                             if self
-                                .compact(eng, client, &provider, &model, cancel, true)
+                                .compact(eng, client, &provider, &model, cancel, Why::TooLong)
                                 .await
+                                .done()
                             {
                                 continue;
                             }
@@ -978,10 +1009,8 @@ impl Session {
         }
     }
 
-    /// Replaces older history with a summary once the context passes 80% of the window. The current turn's
-    /// items (from the last user message on) stay as they are.
-    /// Summarises the older part of the history once the last call used 80% of the context window, or at once
-    /// with `force` (the provider refused a request as too long). Returns whether the history was shortened.
+    /// Summarises the older part of the history: on its own once the last call used 80% of the context window,
+    /// at once when the provider refused a request as too long or the user asked.
     async fn compact(
         &self,
         eng: &Arc<Engine>,
@@ -989,63 +1018,76 @@ impl Session {
         provider: &Arc<dyn codezal_providers::Provider>,
         model: &str,
         cancel: &CancellationToken,
-        force: bool,
-    ) -> bool {
+        why: Why,
+    ) -> Compacted {
+        let focus = None;
         let (items, tokens) = {
             let st = self.state.lock().await;
             (st.items.clone(), st.context_tokens)
         };
         let window = eng.config.context_window;
-        if !force && tokens * 10 < window * 8 {
-            return false;
+        if why == Why::Full && tokens * 10 < window * 8 {
+            return Compacted::NotNeeded;
         }
         let keep = (window / 5).min(KEEP_RECENT_TOKENS) as usize;
         let Some(split) = crate::compact::split_point(&items, keep) else {
-            return false;
+            return Compacted::NothingToCut;
         };
-        // The summary request carries the summarised part, which can itself be too long when the configured
-        // window is larger than the model's real one; then it is sent again with half the room, a few times.
-        let mut budget = (window as usize) * 6 / 10;
-        let mut attempts = 0;
-        let summary = loop {
-            attempts += 1;
-            let mut old = crate::compact::summary_input(&items[..split], budget);
-            old.push(Item::user_text(COMPACT_PROMPT));
+        let before: usize = items.iter().map(crate::compact::estimate).sum();
+        let previous = crate::compact::previous_summary(&items[..split]);
+        let request = crate::compact::request_in_progress(&items, split);
+        // The transcript can itself be too long when the configured window is larger than the model's real one;
+        // then it is sent again with less room, each time shortened further.
+        let room = ((window as usize) * 6 / 10)
+            .saturating_sub(previous.map_or(0, crate::compact::text_tokens));
+        let mut attempt = 0;
+        let notes = loop {
+            let budget = room * SUMMARY_ROOM_PERCENT[attempt] / 100;
+            attempt += 1;
+            let transcript = crate::compact::transcript(&items[..split], budget);
             let req = ModelRequest {
                 model: model.into(),
-                system: "You write summaries of coding sessions.".into(),
-                items: old,
-                // The history may hold tool calls; some APIs reject those without the tool definitions.
-                tools: self.registry().specs(),
-                max_tokens: 4096,
+                system: crate::compact::SUMMARISER_SYSTEM.into(),
+                items: vec![Item::user_text(crate::compact::summary_request(
+                    previous,
+                    &transcript,
+                    focus,
+                ))],
+                tools: Vec::new(),
+                max_tokens: eng.config.max_output_tokens.min(SUMMARY_MAX_TOKENS),
                 cache_key: Some(self.id.clone()),
                 effort: None,
             };
             let summary = tokio::select! {
                 s = collect_text(provider.as_ref(), &req) => s,
-                _ = cancel.cancelled() => return false,
+                _ = cancel.cancelled() => return Compacted::Failed("cancelled".into()),
             };
             match summary {
-                Ok(s) if !s.trim().is_empty() => break s,
-                Ok(_) => return false,
-                Err(e) if e.is_context_overflow() && attempts < SUMMARY_ATTEMPTS => {
+                // Notes cut off by the length limit lose their last sections, the next steps among them.
+                Ok((_, Some(FinishReason::Length))) => {
+                    return Compacted::Failed("the summary was cut off at its length limit".into())
+                }
+                Ok((s, _)) if !s.trim().is_empty() => break s,
+                Ok(_) => return Compacted::Failed("the summary came back empty".into()),
+                Err(e) if e.is_context_overflow() && attempt < SUMMARY_ROOM_PERCENT.len() => {
                     tracing::warn!(
                         "the summary request was too long; retrying with less of the history"
                     );
-                    budget /= 2;
                 }
                 Err(e) => {
                     tracing::warn!("compaction failed: {e}");
-                    return false;
+                    return Compacted::Failed(e.to_string());
                 }
             }
         };
+        let summary = crate::compact::summary_text(&notes, request.as_deref());
         let mut new_items = vec![Item::Summary { text: summary }];
         new_items.extend(crate::compact::without_reasoning(&items[split..]));
         if let Err(e) = eng.store.rewrite(&self.id, &new_items) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
-            return false;
+            return Compacted::Failed(format!("cannot write the session file: {e:#}"));
         }
+        let after: usize = new_items.iter().map(crate::compact::estimate).sum();
         let mut st = self.state.lock().await;
         // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
         let start = items.len().min(st.items.len());
@@ -1057,11 +1099,14 @@ impl Session {
         self.notify(
             client,
             SessionUpdate::AgentThoughtChunk {
-                content: ContentBlock::text("[Earlier conversation summarised to free context]"),
+                content: ContentBlock::text(format!(
+                    "[Earlier conversation summarised to free context: about {} → {} tokens]",
+                    before, after
+                )),
                 message_id: None,
             },
         );
-        true
+        Compacted::Done { before, after }
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
@@ -1126,20 +1171,21 @@ fn provider_error(e: ProviderError) -> RpcError {
     }
 }
 
+/// The text of a model call's answer, and why it ended.
 async fn collect_text(
     provider: &dyn codezal_providers::Provider,
     req: &ModelRequest,
-) -> Result<String, ProviderError> {
+) -> Result<(String, Option<FinishReason>), ProviderError> {
     let mut stream = provider.stream(req).await?;
     let mut text = String::new();
     while let Some(ev) = stream.next().await {
         match ev? {
             ModelEvent::TextDelta(t) => text.push_str(&t),
-            ModelEvent::Finished(_) => break,
+            ModelEvent::Finished(r) => return Ok((text, Some(r))),
             _ => {}
         }
     }
-    Ok(text)
+    Ok((text, None))
 }
 
 #[cfg(test)]
