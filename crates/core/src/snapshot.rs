@@ -185,6 +185,35 @@ impl Snapshots {
             .collect())
     }
 
+    /// The files each of `starts`' turns changed, whatever changed them, by the snapshot the turn began with:
+    /// what differs between that snapshot and the one taken when the turn ended. A turn whose end was not kept
+    /// is left out. Paths are relative to the work tree.
+    pub async fn turn_changes(
+        &self,
+        session: &str,
+        starts: &[&str],
+    ) -> Result<HashMap<String, Vec<String>>, String> {
+        let ends = self.turn_ends(session).await?;
+        let _held = self.lock().await?;
+        let mut out = HashMap::new();
+        for start in starts {
+            let Some(end) = ends.get(*start) else {
+                continue;
+            };
+            if out.contains_key(*start) {
+                continue;
+            }
+            let paths = self
+                .diff(start, end)
+                .await?
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            out.insert(start.to_string(), paths);
+        }
+        Ok(out)
+    }
+
     /// Puts back, as they were in snapshot `tree`, the files `scope` names that differ from now. The snapshot
     /// taken just before is kept for `session`, for the step to be undone.
     pub async fn restore(
@@ -652,6 +681,33 @@ mod tests {
         assert!(!repo.join("made").exists());
         assert_eq!(read(&repo.join("user.txt")).unwrap(), "2");
         assert_eq!(read(&repo.join("mine.txt")).unwrap(), "m");
+    }
+
+    #[tokio::test]
+    async fn a_turn_lists_what_changed_between_its_start_and_its_end() {
+        if !git_present() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, s) = repo(tmp.path());
+        write(&repo.join("kept.txt"), "1");
+        write(&repo.join("gone.txt"), "1");
+        let first = s.capture("s1", None, "start").await.unwrap();
+        write(&repo.join("kept.txt"), "2");
+        std::fs::remove_file(repo.join("gone.txt")).unwrap();
+        write(&repo.join("gen/out.rs"), "made by a command");
+        s.capture("s1", Some(&first), "end").await.unwrap();
+        // Between the turns the user changes a file: no turn lists it.
+        write(&repo.join("user.txt"), "u");
+        let second = s.capture("s1", None, "start").await.unwrap();
+        // A turn still running has no end yet.
+        write(&repo.join("later.txt"), "l");
+
+        let turns = s.turn_changes("s1", &[&first, &second]).await.unwrap();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        let mut paths = turns[&first].clone();
+        paths.sort();
+        assert_eq!(paths, ["gen/out.rs", "gone.txt", "kept.txt"]);
     }
 
     #[tokio::test]

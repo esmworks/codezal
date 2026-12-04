@@ -112,6 +112,15 @@ pub enum Approval {
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn kind(&self) -> ToolKind;
+    /// Whether calls of it given next to each other may run at the same time: a tool that only reads, searches
+    /// or fetches finds the same whichever call runs first. A tool that changes something, or whose effects are
+    /// not known (an MCP server's), runs alone.
+    fn parallel(&self) -> bool {
+        matches!(
+            self.kind(),
+            ToolKind::Read | ToolKind::Search | ToolKind::Fetch
+        )
+    }
     /// Whether the asking permission mode asks before running it.
     fn needs_permission(&self) -> bool;
     /// One line describing this call for the client.

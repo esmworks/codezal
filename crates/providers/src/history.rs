@@ -52,6 +52,11 @@ pub enum Item {
         /// Files written or edited over the whole session, oldest first.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed_files: Vec<String>,
+        /// The snapshot the turn still running at the cut began with, as its user message kept it (that
+        /// message's `checkpoint`). The message is summarised away; once the turn ends, what it changed is found
+        /// from this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_checkpoint: Option<String>,
     },
     /// A block of the model's reasoning, kept to be sent back unchanged: Anthropic models continue their line of
     /// thought from it across tool calls, and check it against its signature. Other APIs leave it out.
@@ -82,6 +87,7 @@ impl Item {
             request: None,
             read_files: Vec::new(),
             changed_files: Vec::new(),
+            turn_checkpoint: None,
         }
     }
 
@@ -92,6 +98,7 @@ impl Item {
             request,
             read_files,
             changed_files,
+            ..
         } = self
         else {
             return None;
@@ -198,6 +205,7 @@ mod tests {
             request: Some("fix it".into()),
             read_files: vec!["a.rs".into()],
             changed_files: vec!["b.rs".into(), "c.rs".into()],
+            turn_checkpoint: None,
         };
         assert_eq!(
             with_files.summary_message().unwrap(),
