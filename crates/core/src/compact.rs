@@ -39,10 +39,12 @@ pub fn estimate(item: &Item) -> usize {
         Item::Assistant { text } => text_tokens(text),
         Item::Summary {
             text,
+            request,
             read_files,
             changed_files,
         } => {
             text_tokens(text)
+                + request.as_deref().map_or(0, text_tokens)
                 + read_files
                     .iter()
                     .chain(changed_files)
@@ -245,15 +247,23 @@ fn render(items: &[Item], detail: Detail) -> String {
     out
 }
 
-/// The items grouped into exchanges, each starting at a user message (the first may start without one).
+/// Size from which a long exchange is cut in parts that lose detail separately: one request followed by a
+/// hundred tool calls would otherwise lose every output at once, the newest with the oldest.
+const PART_TOKENS: usize = 8000;
+
+/// The items grouped into exchanges, each starting at a user message (the first may start without one), and
+/// long ones in parts of about `PART_TOKENS`.
 fn exchanges(items: &[Item]) -> Vec<&[Item]> {
     let mut out = Vec::new();
     let mut start = 0;
+    let mut size = 0;
     for (i, item) in items.iter().enumerate() {
-        if i > start && matches!(item, Item::User { .. }) {
+        if i > start && (matches!(item, Item::User { .. }) || size >= PART_TOKENS) {
             out.push(&items[start..i]);
             start = i;
+            size = 0;
         }
+        size += estimate(item);
     }
     if start < items.len() {
         out.push(&items[start..]);
@@ -294,7 +304,9 @@ pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
     let omitted = detail.iter().filter(|d| **d == Detail::Omitted).count();
     let mut out = String::new();
     if omitted > 0 {
-        out.push_str(&format!("[{omitted} older exchanges left out]\n\n"));
+        out.push_str(&format!(
+            "[{omitted} older parts of the conversation left out]\n\n"
+        ));
     }
     for t in texts {
         out.push_str(&t);
@@ -310,17 +322,28 @@ pub fn previous_summary(items: &[Item]) -> Option<&str> {
     }
 }
 
-/// The request still being worked on when the history is cut at `split` inside its turn: the last user message
-/// before the cut, when the kept part does not start with a user message of its own. The kept part then starts
-/// in the middle of the work for that request, which would otherwise survive only as the summariser retold it.
+/// The request still being worked on when the history is cut at `split` inside its turn, word for word: the
+/// last user message before the cut, or, when there is none because an earlier cut in the same turn already
+/// took it, the request the summary at the start carries. `None` when the kept part starts with a user message
+/// of its own, since the turn before it was answered. The kept part otherwise starts in the middle of the work
+/// for that request, which would survive only as the summariser retold it.
 pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
     if matches!(items.get(split), None | Some(Item::User { .. })) {
         return None;
     }
     items[..split].iter().rev().find_map(|item| match item {
         Item::User { content } => Some(clip_middle(&user_text(content), 3000, 1000)),
+        Item::Summary { request, .. } => request.clone(),
         _ => None,
     })
+}
+
+/// Whether the items before a cut hold anything besides an earlier summary; summarising only that summary
+/// would free nothing.
+pub fn anything_to_summarise(summarised: &[Item]) -> bool {
+    summarised
+        .iter()
+        .any(|i| !matches!(i, Item::Summary { .. } | Item::Reasoning { .. }))
 }
 
 /// Entries each file list keeps at most; the files touched longest ago go first.
@@ -458,16 +481,6 @@ wins.\n\n",
     if let Some(focus) = focus.map(str::trim).filter(|f| !f.is_empty()) {
         out.push_str("\n\nThe user asked the notes to concentrate on this: ");
         out.push_str(focus);
-    }
-    out
-}
-
-/// The summary as it goes into the history: the notes, followed by the request in progress word for word.
-pub fn summary_text(notes: &str, request: Option<&str>) -> String {
-    let mut out = notes.trim().to_string();
-    if let Some(r) = request {
-        out.push_str("\n\n## Request being worked on\n");
-        out.push_str(r.trim());
     }
     out
 }
@@ -650,7 +663,10 @@ mod tests {
 
         // With almost no room, old exchanges go entirely and the newest request is still there.
         let t = transcript(&items, 5);
-        assert!(t.starts_with("[5 older exchanges left out]"), "{t}");
+        assert!(
+            t.starts_with("[5 older parts of the conversation left out]"),
+            "{t}"
+        );
         assert!(t.contains("request 5") && !t.contains("request 4"), "{t}");
         assert!(t.contains("[3 assistant and tool steps left out]"), "{t}");
     }
@@ -674,6 +690,44 @@ mod tests {
         // Nothing kept, or no request before the cut.
         assert_eq!(request_in_progress(&items, 5), None);
         assert_eq!(request_in_progress(&items[3..], 1), None);
+
+        // A second cut in the same turn finds no user message before it; the first cut's summary has the request.
+        let after_first_cut = vec![
+            Item::Summary {
+                text: "notes".into(),
+                request: Some("second".into()),
+                read_files: Vec::new(),
+                changed_files: Vec::new(),
+            },
+            call("a"),
+            result("a", 10),
+            call("b"),
+            result("b", 10),
+        ];
+        assert_eq!(
+            request_in_progress(&after_first_cut, 3).as_deref(),
+            Some("second")
+        );
+        // Once the user writes again, the old request is no longer the one in progress.
+        let mut next_turn = after_first_cut.clone();
+        next_turn.push(user("third"));
+        assert_eq!(request_in_progress(&next_turn, 5), None);
+        assert!(!anything_to_summarise(&after_first_cut[..1]));
+        assert!(anything_to_summarise(&after_first_cut[..2]));
+    }
+
+    #[test]
+    fn a_long_turn_fades_in_parts_oldest_first() {
+        let mut items = vec![user("one long request")];
+        for n in 0..30 {
+            items.push(call(&format!("c{n}")));
+            items.push(result(&format!("c{n}"), 3000));
+        }
+        let t = transcript(&items, 6000);
+        // The newest outputs are still there while the oldest are gone, and the request survives.
+        assert!(t.contains("one long request"), "{t}");
+        assert!(t.ends_with(&"x".repeat(1000)), "{t}");
+        assert!(t.contains("[tool result left out]"), "{t}");
     }
 
     #[test]
@@ -692,6 +746,7 @@ mod tests {
         let items = vec![
             Item::Summary {
                 text: "notes".into(),
+                request: None,
                 read_files: vec!["old.rs".into(), "lib.rs".into()],
                 changed_files: vec!["done.rs".into()],
             },
@@ -743,11 +798,6 @@ mod tests {
         );
         assert!(!summary_request(None, "T", Some("  ")).contains("concentrate"));
 
-        assert_eq!(
-            summary_text(" notes \n", Some("do X")),
-            "notes\n\n## Request being worked on\ndo X"
-        );
-        assert_eq!(summary_text("notes", None), "notes");
         assert_eq!(previous_summary(&[Item::summary("s")]), Some("s"));
         assert_eq!(previous_summary(&[user("u")]), None);
     }

@@ -153,7 +153,8 @@ check("<transcript>\n[user]\nread the big file" in first and "earlier-notes" not
 after = turns[1]
 check(after["roles"] == ["system", "user", "assistant", "tool"], f"history after compaction: {after['roles']}")
 check(after["users"][0].startswith("Summary of the earlier conversation:\n## Task\n- notes 1"), after["users"][0])
-check("## Request being worked on\nread the big file" in after["users"][0], after["users"][0])
+check("The user's request being worked on, as they wrote it:\nread the big file" in after["users"][0],
+      after["users"][0])
 check(any("summarised to free context" in t for t in thoughts), f"no notice of the compaction: {thoughts}")
 
 # The one asked for updates the notes, takes the focus, and starts no turn.
@@ -169,5 +170,7 @@ summary = [i for i in items if i.get("type") == "summary" or (i.get("item") or {
 check(len(summary) == 1, f"the session file holds {len(summary)} summaries:\n{session[:2000]}")
 s = summary[0].get("item", summary[0])
 check(s["text"].startswith("## Task\n- notes 2") and s.get("read_files") == ["big.txt"], f"summary on disk: {s}")
+# The second cut also fell inside the first turn; its request is carried from the first summary, not retold.
+check(s.get("request") == "read the big file", f"summary on disk: {s}")
 check("/compact" not in session, "the /compact request went into the history")
 print("ok")

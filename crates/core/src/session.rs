@@ -732,10 +732,15 @@ impl Session {
                     stripped_reasoning = false;
                     flush(&mut body, &mut segment);
                     self.push(eng, body).await;
-                    // The answer is counted in the call's output tokens; only what comes after it is estimated.
-                    if usage.total_tokens > 0 {
+                    {
                         let mut st = self.state.lock().await;
-                        st.context_len = st.items.len();
+                        // The answer is counted in the call's output tokens; only what comes after it is
+                        // estimated.
+                        if usage.total_tokens > 0 {
+                            st.context_len = st.items.len();
+                        }
+                        // Cleared here as well as at a usage report, for providers that send none.
+                        st.compacted = false;
                     }
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
@@ -1119,7 +1124,9 @@ impl Session {
         }
         let window = eng.config.context_window;
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
-        let Some(split) = crate::compact::split_point(&items, keep) else {
+        let Some(split) = crate::compact::split_point(&items, keep)
+            .filter(|&split| crate::compact::anything_to_summarise(&items[..split]))
+        else {
             return Compacted::NothingToCut;
         };
         let before: usize = items.iter().map(crate::compact::estimate).sum();
@@ -1169,10 +1176,10 @@ impl Session {
                 }
             }
         };
-        let summary = crate::compact::summary_text(&notes, request.as_deref());
         let (read_files, changed_files) = crate::compact::files_touched(&items[..split]);
         let mut new_items = vec![Item::Summary {
-            text: summary,
+            text: notes.trim().to_string(),
+            request,
             read_files,
             changed_files,
         }];

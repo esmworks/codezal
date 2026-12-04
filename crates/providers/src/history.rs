@@ -37,6 +37,10 @@ pub enum Item {
     /// Stands in for older items after compaction.
     Summary {
         text: String,
+        /// The user's request still being worked on when the history was cut inside its turn, word for word.
+        /// Kept apart from the text so that it survives every later cut in the same turn unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
         /// Files read over the whole session and not changed, oldest first. Kept apart from the text so that
         /// they are carried from one compaction to the next as they are, not as a summariser retells them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +74,7 @@ impl Item {
     pub fn summary(text: impl Into<String>) -> Item {
         Item::Summary {
             text: text.into(),
+            request: None,
             read_files: Vec::new(),
             changed_files: Vec::new(),
         }
@@ -79,6 +84,7 @@ impl Item {
     pub fn summary_message(&self) -> Option<String> {
         let Item::Summary {
             text,
+            request,
             read_files,
             changed_files,
         } = self
@@ -86,6 +92,10 @@ impl Item {
             return None;
         };
         let mut out = format!("Summary of the earlier conversation:\n{text}");
+        if let Some(r) = request {
+            out.push_str("\n\nThe user's request being worked on, as they wrote it:\n");
+            out.push_str(r);
+        }
         for (title, files) in [
             ("Files changed in this session", changed_files),
             ("Files read in this session", read_files),
@@ -180,12 +190,14 @@ mod tests {
 
         let with_files = Item::Summary {
             text: "notes".into(),
+            request: Some("fix it".into()),
             read_files: vec!["a.rs".into()],
             changed_files: vec!["b.rs".into(), "c.rs".into()],
         };
         assert_eq!(
             with_files.summary_message().unwrap(),
-            "Summary of the earlier conversation:\nnotes\n\nFiles changed in this session:\n- b.rs\n- c.rs\
+            "Summary of the earlier conversation:\nnotes\n\nThe user's request being worked on, as they \
+             wrote it:\nfix it\n\nFiles changed in this session:\n- b.rs\n- c.rs\
              \n\nFiles read in this session:\n- a.rs"
         );
         let back: Item =
