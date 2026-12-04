@@ -177,6 +177,9 @@ impl Snapshots {
         for c in CONFIG {
             cmd.args(["-c", c]);
         }
+        // An agent started without a console (by an editor) would otherwise flash a window for every snapshot.
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         cmd.args(args)
             .current_dir(&self.work_tree)
             .env("GIT_TERMINAL_PROMPT", "0")
