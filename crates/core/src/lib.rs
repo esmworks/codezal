@@ -13,6 +13,7 @@ pub mod project_mcp;
 pub mod prompt;
 pub mod server;
 pub mod session;
+pub mod subagent;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;

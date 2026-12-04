@@ -9,7 +9,7 @@
 //! not finished are dropped, the user's message is appended and the model is called again. While tools run or a
 //! permission question is open, a steering message waits and goes in right after the tool results.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -185,10 +185,21 @@ pub struct Session {
     pub id: String,
     pub cwd: PathBuf,
     pub state: Mutex<State>,
-    registry: StdMutex<Registry>,
+    pub(crate) registry: StdMutex<Registry>,
     turn: StdMutex<Option<TurnCtl>>,
     /// MCP connections, closed with the session.
     pub mcp: Mutex<Vec<Arc<codezal_tools::mcp::Connection>>>,
+    /// The session that started this one as a subagent.
+    pub parent: Option<String>,
+    /// The agent a subagent session runs as; its prompt is added to the system prompt.
+    pub(crate) agent: Option<crate::agents::Agent>,
+    /// Subagent sessions this one started, by id, so the model can continue them.
+    pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
+    /// What subagents used during the current tool run, added to the turn's usage when it ends.
+    pub(crate) child_usage: StdMutex<Vec<Usage>>,
+    /// Held while one of this session's subagents asks a permission question: subagents running together would
+    /// otherwise ask at once, and a client shows one question at a time.
+    pub(crate) permission_lock: Arc<Mutex<()>>,
 }
 
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
@@ -210,6 +221,7 @@ enum StreamEnd {
     Cut(Steer),
 }
 
+#[derive(Debug, Clone)]
 pub struct ToolCallItem {
     pub call_id: String,
     pub name: String,
@@ -241,6 +253,20 @@ impl Session {
             registry: StdMutex::new(Registry::builtin()),
             turn: StdMutex::new(None),
             mcp: Mutex::new(Vec::new()),
+            parent: None,
+            agent: None,
+            children: Mutex::new(HashMap::new()),
+            child_usage: StdMutex::new(Vec::new()),
+            permission_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// The system prompt for this session's next model call.
+    fn system_prompt(&self, eng: &Engine) -> String {
+        let base = crate::prompt::system_prompt(&self.cwd, eng.home());
+        match &self.agent {
+            Some(a) => a.system_prompt(&base),
+            None => base,
         }
     }
 
@@ -320,7 +346,11 @@ impl Session {
     /// Marks a turn as running, so that a cancel or steering message that arrives before the turn's task has
     /// started still reaches it. The server calls this in its read loop, in message order.
     pub fn begin_turn(&self) -> Result<TurnStart, RpcError> {
-        let cancel = CancellationToken::new();
+        self.begin_turn_with(CancellationToken::new())
+    }
+
+    /// Like [`Session::begin_turn`], with a cancel token given: a subagent's turn stops with its parent's.
+    pub(crate) fn begin_turn_with(&self, cancel: CancellationToken) -> Result<TurnStart, RpcError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut t = self
             .turn
@@ -462,7 +492,7 @@ impl Session {
             let registry = self.registry();
             let req = ModelRequest {
                 model: model.clone(),
-                system: crate::prompt::system_prompt(&self.cwd, eng.home()),
+                system: self.system_prompt(eng),
                 items: self.state.lock().await.items.clone(),
                 tools: registry.specs(),
                 max_tokens: eng.config.max_output_tokens,
@@ -610,6 +640,14 @@ impl Session {
 
             let results = self.run_tools(eng, client, &registry, &calls, cancel).await;
             self.push(eng, results).await;
+            let children: Vec<Usage> = self
+                .child_usage
+                .lock()
+                .map(|mut u| u.drain(..).collect())
+                .unwrap_or_default();
+            for u in &children {
+                add_usage(&mut usage, u);
+            }
             if cancel.is_cancelled() {
                 return Ok(done(StopReason::Cancelled, &usage));
             }
@@ -651,6 +689,7 @@ impl Session {
                     .unwrap_or_default(),
                 raw_input: Some(args),
                 raw_output: None,
+                meta: None,
             }),
         );
     }
@@ -709,7 +748,9 @@ impl Session {
         }
     }
 
-    /// Runs the calls one after another and returns one result item per call, in order.
+    /// Runs the calls and returns one result item per call, in order. Calls run one after another, except that
+    /// subagent calls next to each other run together: that is how the model asks for independent tasks to be
+    /// done at once, and each works in its own session.
     async fn run_tools(
         &self,
         eng: &Arc<Engine>,
@@ -718,22 +759,63 @@ impl Session {
         calls: &[ToolCallItem],
         cancel: &CancellationToken,
     ) -> Vec<Item> {
-        let mut results = Vec::with_capacity(calls.len());
-        for c in calls {
-            let out = if cancel.is_cancelled() {
-                ToolOutput::error(CANCELLED_RESULT)
+        let mut outs: Vec<ToolOutput> = Vec::with_capacity(calls.len());
+        let mut i = 0;
+        while i < calls.len() {
+            let together = calls[i..]
+                .iter()
+                .take_while(|c| c.name == crate::subagent::NAME)
+                .count()
+                .max(1);
+            let group = &calls[i..i + together];
+            if together == 1 {
+                outs.push(
+                    self.run_and_finish(eng, client, registry, &group[0], cancel)
+                        .await,
+                );
             } else {
-                self.run_one(eng, client, registry, c, cancel).await
-            };
-            self.finish_call(client, &c.call_id, &out);
-            results.push(Item::ToolResult {
+                // Made into a list first: a stream that maps with a closure here trips the compiler's check
+                // that the turn's future can move between threads.
+                let mut runs = Vec::with_capacity(group.len());
+                for c in group {
+                    runs.push(self.run_and_finish(eng, client, registry, c, cancel));
+                }
+                let done: Vec<ToolOutput> = futures::stream::iter(runs)
+                    .buffered(crate::subagent::MAX_TOGETHER)
+                    .collect()
+                    .await;
+                outs.extend(done);
+            }
+            i += together;
+        }
+        calls
+            .iter()
+            .zip(outs)
+            .map(|(c, out)| Item::ToolResult {
                 call_id: c.call_id.clone(),
                 output: out.text,
                 is_error: out.is_error,
                 images: out.images,
-            });
-        }
-        results
+            })
+            .collect()
+    }
+
+    /// Runs one call and tells the client its result.
+    async fn run_and_finish(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let out = if cancel.is_cancelled() {
+            ToolOutput::error(CANCELLED_RESULT)
+        } else {
+            self.run_one(eng, client, registry, c, cancel).await
+        };
+        self.finish_call(client, &c.call_id, &out);
+        out
     }
 
     async fn run_one(
@@ -747,6 +829,9 @@ impl Session {
         let Some(tool) = registry.get(&c.name) else {
             return ToolOutput::error(format!("there is no tool named `{}`", c.name));
         };
+        if c.name == crate::subagent::NAME {
+            return self.run_subagent(eng, client, c, cancel).await;
+        }
         let args = match parse_args(&c.arguments) {
             Ok(a) => a,
             Err(e) => return ToolOutput::error(e),
@@ -1012,6 +1097,19 @@ enum Permission {
     AllowAlways,
     Reject,
     Cancelled,
+}
+
+/// Adds a subagent's usage to the turn's.
+fn add_usage(total: &mut Usage, u: &Usage) {
+    total.input_tokens += u.input_tokens;
+    total.output_tokens += u.output_tokens;
+    total.total_tokens = total.input_tokens + total.output_tokens;
+    if let Some(r) = u.cached_read_tokens {
+        *total.cached_read_tokens.get_or_insert(0) += r;
+    }
+    if let Some(w) = u.cached_write_tokens {
+        *total.cached_write_tokens.get_or_insert(0) += w;
+    }
 }
 
 fn provider_error(e: ProviderError) -> RpcError {

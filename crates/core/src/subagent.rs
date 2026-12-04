@@ -1,0 +1,477 @@
+//! The `subagent` tool: the model hands a task to another agent, which works on it in a session of its own and
+//! returns its final answer as the tool's result.
+//!
+//! A subagent runs in the foreground: the tool call lasts until it is done. An ACP agent cannot start a turn by
+//! itself, so an answer arriving after the turn ended would have nowhere to go. Its session is a normal session
+//! file naming its parent, with an empty history: it sees only the prompt it was given. It gets the parent's
+//! tools (narrowed by its definition) except `subagent` itself, so subagents do not start subagents. It asks
+//! permission in the parent's current mode, starting from the parent's "always allow" answers; answers given for
+//! it stay with it. Its tool calls and permission questions reach the client under the parent session, with ids
+//! below the parent's call and `_meta.codezal.parentToolCallId`, so a client that knows only the parent session
+//! still shows them; its text does not, since only its last message is the answer.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use codezal_protocol::{
+    ContentBlock, PromptResponse, RequestPermissionRequest, RequestPermissionResponse, RpcError,
+    SessionNotification, SessionUpdate, StopReason, ToolCallStatus, ToolCallUpdate, ToolKind,
+};
+use codezal_providers::{Item, ToolSpec};
+use codezal_store::Record;
+use codezal_tools::{parse_args, Registry, Tool, ToolContext, ToolOutput};
+use futures::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::agents::{self, Agent};
+use crate::session::{Session, ToolCallItem};
+use crate::{Client, Engine};
+
+pub const NAME: &str = "subagent";
+/// Most subagents running at once from one response; more wait for a free place.
+pub const MAX_TOGETHER: usize = 4;
+/// Longest answer given back to the parent, as for other tool outputs.
+const MAX_ANSWER_BYTES: usize = 50 * 1024;
+const DEFAULT_AGENT: &str = "general";
+
+/// The tool as the model sees it. Running it needs the engine and the client, so the session runs it itself
+/// ([`Session::run_subagent`]); this only describes it.
+pub struct SubagentTool {
+    cwd: PathBuf,
+    home: PathBuf,
+}
+
+impl SubagentTool {
+    pub fn new(cwd: &Path, home: &Path) -> SubagentTool {
+        SubagentTool {
+            cwd: cwd.into(),
+            home: home.into(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for SubagentTool {
+    fn spec(&self) -> ToolSpec {
+        // Read each time, like the skills in the system prompt, so a definition added during a session is offered.
+        let list: Vec<String> = agents::agents(&self.cwd, &self.home)
+            .iter()
+            .map(|a| format!("- {}: {}", a.name, a.description))
+            .collect();
+        ToolSpec {
+            name: NAME.into(),
+            description: format!(
+                "Hand a task to a subagent, which works on it with its own context and tools and returns its \
+                 final answer to you (not to the user). Use it for a search or investigation that would fill your \
+                 context with material you will not need afterwards, or for independent tasks: several subagent \
+                 calls in one response run at the same time. The subagent sees nothing of this conversation, so \
+                 the prompt must say everything it needs: the goal, what you already know, where to look, and \
+                 what to return. Check its answer before relying on it.\n\nAgents:\n{}",
+                list.join("\n")
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "agent": {"type": "string", "description": "Which agent to use; `general` when left out."},
+                    "description": {"type": "string", "description": "A label of 3-5 words for the task, shown to the user."},
+                    "prompt": {"type": "string", "description": "The whole task for the subagent."},
+                    "session_id": {"type": "string", "description": "Continue an earlier subagent of this conversation with a follow-up, from the session_id its answer ended with."}
+                },
+                "required": ["description", "prompt"]
+            }),
+        }
+    }
+    fn kind(&self) -> ToolKind {
+        ToolKind::Other
+    }
+    fn needs_permission(&self) -> bool {
+        // The subagent's own tools ask.
+        false
+    }
+    fn title(&self, args: &Value) -> String {
+        let agent = args
+            .get("agent")
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_AGENT);
+        match args.get("description").and_then(Value::as_str) {
+            Some(d) => format!("{agent} · {d}"),
+            None => agent.to_string(),
+        }
+    }
+    async fn run(&self, _args: Value, _ctx: &ToolContext) -> ToolOutput {
+        ToolOutput::error("subagent calls are run by the session")
+    }
+}
+
+#[derive(Deserialize)]
+struct Args {
+    agent: Option<String>,
+    description: String,
+    prompt: String,
+    session_id: Option<String>,
+}
+
+/// Passes a subagent's tool calls and permission questions to the parent's client, under the parent session.
+struct ChildClient {
+    inner: Arc<dyn Client>,
+    session_id: String,
+    call_id: String,
+    lock: Arc<Mutex<()>>,
+}
+
+impl ChildClient {
+    fn id(&self, child_call: &str) -> String {
+        format!("{}/{child_call}", self.call_id)
+    }
+    fn meta(&self) -> Value {
+        json!({ "codezal": { "parentToolCallId": self.call_id } })
+    }
+}
+
+#[async_trait::async_trait]
+impl Client for ChildClient {
+    fn notify(&self, n: SessionNotification) {
+        let update = match n.update {
+            SessionUpdate::ToolCall(mut t) => {
+                t.tool_call_id = self.id(&t.tool_call_id);
+                t.meta = Some(self.meta());
+                SessionUpdate::ToolCall(t)
+            }
+            SessionUpdate::ToolCallUpdate(mut u) => {
+                u.tool_call_id = self.id(&u.tool_call_id);
+                u.meta = Some(self.meta());
+                SessionUpdate::ToolCallUpdate(u)
+            }
+            // Its text, plans, title and usage belong to its own session; the answer comes back as the result.
+            _ => return,
+        };
+        self.inner.notify(SessionNotification {
+            session_id: self.session_id.clone(),
+            update,
+        });
+    }
+
+    async fn request_permission(
+        &self,
+        mut req: RequestPermissionRequest,
+    ) -> Result<RequestPermissionResponse, RpcError> {
+        req.session_id = self.session_id.clone();
+        req.tool_call.tool_call_id = self.id(&req.tool_call.tool_call_id);
+        req.tool_call.meta = Some(self.meta());
+        let _one_at_a_time = self.lock.lock().await;
+        self.inner.request_permission(req).await
+    }
+}
+
+/// The parent's tools a subagent gets: all of them or those its definition names, never `subagent`.
+fn child_registry(parent: &Registry, agent: &Agent) -> Registry {
+    let mut r = Registry::default();
+    for name in parent.names() {
+        if name == NAME {
+            continue;
+        }
+        if agent.tools.as_ref().is_some_and(|t| !t.contains(&name)) {
+            continue;
+        }
+        if let Some(tool) = parent.get(&name) {
+            r.add(tool);
+        }
+    }
+    if let Some(wanted) = &agent.tools {
+        let have = r.names();
+        let missing: Vec<&str> = wanted
+            .iter()
+            .filter(|w| !have.contains(w) && w.as_str() != NAME)
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            tracing::warn!(
+                "agent `{}` names tools this session does not have: {}",
+                agent.name,
+                missing.join(", ")
+            );
+        }
+    }
+    r
+}
+
+/// The text of the model's last answer: the assistant messages after its last tool result or user message.
+fn final_answer(items: &[Item]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for item in items.iter().rev() {
+        match item {
+            Item::Assistant { text } => parts.push(text),
+            Item::Reasoning { .. } => {}
+            _ => break,
+        }
+    }
+    parts.reverse();
+    let text = parts.join("\n").trim().to_string();
+    if text.len() <= MAX_ANSWER_BYTES {
+        return text;
+    }
+    let mut end = MAX_ANSWER_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n[… {} more bytes not shown]",
+        &text[..end],
+        text.len() - end
+    )
+}
+
+/// Runs a subagent's turn. Boxed: a turn runs tools, one of which runs this turn, and a future cannot hold
+/// itself.
+fn run_child<'a>(
+    child: &'a Arc<Session>,
+    eng: &'a Arc<Engine>,
+    client: &'a Arc<dyn Client>,
+    start: crate::session::TurnStart,
+    prompt: String,
+) -> BoxFuture<'a, Result<PromptResponse, RpcError>> {
+    Box::pin(async move {
+        child
+            .run_prompt(eng, client, start, vec![ContentBlock::text(prompt)])
+            .await
+    })
+}
+
+impl Session {
+    /// A subagent session of this one, ready to run as `agent`.
+    async fn make_child(
+        &self,
+        eng: &Engine,
+        id: String,
+        items: Vec<Item>,
+        title: Option<String>,
+        agent: Agent,
+    ) -> Arc<Session> {
+        let model = match &agent.model {
+            Some(m) if eng.config.models.contains(m) || eng.config.model.as_ref() == Some(m) => {
+                Some(m.clone())
+            }
+            Some(m) => {
+                tracing::warn!(
+                    "agent `{}` asks for model `{m}`, which is not in the config's `models`; it uses the session's",
+                    agent.name
+                );
+                None
+            }
+            None => None,
+        };
+        let parent_model = self.state.lock().await.model.clone();
+        let mut s = Session::new(id.clone(), self.cwd.clone(), items, title, String::new());
+        s.state.get_mut().model = model.or(parent_model);
+        s.parent = Some(self.id.clone());
+        s.registry = StdMutex::new(child_registry(&self.registry(), &agent));
+        s.agent = Some(agent);
+        let s = Arc::new(s);
+        self.children.lock().await.insert(id, s.clone());
+        s
+    }
+
+    /// The subagent to run for a call: a new one, or the earlier one it names.
+    async fn child_for(&self, eng: &Engine, args: &Args) -> Result<Arc<Session>, String> {
+        let all = agents::agents(&self.cwd, eng.home());
+        let name = args.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+        let agent = || {
+            all.iter().find(|a| a.name == name).cloned().ok_or_else(|| {
+                let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
+                format!(
+                    "there is no agent named `{name}`; the agents are: {}",
+                    names.join(", ")
+                )
+            })
+        };
+        let Some(id) = &args.session_id else {
+            let agent = agent()?;
+            let id = uuid::Uuid::new_v4().to_string();
+            eng.store
+                .create(&id, &self.cwd, Some(&self.id))
+                .map_err(|e| format!("cannot start the subagent's session: {e:#}"))?;
+            let title = args.description.trim().to_string();
+            if let Err(e) = eng.store.append(
+                &id,
+                &[Record::Title {
+                    title: title.clone(),
+                }],
+            ) {
+                tracing::error!("session {id}: cannot write title: {e:#}");
+            }
+            return Ok(self.make_child(eng, id, vec![], Some(title), agent).await);
+        };
+        if let Some(child) = self.children.lock().await.get(id).cloned() {
+            return Ok(child);
+        }
+        // A subagent of this conversation from before codezal was restarted.
+        let data = eng
+            .store
+            .load(id)
+            .ok()
+            .flatten()
+            .filter(|d| d.parent.as_deref() == Some(self.id.as_str()))
+            .ok_or_else(|| format!("`{id}` is not a subagent session of this conversation"))?;
+        let mut items = data.items;
+        codezal_providers::history::close_dangling_calls(&mut items);
+        Ok(self
+            .make_child(eng, data.id, items, data.title, agent()?)
+            .await)
+    }
+
+    /// Runs a `subagent` call: sets up or finds the subagent, runs its turn and returns its last answer.
+    pub(crate) async fn run_subagent(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let args: Args = match parse_args(&c.arguments)
+            .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        {
+            Ok(a) => a,
+            Err(e) => return ToolOutput::error(format!("invalid arguments: {e}")),
+        };
+        if args.prompt.trim().is_empty() {
+            return ToolOutput::error("the prompt is empty");
+        }
+        let child = match self.child_for(eng, &args).await {
+            Ok(c) => c,
+            Err(e) => return ToolOutput::error(e),
+        };
+        // Never wider than the parent: its mode now, and what the parent allowed so far.
+        {
+            let parent = self.state.lock().await;
+            let mut st = child.state.lock().await;
+            st.mode = parent.mode.clone();
+            st.always_allow.extend(parent.always_allow.iter().cloned());
+            for r in &parent.allowed_commands {
+                if !st.allowed_commands.contains(r) {
+                    st.allowed_commands.push(r.clone());
+                }
+            }
+            for f in &parent.allowed_folders {
+                if !st.allowed_folders.contains(f) {
+                    st.allowed_folders.push(f.clone());
+                }
+            }
+        }
+        let Ok(start) = child.begin_turn_with(cancel.child_token()) else {
+            return ToolOutput::error(format!(
+                "subagent {} is already working on another task",
+                child.id
+            ));
+        };
+        client.notify(SessionNotification {
+            session_id: self.id.clone(),
+            update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: c.call_id.clone(),
+                status: Some(ToolCallStatus::InProgress),
+                ..Default::default()
+            }),
+        });
+        let child_client: Arc<dyn Client> = Arc::new(ChildClient {
+            inner: client.clone(),
+            session_id: self.id.clone(),
+            call_id: c.call_id.clone(),
+            lock: self.permission_lock.clone(),
+        });
+        let result = run_child(&child, eng, &child_client, start, args.prompt).await;
+        let answer = final_answer(&child.state.lock().await.items);
+        let footer = format!(
+            "session_id: {} (pass it to continue this subagent)",
+            child.id
+        );
+        let problem = match result {
+            Ok(r) => {
+                if let (Some(u), Ok(mut all)) = (r.usage, self.child_usage.lock()) {
+                    all.push(u);
+                }
+                match r.stop_reason {
+                    StopReason::EndTurn | StopReason::MaxTokens => None,
+                    StopReason::Cancelled => Some("The subagent was cancelled.".to_string()),
+                    StopReason::MaxTurnRequests => Some(format!(
+                        "The subagent stopped after {} model calls without finishing.",
+                        eng.config.max_iterations
+                    )),
+                    StopReason::Refusal => Some("The model refused the subagent's task.".into()),
+                    #[allow(unreachable_patterns)]
+                    other => Some(format!("The subagent stopped: {other:?}.")),
+                }
+            }
+            Err(e) => Some(format!("The subagent failed: {}", e.message)),
+        };
+        match problem {
+            None if answer.is_empty() => ToolOutput::ok(format!(
+                "(The subagent finished without an answer.)\n\n{footer}"
+            )),
+            None => ToolOutput::ok(format!("{answer}\n\n{footer}")),
+            Some(p) if answer.is_empty() => ToolOutput::error(format!("{p}\n\n{footer}")),
+            Some(p) => ToolOutput::error(format!("{p} Its last message:\n\n{answer}\n\n{footer}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_is_the_text_after_the_last_tool_result() {
+        let items = vec![
+            Item::user_text("go"),
+            Item::Assistant {
+                text: "looking".into(),
+            },
+            Item::ToolCall {
+                call_id: "a".into(),
+                name: "read".into(),
+                arguments: "{}".into(),
+            },
+            Item::ToolResult {
+                call_id: "a".into(),
+                output: "x".into(),
+                is_error: false,
+                images: vec![],
+            },
+            Item::Reasoning {
+                text: String::new(),
+                signature: Some("s".into()),
+                redacted: None,
+            },
+            Item::Assistant {
+                text: "Found it".into(),
+            },
+            Item::Assistant {
+                text: "in a.rs".into(),
+            },
+        ];
+        assert_eq!(final_answer(&items), "Found it\nin a.rs");
+        assert_eq!(final_answer(&items[..4]), "");
+        let long = vec![Item::Assistant {
+            text: "é".repeat(MAX_ANSWER_BYTES),
+        }];
+        assert!(final_answer(&long).contains("more bytes not shown"));
+    }
+
+    #[test]
+    fn a_subagent_gets_the_tools_its_agent_names_but_never_subagent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut parent = Registry::builtin();
+        parent.add(Arc::new(SubagentTool::new(tmp.path(), tmp.path())));
+        let all = agents::agents(tmp.path(), tmp.path());
+        let general = all.iter().find(|a| a.name == "general").unwrap();
+        let names = child_registry(&parent, general).names();
+        assert!(names.contains(&"bash".to_string()));
+        assert!(!names.contains(&NAME.to_string()));
+        let explore = all.iter().find(|a| a.name == "explore").unwrap();
+        assert_eq!(
+            child_registry(&parent, explore).names(),
+            ["read", "grep", "find", "ls"]
+        );
+    }
+}

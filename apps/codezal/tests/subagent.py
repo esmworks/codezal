@@ -1,0 +1,205 @@
+"""Subagents over ACP, against a provider scripted here.
+
+Usage: subagent.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
+
+The parent asks for two subagents in one response (an `explore` one that lists files and a `general` one that
+runs a command needing permission), then continues the second with its session_id, then starts one that runs a
+long command and is cancelled.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+EXE, SCRATCH = sys.argv[1], sys.argv[2]
+REQUESTS = []
+LOCK = threading.Lock()
+
+
+def text(m):
+    c = m.get("content")
+    if isinstance(c, list):
+        return " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+    return c or ""
+
+
+def call(cid, name, args):
+    return {"index": 0, "id": cid, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        msgs = body["messages"]
+        system = text(msgs[0]) if msgs[0]["role"] == "system" else ""
+        child = "working as a subagent" in system
+        users = [text(m) for m in msgs if m["role"] == "user"]
+        last_is_tool = msgs[-1]["role"] == "tool"
+        with LOCK:
+            REQUESTS.append({
+                "t": time.time(),
+                "child": child,
+                "first": users[0],
+                "users": users,
+                "tools": [t["function"]["name"] for t in body.get("tools", [])],
+                "results": [text(m) for m in msgs if m["role"] == "tool"],
+            })
+        if not child:
+            last = users[-1]
+            if last_is_tool:
+                return self.stream([{"content": "parent done"}], "stop")
+            if last.startswith("CONTINUE "):
+                return self.calls([call("p3", "subagent", {"session_id": last.split()[1], "description": "again", "prompt": "GENERAL follow-up"})])
+            if last == "SLOW":
+                return self.calls([call("p4", "subagent", {"description": "slow", "prompt": "SLOWCHILD"})])
+            explore = call("p1", "subagent", {"agent": "explore", "description": "list files", "prompt": "EXPLORE"})
+            general = call("p2", "subagent", {"description": "say hi", "prompt": "GENERAL run echo"})
+            general["index"] = 1
+            return self.calls([explore, general])
+        first = users[0]
+        if first == "SLOWCHILD":
+            return self.calls([call("z1", "bash", {"command": "sleep 30"})])
+        if first == "EXPLORE":
+            time.sleep(0.5)  # long enough that the other subagent's requests come in between
+            if not last_is_tool:
+                return self.calls([call("e1", "ls", {})])
+            return self.stream([{"content": "explore answer"}], "stop")
+        if not last_is_tool:
+            return self.calls([call("g1", "bash", {"command": "echo hi-from-child"})])
+        return self.stream([{"content": "general answer: " + text(msgs[-1])[:20]}], "stop")
+
+    def calls(self, calls):
+        self.stream([{"tool_calls": calls}], "tool_calls")
+
+    def stream(self, deltas, finish):
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for d in deltas:
+            chunk = {"choices": [{"index": 0, "delta": d, "finish_reason": None}]}
+            self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+        end = {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+               "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+        self.wfile.write(b"data: " + json.dumps(end).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def check(ok, what):
+    if not ok:
+        print("FAILED:", what)
+        print(json.dumps(REQUESTS, indent=1)[:4000])
+        sys.exit(1)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+home = os.path.join(SCRATCH, "home")
+project = os.path.join(SCRATCH, "project")
+os.makedirs(home)
+os.makedirs(project)
+open(os.path.join(project, "a.txt"), "w").write("a\n")
+json.dump({"model": "m", "defaultMode": "ask",
+           "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
+          open(os.path.join(home, "config.json"), "w"))
+
+env = dict(os.environ, CODEZAL_HOME=home)
+agent = subprocess.Popen([EXE, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, bufsize=1, env=env)
+timer = threading.Timer(60, agent.kill)
+timer.daemon = True
+timer.start()
+
+
+def send(m):
+    agent.stdin.write(json.dumps(m) + "\n")
+    agent.stdin.flush()
+
+
+def prompt(rid, t):
+    send({"jsonrpc": "2.0", "id": rid, "method": "session/prompt",
+          "params": {"sessionId": sid, "prompt": [{"type": "text", "text": t}]}})
+
+
+send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
+sid = None
+child_id = None
+permissions = []
+updates = []
+cancel_sent = 0.0
+results = {}
+for line in agent.stdout:
+    m = json.loads(line)
+    method = m.get("method")
+    # The agent numbers its own requests, so an id alone does not say which of ours a message answers.
+    if method == "session/request_permission":
+        permissions.append(m["params"])
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}})
+    elif method == "session/update":
+        check(m["params"]["sessionId"] == sid, "an update came for another session id")
+        u = m["params"]["update"]
+        if u.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            updates.append(u)
+            if u["toolCallId"] == "p2" and u.get("status") == "completed":
+                child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
+            if u["toolCallId"] == "p4/z1" and u.get("status") == "in_progress":
+                cancel_sent = time.time()
+                send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+    elif method:
+        continue
+    elif m.get("id") == 2:
+        check("result" in m, f"session/new failed: {m}")
+        sid = m["result"]["sessionId"]
+        prompt(3, "do two things")
+    elif m.get("id") in (3, 4, 5):
+        results[m["id"]] = m.get("result") or m.get("error")
+        if m["id"] == 3:
+            prompt(4, f"CONTINUE {child_id}")
+        elif m["id"] == 4:
+            prompt(5, "SLOW")
+        else:
+            results["cancel_took"] = time.time() - cancel_sent
+            send({"jsonrpc": "2.0", "id": 6, "method": "session/list", "params": {}})
+    elif m.get("id") == 6:
+        results["list"] = m["result"]["sessions"]
+        break
+timer.cancel()
+agent.terminate()
+agent.wait()
+
+check(set(results) == {3, 4, 5, "cancel_took", "list"}, f"not every request was answered: {results}")
+parent_tools = next(r["tools"] for r in REQUESTS if not r["child"])
+check("subagent" in parent_tools, "the parent is not offered the subagent tool")
+explore = [r for r in REQUESTS if r["child"] and r["first"] == "EXPLORE"]
+general = [r for r in REQUESTS if r["child"] and r["first"].startswith("GENERAL")]
+check(explore[0]["tools"] == ["read", "grep", "find", "ls"], f"explore got {explore[0]['tools']}")
+check("bash" in general[0]["tools"] and "subagent" not in general[0]["tools"], f"general got {general[0]['tools']}")
+# Both subagents' first requests come before the slow one's second: they ran at the same time.
+check(general[0]["t"] < explore[1]["t"] and general[1]["t"] < explore[1]["t"], "the two subagents did not run together")
+# echo in the first run and again in the follow-up, then sleep.
+asked = [p["toolCall"]["toolCallId"] for p in permissions]
+check(asked == ["p2/g1", "p3/g1", "p4/z1"], f"permission questions: {asked}")
+q = permissions[0]
+check(q["sessionId"] == sid and q["toolCall"]["toolCallId"] == "p2/g1", f"the question was not under the parent: {q}")
+check(q["toolCall"]["_meta"]["codezal"]["parentToolCallId"] == "p2", "the question does not name its parent call")
+check(any(u["toolCallId"] == "p1/e1" and (u.get("_meta") or {}).get("codezal") for u in updates),
+      "the subagent's calls were not passed on")
+parent_saw = next(r["results"] for r in REQUESTS if not r["child"] and len(r["results"]) == 2)
+check(parent_saw[0].startswith("explore answer\n\nsession_id: "), f"first result: {parent_saw[0]!r}")
+check(parent_saw[1].startswith("general answer: hi-from-child"), f"second result: {parent_saw[1]!r}")
+check(results[3]["usage"]["inputTokens"] == 600, f"usage does not count the subagents: {results[3]}")
+followup = [r for r in REQUESTS if r["child"] and r["users"][-1] == "GENERAL follow-up"]
+check(followup and followup[0]["users"] == ["GENERAL run echo", "GENERAL follow-up"], "the continued subagent lost its history")
+check(results[5]["stopReason"] == "cancelled", f"the cancelled turn ended with {results[5]}")
+check(results["cancel_took"] < 5, f"cancelling took {results['cancel_took']:.1f}s")
+check(len(results["list"]) == 1 and results["list"][0]["sessionId"] == sid, "subagent sessions are listed")
+check(len(os.listdir(os.path.join(home, "sessions"))) == 4, "subagent sessions were not saved")
+print("ok")

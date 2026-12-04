@@ -112,6 +112,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                     locations: vec![],
                     raw_input: Some(args),
                     raw_output: None,
+                    meta: None,
                 }));
             }
             Item::ToolResult {

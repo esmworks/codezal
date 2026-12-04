@@ -31,6 +31,7 @@ use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
 /// How long a session waits for its MCP servers to start and list their tools.
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 use crate::convert::replay;
+use crate::subagent::SubagentTool;
 use crate::{Client, Engine, Session};
 
 /// The client end of the connection, as the engine sees it.
@@ -282,6 +283,7 @@ async fn handle(
                 None,
                 engine.config.default_mode.clone(),
             ));
+            s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
             let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
             problems.extend(connect_mcp(engine, &s, &servers).await);
             engine.insert_session(s.clone());
@@ -504,6 +506,8 @@ async fn open_session(
         .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?
         .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
     let skipped = data.skipped_lines;
+    // A subagent's session opened on its own does not start subagents either.
+    let is_child = data.parent.is_some();
     let mut items = data.items;
     // A session that stopped while a tool ran has calls without results; providers reject that history.
     if !codezal_providers::history::close_dangling_calls(&mut items).is_empty() {
@@ -521,6 +525,9 @@ async fn open_session(
         data.title,
         engine.config.default_mode.clone(),
     ));
+    if !is_child {
+        s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
+    }
     let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
     problems.extend(connect_mcp(engine, &s, &servers).await);
     engine.insert_session(s.clone());
