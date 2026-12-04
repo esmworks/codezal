@@ -176,8 +176,7 @@ fn reaches_out(r: &Removals, cwd: &Path, home: Option<&Path>, temp: &[PathBuf]) 
         cwd.starts_with(&path)
             || !free.iter().any(|d| {
                 path.strip_prefix(d).is_ok_and(|rest| {
-                    rest.components().next().is_some()
-                        && !rest.components().any(|c| c.as_os_str() == ".git")
+                    rest.components().next().is_some() && rest.file_name() != Some(".git".as_ref())
                 })
             })
     })
@@ -186,7 +185,8 @@ fn reaches_out(r: &Removals, cwd: &Path, home: Option<&Path>, temp: &[PathBuf]) 
 /// Where an `rm` target leads; for a pattern, the folder before its first wildcard, since the pattern may match
 /// all of that folder. `None` when that cannot be known before the command runs.
 fn removal_target(target: &str, cwd: &Path, home: Option<&Path>, moves: bool) -> Option<PathBuf> {
-    if names_variable(target) || target.contains('`') || target.contains("$(") {
+    // Any `$` may stand for anything: `$1`, `"$@"`, `$'/'`, a substitution.
+    if target.contains(['$', '`']) {
         return None;
     }
     let path = if target == "~" || target.starts_with("~/") {
@@ -200,14 +200,20 @@ fn removal_target(target: &str, cwd: &Path, home: Option<&Path>, moves: bool) ->
     } else {
         cwd.join(target)
     };
-    let fixed: PathBuf = path
+    let wild = |c: &Component| {
+        c.as_os_str()
+            .to_string_lossy()
+            .contains(['*', '?', '[', '{'])
+    };
+    let fixed: PathBuf = path.components().take_while(|c| !wild(c)).collect();
+    // `build/*/../..` and `build/{a,..}` climb back out of the folder before the wildcard.
+    if path
         .components()
-        .take_while(|c| {
-            !c.as_os_str()
-                .to_string_lossy()
-                .contains(['*', '?', '[', '{'])
-        })
-        .collect();
+        .skip_while(|c| !wild(c))
+        .any(|c| c.as_os_str().to_string_lossy().contains(".."))
+    {
+        return None;
+    }
     Some(real(&fixed))
 }
 
@@ -341,6 +347,7 @@ mod tests {
             "rm -rf node_modules dist",
             "rm -rf ../lib",
             "rm -rf build 2>/dev/null",
+            "rm -f ../.git/index.lock",
             &format!("rm -rf {}", app.join("build").display()),
             &format!("rm -rf {}/x", scratch.display()),
         ] {
@@ -362,6 +369,15 @@ mod tests {
             "cd /tmp && rm -rf x",
             "ls | xargs rm -rf",
             "rm -rf target ../../other",
+            "rm -rf $(pwd)",
+            "rm -rf `pwd`",
+            "rm -rf build/$(echo ..)",
+            "rm -rf build $(cat list)",
+            "sh -c 'rm -rf \"$1\"' _ ~",
+            "rm -rf build/*/../../..",
+            "rm -rf build/{a,../../..}",
+            "rm -rf build/{a,..}",
+            "rm -rf",
             &format!("rm -rf {}", scratch.display()),
         ] {
             assert!(out(&app, &home, asked), "`{asked}` should be asked");

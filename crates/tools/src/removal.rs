@@ -100,7 +100,8 @@ fn rm(args: &[String], fed: bool, out: &mut Removals) {
     }
     if forceful {
         out.found = true;
-        out.unknown |= fed;
+        // With no name to read, what it deletes comes from somewhere the words do not show.
+        out.unknown |= fed || targets.is_empty();
         out.targets.extend(targets);
     }
 }
@@ -127,7 +128,16 @@ fn segments(script: &str) -> Vec<Vec<String>> {
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' => s.end_word(),
-            '\n' | ';' | '|' | '(' | ')' | '`' => s.end_segment(),
+            '\n' | ';' | '|' | '(' | ')' => s.end_segment(),
+            // The first back quote opens a substitution, the next one closes it.
+            '`' if s.in_backticks => {
+                s.in_backticks = false;
+                s.end_segment();
+            }
+            '`' => {
+                s.in_backticks = true;
+                s.substitution();
+            }
             '&' if chars.peek() == Some(&'>') => {
                 chars.next();
                 while chars.next_if_eq(&'>').is_some() {}
@@ -145,7 +155,7 @@ fn segments(script: &str) -> Vec<Vec<String>> {
             }
             '$' if chars.peek() == Some(&'(') => {
                 chars.next();
-                s.end_segment();
+                s.substitution();
             }
             '\'' => {
                 s.in_word = true;
@@ -200,6 +210,7 @@ struct Segments {
     in_word: bool,
     /// The next word is a redirect target.
     skip: bool,
+    in_backticks: bool,
 }
 
 impl Segments {
@@ -218,6 +229,15 @@ impl Segments {
             return;
         }
         self.words.push(word);
+    }
+
+    /// The start or end of a substitution, whose commands are read as commands of their own. A `$` stays in the
+    /// word it was part of: `rm -rf $(pwd)` names a target that cannot be known before the command runs.
+    fn substitution(&mut self) {
+        if self.in_word || !self.words.is_empty() {
+            self.push('$');
+        }
+        self.end_segment();
     }
 
     fn redirect(&mut self) {
@@ -288,6 +308,13 @@ mod tests {
         assert_eq!(targets("! rm -rf /x"), ["/x"]);
         assert_eq!(targets("X=1 rm -rf /x"), ["/x"]);
         assert_eq!(targets("rm -rf /x &"), ["/x"]);
+        // A substitution outside quotes leaves a `$` in the target it is part of.
+        assert_eq!(targets("rm -rf $(pwd)"), ["$"]);
+        assert_eq!(targets("rm -rf `echo ~`"), ["$"]);
+        assert_eq!(targets("rm -rf build/$(echo ..)"), ["build/$"]);
+        assert_eq!(targets("rm -rf build $(cat list)"), ["build", "$"]);
+        assert!(!removals("echo $(date)").found);
+        assert!(!removals("ls `pwd`").found);
     }
 
     #[test]
