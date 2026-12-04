@@ -3,6 +3,7 @@
 The reply depends on the last user message:
   contains "hello"   -> short streamed text
   contains "shell"   -> one shell tool call, then a closing text after the tool result
+                        ("sleeper" too: the command sleeps for minutes)
   contains "slow"    -> long text streamed slowly (for cancel / steering)
   contains "fail401" -> HTTP 401
 Requests without tools (title generation and the like) get a short title.
@@ -102,12 +103,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_sse(self.text_events(["The", " command", " printed", " its", " output.", " Done."]))
             return
         if "shell" in user_text:
+            # "sleeper" asks for a long command, used to check that killing the agent kills the command too
+            command = "sleep 307 && echo orphan-check" if "sleeper" in user_text else "echo codezal-fixture"
             names = [t.get("function", {}).get("name") for t in tools]
             name = next((n for n in SHELL_TOOL_NAMES if n in names), None)
             if name is None:
                 self.send_sse(self.text_events(["No", " shell", " tool."]))
                 return
-            args = json.dumps({"command": "echo codezal-fixture", "description": "Print a marker line"})
+            args = json.dumps({"command": command, "description": "Print a marker line"})
             events = [
                 chunk({"role": "assistant", "content": "Running it."}),
                 chunk({"tool_calls": [{"index": 0, "id": "call_fake_1", "type": "function", "function": {"name": name, "arguments": ""}}]}),

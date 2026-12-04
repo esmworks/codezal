@@ -1,0 +1,609 @@
+//! A session and its turns.
+//!
+//! A turn appends the user's message, then alternates model calls and tool runs until the model answers without
+//! calling a tool. History rules that providers enforce are kept here: all tool calls of one response come
+//! first, then one result for each, with nothing in between; a call that never ran gets a synthetic result.
+//!
+//! Cancelling stops the model stream and the running tool at once and ends the turn with `cancelled`.
+//! Steering (`_session/steering`) cuts the model's current response: the text so far is kept, calls the model had
+//! not finished are dropped, the user's message is appended and the model is called again. While tools run or a
+//! permission question is open, a steering message waits and goes in right after the tool results.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use codezal_protocol::{
+    ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest, RpcError,
+    SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, Usage,
+};
+use codezal_providers::{FinishReason, Item, ModelEvent, ModelRequest, Part, ProviderError};
+use codezal_store::Record;
+use codezal_tools::{parse_args, Registry, Tool, ToolContext, ToolOutput};
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
+use crate::convert::{blocks_to_parts, clip, title_from};
+use crate::{Client, Engine};
+
+/// A steering message waiting to go into the turn; `ack` is answered once it is in the history.
+pub struct Steer {
+    parts: Vec<Part>,
+    ack: oneshot::Sender<()>,
+}
+
+struct TurnCtl {
+    cancel: CancellationToken,
+    steer: mpsc::UnboundedSender<Steer>,
+}
+
+pub struct State {
+    pub items: Vec<Item>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub mode: String,
+    /// Tools the user allowed for the rest of the session.
+    pub always_allow: HashSet<String>,
+    /// Tokens of the last model call (input plus output), which is what the next call starts from.
+    pub context_tokens: u64,
+}
+
+pub struct Session {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub state: Mutex<State>,
+    registry: StdMutex<Registry>,
+    turn: StdMutex<Option<TurnCtl>>,
+    /// MCP connections, closed with the session.
+    pub mcp: Mutex<Vec<Arc<codezal_tools::mcp::Connection>>>,
+}
+
+pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
+pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
+pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
+
+const COMPACT_PROMPT: &str = "Summarise the conversation so far for yourself, so that work can continue from the \
+summary alone. Keep: the user's goals and constraints, decisions made and why, files and commands involved, what \
+was done, what failed, and what is still open. Be specific and concise; do not call tools.";
+
+enum StreamEnd {
+    Done(Option<FinishReason>),
+    Cancelled,
+    Cut(Steer),
+}
+
+pub struct ToolCallItem {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+impl Session {
+    pub fn new(id: String, cwd: PathBuf, items: Vec<Item>, title: Option<String>, mode: String) -> Session {
+        Session {
+            id,
+            cwd,
+            state: Mutex::new(State {
+                items,
+                title,
+                model: None,
+                mode,
+                always_allow: HashSet::new(),
+                context_tokens: 0,
+            }),
+            registry: StdMutex::new(Registry::builtin()),
+            turn: StdMutex::new(None),
+            mcp: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn registry(&self) -> Registry {
+        self.registry.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    pub fn add_tool(&self, tool: Arc<dyn Tool>) {
+        if let Ok(mut r) = self.registry.lock() {
+            r.add(tool);
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.turn.lock().map(|t| t.is_some()).unwrap_or(false)
+    }
+
+    pub fn cancel(&self) {
+        if let Ok(t) = self.turn.lock() {
+            if let Some(t) = t.as_ref() {
+                t.cancel.cancel();
+            }
+        }
+    }
+
+    /// Queues a steering message for the running turn and waits until it is in the history.
+    pub async fn steer(&self, blocks: Vec<ContentBlock>) -> Result<(), RpcError> {
+        let parts = blocks_to_parts(&blocks);
+        if parts.is_empty() {
+            return Err(RpcError::invalid_params("the steering prompt is empty"));
+        }
+        let (ack, done) = oneshot::channel();
+        {
+            let guard = self.turn.lock().map_err(|_| RpcError::internal("turn lock poisoned"))?;
+            let Some(t) = guard.as_ref() else {
+                return Err(RpcError::invalid_request("no turn is running; send session/prompt instead"));
+            };
+            t.steer.send(Steer { parts, ack }).map_err(|_| RpcError::invalid_request("the turn has ended"))?;
+        }
+        done.await.map_err(|_| RpcError::invalid_request("the turn ended before the message could be added"))
+    }
+
+    pub fn mode(&self) -> String {
+        self.state.try_lock().map(|s| s.mode.clone()).unwrap_or_else(|_| MODE_FULL_ACCESS.into())
+    }
+
+    fn notify(&self, client: &Arc<dyn Client>, update: SessionUpdate) {
+        client.notify(SessionNotification { session_id: self.id.clone(), update });
+    }
+
+    /// Appends items to the history and the session file.
+    async fn push(&self, eng: &Engine, items: Vec<Item>) {
+        if items.is_empty() {
+            return;
+        }
+        if let Err(e) = eng.store.append_items(&self.id, &items) {
+            tracing::error!("session {}: cannot write history: {e:#}", self.id);
+        }
+        self.state.lock().await.items.extend(items);
+    }
+
+    /// Runs one prompt turn.
+    pub async fn prompt(
+        self: &Arc<Self>,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<PromptResponse, RpcError> {
+        let parts = blocks_to_parts(&blocks);
+        if parts.is_empty() {
+            return Err(RpcError::invalid_params("the prompt is empty"));
+        }
+        let cancel = CancellationToken::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut t = self.turn.lock().map_err(|_| RpcError::internal("turn lock poisoned"))?;
+            if t.is_some() {
+                return Err(RpcError::invalid_request("a turn is already running in this session"));
+            }
+            *t = Some(TurnCtl { cancel: cancel.clone(), steer: tx });
+        }
+        let result = self.run_turn(eng, client, parts, &cancel, &mut rx).await;
+        if let Ok(mut t) = self.turn.lock() {
+            *t = None;
+        }
+        // Steering that arrived after the last check gets an error through its dropped ack.
+        rx.close();
+        while rx.try_recv().is_ok() {}
+        result
+    }
+
+    async fn set_title_from(&self, eng: &Engine, client: &Arc<dyn Client>, parts: &[Part]) {
+        let mut st = self.state.lock().await;
+        if st.title.is_some() {
+            return;
+        }
+        let Some(title) = title_from(parts) else { return };
+        st.title = Some(title.clone());
+        drop(st);
+        if let Err(e) = eng.store.append(&self.id, &[Record::Title { title: title.clone() }]) {
+            tracing::error!("session {}: cannot write title: {e:#}", self.id);
+        }
+        self.notify(
+            client,
+            SessionUpdate::SessionInfoUpdate { title: Some(title), updated_at: Some(chrono::Utc::now().to_rfc3339()) },
+        );
+    }
+
+    async fn run_turn(
+        self: &Arc<Self>,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        parts: Vec<Part>,
+        cancel: &CancellationToken,
+        steer_rx: &mut mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<PromptResponse, RpcError> {
+        self.set_title_from(eng, client, &parts).await;
+        self.push(eng, vec![Item::User { content: parts }]).await;
+        let mut usage = Usage { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+        let done = |reason: StopReason, usage: &Usage| PromptResponse { stop_reason: reason, usage: Some(usage.clone()) };
+        let mut calls_made = 0u32;
+        loop {
+            if cancel.is_cancelled() {
+                return Ok(done(StopReason::Cancelled, &usage));
+            }
+            calls_made += 1;
+            if calls_made > eng.config.max_iterations {
+                return Ok(done(StopReason::MaxTurnRequests, &usage));
+            }
+            let model_override = self.state.lock().await.model.clone();
+            let (provider, model) = eng.resolve(model_override.as_deref())?;
+            self.maybe_compact(eng, client, &provider, &model, cancel).await;
+
+            let registry = self.registry();
+            let req = ModelRequest {
+                model: model.clone(),
+                system: crate::prompt::system_prompt(&self.cwd, eng.home()),
+                items: self.state.lock().await.items.clone(),
+                tools: registry.specs(),
+                max_tokens: eng.config.max_output_tokens,
+            };
+            let stream = tokio::select! {
+                r = provider.stream(&req) => r,
+                _ = cancel.cancelled() => return Ok(done(StopReason::Cancelled, &usage)),
+            };
+            let mut stream = stream.map_err(provider_error)?;
+
+            let mut text = String::new();
+            let mut calls: Vec<ToolCallItem> = Vec::new();
+            let mut stream_error = None;
+            let end = loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break StreamEnd::Cancelled,
+                    Some(s) = steer_rx.recv() => break StreamEnd::Cut(s),
+                    ev = stream.next() => match ev {
+                        None => break StreamEnd::Done(None),
+                        Some(Ok(ModelEvent::TextDelta(t))) => {
+                            text.push_str(&t);
+                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(t), message_id: None });
+                        }
+                        Some(Ok(ModelEvent::ReasoningDelta(t))) => {
+                            self.notify(client, SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(t), message_id: None });
+                        }
+                        Some(Ok(ModelEvent::ToolCall { call_id, name, arguments })) => {
+                            self.announce_call(client, &registry, &call_id, &name, &arguments);
+                            calls.push(ToolCallItem { call_id, name, arguments });
+                        }
+                        Some(Ok(ModelEvent::Usage { input_tokens, output_tokens })) => {
+                            usage.input_tokens += input_tokens;
+                            usage.output_tokens += output_tokens;
+                            usage.total_tokens = usage.input_tokens + usage.output_tokens;
+                            self.state.lock().await.context_tokens = input_tokens + output_tokens;
+                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window });
+                        }
+                        Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
+                        Some(Err(e)) => { stream_error = Some(e); break StreamEnd::Done(None); }
+                    }
+                }
+            };
+            drop(stream);
+
+            let partial = (!text.is_empty()).then(|| Item::Assistant { text: text.clone() });
+            match end {
+                StreamEnd::Cancelled => {
+                    self.push(eng, partial.into_iter().collect()).await;
+                    self.drop_calls(client, &calls, CANCELLED_RESULT);
+                    return Ok(done(StopReason::Cancelled, &usage));
+                }
+                StreamEnd::Cut(s) => {
+                    self.push(eng, partial.into_iter().collect()).await;
+                    self.drop_calls(client, &calls, SUPERSEDED_TEXT);
+                    self.inject(eng, s).await;
+                    continue;
+                }
+                StreamEnd::Done(finish) => {
+                    if let Some(e) = stream_error {
+                        self.push(eng, partial.into_iter().collect()).await;
+                        self.drop_calls(client, &calls, "the model response failed");
+                        return Err(provider_error(e));
+                    }
+                    let mut items: Vec<Item> = partial.into_iter().collect();
+                    items.extend(calls.iter().map(|c| Item::ToolCall {
+                        call_id: c.call_id.clone(),
+                        name: c.name.clone(),
+                        arguments: c.arguments.clone(),
+                    }));
+                    self.push(eng, items).await;
+                    if calls.is_empty() {
+                        if let Ok(s) = steer_rx.try_recv() {
+                            self.inject(eng, s).await;
+                            continue;
+                        }
+                        let reason = match finish {
+                            Some(FinishReason::Length) => StopReason::MaxTokens,
+                            Some(FinishReason::Refusal) => StopReason::Refusal,
+                            _ => StopReason::EndTurn,
+                        };
+                        return Ok(done(reason, &usage));
+                    }
+                }
+            }
+
+            let results = self.run_tools(eng, client, &registry, &calls, cancel).await;
+            self.push(eng, results).await;
+            if cancel.is_cancelled() {
+                return Ok(done(StopReason::Cancelled, &usage));
+            }
+            while let Ok(s) = steer_rx.try_recv() {
+                self.inject(eng, s).await;
+            }
+        }
+    }
+
+    async fn inject(&self, eng: &Engine, s: Steer) {
+        self.push(eng, vec![Item::User { content: s.parts }]).await;
+        let _ = s.ack.send(());
+    }
+
+    fn announce_call(&self, client: &Arc<dyn Client>, registry: &Registry, call_id: &str, name: &str, arguments: &str) {
+        let args = parse_args(arguments).unwrap_or_default();
+        let tool = registry.get(name);
+        self.notify(
+            client,
+            SessionUpdate::ToolCall(ToolCall {
+                tool_call_id: call_id.into(),
+                title: tool.as_ref().map(|t| t.title(&args)).unwrap_or_else(|| name.into()),
+                kind: tool.as_ref().map(|t| t.kind()),
+                status: Some(ToolCallStatus::Pending),
+                content: vec![],
+                locations: tool.as_ref().map(|t| t.locations(&args, &self.cwd)).unwrap_or_default(),
+                raw_input: Some(args),
+                raw_output: None,
+            }),
+        );
+    }
+
+    /// Tells the client that announced calls will not run. They are not in the history, so they need no result.
+    fn drop_calls(&self, client: &Arc<dyn Client>, calls: &[ToolCallItem], why: &str) {
+        for c in calls {
+            self.notify(
+                client,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                    tool_call_id: c.call_id.clone(),
+                    status: Some(ToolCallStatus::Failed),
+                    content: Some(vec![ToolCallContent::Content { content: ContentBlock::text(why) }]),
+                    ..Default::default()
+                }),
+            );
+        }
+    }
+
+    fn finish_call(&self, client: &Arc<dyn Client>, call_id: &str, out: &ToolOutput) {
+        let mut content = Vec::new();
+        if let Some(d) = &out.diff {
+            content.push(ToolCallContent::Diff { path: d.path.clone(), old_text: d.old_text.clone(), new_text: d.new_text.clone() });
+        }
+        content.push(ToolCallContent::Content { content: ContentBlock::text(clip(&out.text)) });
+        self.notify(
+            client,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: call_id.into(),
+                status: Some(if out.is_error { ToolCallStatus::Failed } else { ToolCallStatus::Completed }),
+                content: Some(content),
+                locations: (!out.locations.is_empty()).then(|| out.locations.clone()),
+                raw_output: Some(json!({ "output": clip(&out.text), "isError": out.is_error })),
+                ..Default::default()
+            }),
+        );
+        if let Some(entries) = &out.plan {
+            self.notify(client, SessionUpdate::Plan { entries: entries.clone() });
+        }
+    }
+
+    /// Runs the calls one after another and returns one result item per call, in order.
+    async fn run_tools(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        calls: &[ToolCallItem],
+        cancel: &CancellationToken,
+    ) -> Vec<Item> {
+        let mut results = Vec::with_capacity(calls.len());
+        for c in calls {
+            let out = if cancel.is_cancelled() {
+                ToolOutput::error(CANCELLED_RESULT)
+            } else {
+                self.run_one(eng, client, registry, c, cancel).await
+            };
+            self.finish_call(client, &c.call_id, &out);
+            results.push(Item::ToolResult { call_id: c.call_id.clone(), output: out.text, is_error: out.is_error });
+        }
+        results
+    }
+
+    async fn run_one(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let Some(tool) = registry.get(&c.name) else {
+            return ToolOutput::error(format!("there is no tool named `{}`", c.name));
+        };
+        let args = match parse_args(&c.arguments) {
+            Ok(a) => a,
+            Err(e) => return ToolOutput::error(e),
+        };
+        let (mode, allowed) = {
+            let st = self.state.lock().await;
+            (st.mode.clone(), st.always_allow.contains(&c.name))
+        };
+        if mode == MODE_ASK && tool.needs_permission() && !allowed {
+            match self.ask(client, tool.as_ref(), c, &args, cancel).await {
+                Permission::Allow => {}
+                Permission::AllowAlways => {
+                    self.state.lock().await.always_allow.insert(c.name.clone());
+                }
+                Permission::Reject => return ToolOutput::error(REJECTED_RESULT),
+                Permission::Cancelled => return ToolOutput::error(CANCELLED_RESULT),
+            }
+        }
+        self.notify(
+            client,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: c.call_id.clone(),
+                status: Some(ToolCallStatus::InProgress),
+                ..Default::default()
+            }),
+        );
+        let ctx = ToolContext {
+            cwd: self.cwd.clone(),
+            cancel: cancel.child_token(),
+            reaper: eng.reaper.clone(),
+            env: eng.env.clone(),
+        };
+        tool.run(args, &ctx).await
+    }
+
+    async fn ask(
+        &self,
+        client: &Arc<dyn Client>,
+        tool: &dyn Tool,
+        c: &ToolCallItem,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Permission {
+        let req = RequestPermissionRequest {
+            session_id: self.id.clone(),
+            tool_call: ToolCallUpdate {
+                tool_call_id: c.call_id.clone(),
+                title: Some(tool.title(args)),
+                kind: Some(tool.kind()),
+                status: Some(ToolCallStatus::Pending),
+                locations: Some(tool.locations(args, &self.cwd)).filter(|l| !l.is_empty()),
+                raw_input: Some(args.clone()),
+                ..Default::default()
+            },
+            options: vec![
+                PermissionOption { option_id: "allow".into(), name: "Allow".into(), kind: "allow_once".into() },
+                PermissionOption { option_id: "allow-always".into(), name: "Always allow".into(), kind: "allow_always".into() },
+                PermissionOption { option_id: "reject".into(), name: "Reject".into(), kind: "reject_once".into() },
+            ],
+        };
+        let resp = tokio::select! {
+            r = client.request_permission(req) => r,
+            _ = cancel.cancelled() => return Permission::Cancelled,
+        };
+        match resp {
+            Ok(r) => match r.outcome {
+                PermissionOutcome::Selected { option_id } => match option_id.as_str() {
+                    "allow" => Permission::Allow,
+                    "allow-always" => Permission::AllowAlways,
+                    _ => Permission::Reject,
+                },
+                PermissionOutcome::Cancelled if cancel.is_cancelled() => Permission::Cancelled,
+                PermissionOutcome::Cancelled => Permission::Reject,
+            },
+            Err(e) => {
+                tracing::warn!("permission request failed: {e}");
+                Permission::Reject
+            }
+        }
+    }
+
+    /// Replaces older history with a summary once the context passes 80% of the window. The current turn's
+    /// items (from the last user message on) stay as they are.
+    async fn maybe_compact(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        provider: &Arc<dyn codezal_providers::Provider>,
+        model: &str,
+        cancel: &CancellationToken,
+    ) {
+        let (items, tokens) = {
+            let st = self.state.lock().await;
+            (st.items.clone(), st.context_tokens)
+        };
+        if tokens * 10 < eng.config.context_window * 8 {
+            return;
+        }
+        let Some(split) = items.iter().rposition(|i| matches!(i, Item::User { .. })) else { return };
+        if split == 0 {
+            return;
+        }
+        let mut old = items[..split].to_vec();
+        old.push(Item::user_text(COMPACT_PROMPT));
+        let req = ModelRequest {
+            model: model.into(),
+            system: "You write summaries of coding sessions.".into(),
+            items: old,
+            tools: vec![],
+            max_tokens: 4096,
+        };
+        let summary = tokio::select! {
+            s = collect_text(provider.as_ref(), &req) => s,
+            _ = cancel.cancelled() => return,
+        };
+        let summary = match summary {
+            Ok(s) if !s.trim().is_empty() => s,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!("compaction failed: {e}");
+                return;
+            }
+        };
+        let mut new_items = vec![Item::Summary { text: summary }];
+        new_items.extend_from_slice(&items[split..]);
+        if let Err(e) = eng.store.append(&self.id, &[Record::Replace { items: new_items.clone() }]) {
+            tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
+            return;
+        }
+        let mut st = self.state.lock().await;
+        // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
+        let start = items.len().min(st.items.len());
+        let extra: Vec<Item> = st.items.drain(start..).collect();
+        st.items = new_items;
+        st.items.extend(extra);
+        st.context_tokens = 0;
+        drop(st);
+        self.notify(
+            client,
+            SessionUpdate::AgentThoughtChunk {
+                content: ContentBlock::text("[Earlier conversation summarised to free context]"),
+                message_id: None,
+            },
+        );
+    }
+
+    pub async fn set_mode(&self, mode: &str) -> Result<(), RpcError> {
+        if mode != MODE_ASK && mode != MODE_FULL_ACCESS {
+            return Err(RpcError::invalid_params(format!("unknown mode `{mode}`")));
+        }
+        self.state.lock().await.mode = mode.into();
+        Ok(())
+    }
+}
+
+enum Permission {
+    Allow,
+    AllowAlways,
+    Reject,
+    Cancelled,
+}
+
+fn provider_error(e: ProviderError) -> RpcError {
+    match e {
+        ProviderError::Auth { status, message } => {
+            RpcError::auth_required("provider_auth", format!("the provider rejected the credentials (HTTP {status}): {message}"))
+        }
+        other => RpcError::internal(other.to_string()),
+    }
+}
+
+async fn collect_text(provider: &dyn codezal_providers::Provider, req: &ModelRequest) -> Result<String, ProviderError> {
+    let mut stream = provider.stream(req).await?;
+    let mut text = String::new();
+    while let Some(ev) = stream.next().await {
+        match ev? {
+            ModelEvent::TextDelta(t) => text.push_str(&t),
+            ModelEvent::Finished(_) => break,
+            _ => {}
+        }
+    }
+    Ok(text)
+}

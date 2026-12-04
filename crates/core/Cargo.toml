@@ -1,7 +1,27 @@
 [package]
 name = "codezal-core"
+description = "Codezal's agent: sessions, the turn loop and the ACP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+async-trait = "0.1"
+codezal-protocol.workspace = true
+codezal-exec.workspace = true
+codezal-store.workspace = true
+codezal-providers.workspace = true
+codezal-tools.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

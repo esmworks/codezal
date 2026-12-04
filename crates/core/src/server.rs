@@ -1,0 +1,403 @@
+//! ACP over a pair of byte streams, one JSON-RPC message per line.
+//!
+//! The read loop never waits for a request to finish: each request runs in its own task, so a permission
+//! answer, a cancel or a steering message is read while a turn is running. All output goes through one writer
+//! task, so a request's notifications always reach the client before its response.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use codezal_protocol::{
+    method, LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest, RequestPermissionRequest,
+    RequestPermissionResponse, RpcError, SessionIdParams, SessionInfo, SessionNotification, SessionUpdate,
+    SetConfigOptionRequest, SetModeRequest, SetProviderRequest, SteeringRequest, PROTOCOL_VERSION,
+};
+use codezal_providers::{ApiType, ProviderConfig};
+use codezal_tools::mcp::{Connection, McpTool};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
+use crate::convert::replay;
+use crate::{Client, Engine, Session};
+
+/// The client end of the connection, as the engine sees it.
+pub struct Peer {
+    out: mpsc::UnboundedSender<String>,
+    next_id: AtomicI64,
+    pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>,
+}
+
+impl Peer {
+    fn send(&self, msg: Message) {
+        let _ = self.out.send(msg.to_line());
+    }
+
+    fn resolve(&self, id: &Value, result: Result<Value, RpcError>) {
+        let Some(id) = id.as_i64() else { return };
+        let tx = self.pending.lock().ok().and_then(|mut p| p.remove(&id));
+        if let Some(tx) = tx {
+            let _ = tx.send(result);
+        }
+    }
+
+    /// Sends a request to the client; the receiver yields its answer.
+    fn start_request(&self, method: &str, params: Value) -> (i64, oneshot::Receiver<Result<Value, RpcError>>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut p) = self.pending.lock() {
+            p.insert(id, tx);
+        }
+        self.send(Message::Request { id: json!(id), method: method.into(), params });
+        (id, rx)
+    }
+
+    fn forget(&self, id: i64) {
+        if let Ok(mut p) = self.pending.lock() {
+            p.remove(&id);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Client for Peer {
+    fn notify(&self, n: SessionNotification) {
+        match serde_json::to_value(&n) {
+            Ok(params) => self.send(Message::Notification { method: method::SESSION_UPDATE.into(), params }),
+            Err(e) => tracing::error!("cannot encode a session update: {e}"),
+        }
+    }
+
+    async fn request_permission(&self, req: RequestPermissionRequest) -> Result<RequestPermissionResponse, RpcError> {
+        let params = serde_json::to_value(&req).map_err(|e| RpcError::internal(e.to_string()))?;
+        // If the turn is cancelled while this waits, the future is dropped and the guard forgets the request.
+        struct Forget<'a>(&'a Peer, i64);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                self.0.forget(self.1);
+            }
+        }
+        let (id, rx) = self.start_request(method::SESSION_REQUEST_PERMISSION, params);
+        let _guard = Forget(self, id);
+        let v = rx.await.unwrap_or_else(|_| Err(RpcError::internal("the client went away")));
+        serde_json::from_value(v?).map_err(|e| RpcError::invalid_params(format!("bad permission response: {e}")))
+    }
+}
+
+/// Serves one client until its input ends.
+pub async fn serve<R, W>(engine: Arc<Engine>, input: R, output: W)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        let mut output = output;
+        while let Some(line) = rx.recv().await {
+            if output.write_all(line.as_bytes()).await.is_err()
+                || output.write_all(b"\n").await.is_err()
+                || output.flush().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+    let peer = Arc::new(Peer { out: tx, next_id: AtomicI64::new(0), pending: Mutex::new(HashMap::new()) });
+    let mut lines = BufReader::new(input).lines();
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => {
+                tracing::warn!("reading from the client failed: {e}");
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        match Message::parse(&line) {
+            Err(e) => peer.send(Message::Response { id: Value::Null, result: Err(e) }),
+            Ok(Message::Response { id, result }) => peer.resolve(&id, result),
+            Ok(Message::Notification { method, params }) => handle_notification(&engine, &method, params),
+            Ok(Message::Request { id, method, params }) => {
+                let (engine, peer) = (engine.clone(), peer.clone());
+                tasks.spawn(async move {
+                    let result = handle(&engine, &peer, &method, params).await;
+                    peer.send(Message::Response { id, result });
+                });
+            }
+        }
+        while tasks.try_join_next().is_some() {}
+    }
+    // The client is gone: stop turns, give them a moment to write their history, then close MCP servers.
+    engine.cancel_all();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async { while tasks.join_next().await.is_some() {} }).await;
+    for s in engine.all_sessions() {
+        close_mcp(&s).await;
+    }
+    drop(peer);
+    let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+}
+
+fn handle_notification(engine: &Arc<Engine>, method: &str, params: Value) {
+    if method == method::SESSION_CANCEL {
+        if let Ok(p) = serde_json::from_value::<SessionIdParams>(params) {
+            if let Some(s) = engine.session(&p.session_id) {
+                s.cancel();
+            }
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))
+}
+
+fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
+    serde_json::to_value(v).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+fn session(engine: &Engine, id: &str) -> Result<Arc<Session>, RpcError> {
+    engine.session(id).ok_or_else(|| RpcError::resource_not_found(format!("session {id} is not open")))
+}
+
+async fn handle(engine: &Arc<Engine>, peer: &Arc<Peer>, method: &str, params: Value) -> Result<Value, RpcError> {
+    let client: Arc<dyn Client> = peer.clone();
+    match method {
+        method::INITIALIZE => Ok(initialize()),
+        method::AUTHENTICATE => Ok(json!({})),
+        method::SESSION_NEW => {
+            let req: NewSessionRequest = parse(params)?;
+            let cwd = absolute_cwd(&req.cwd)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            engine.store.create(&id, &cwd).map_err(|e| RpcError::internal(format!("{e:#}")))?;
+            let s = Arc::new(Session::new(id.clone(), cwd, vec![], None, engine.config.default_mode.clone()));
+            connect_mcp(engine, &s, &req.mcp_servers).await;
+            engine.insert_session(s.clone());
+            let mut v = session_state(engine, &s).await;
+            v["sessionId"] = json!(id);
+            Ok(v)
+        }
+        method::SESSION_LOAD | method::SESSION_RESUME => {
+            let req: LoadSessionRequest = parse(params)?;
+            let s = open_session(engine, &req).await?;
+            if method == method::SESSION_LOAD {
+                let items = s.state.lock().await.items.clone();
+                for update in replay(&items, &s.registry()) {
+                    client.notify(SessionNotification { session_id: s.id.clone(), update });
+                }
+            }
+            Ok(session_state(engine, &s).await)
+        }
+        method::SESSION_LIST => {
+            let cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+            let list = engine.store.list(cwd.as_deref()).map_err(|e| RpcError::internal(format!("{e:#}")))?;
+            let sessions: Vec<SessionInfo> = list
+                .into_iter()
+                .map(|s| SessionInfo {
+                    session_id: s.id,
+                    cwd: s.cwd.display().to_string(),
+                    title: s.title,
+                    updated_at: Some(chrono::DateTime::<chrono::Utc>::from(s.updated_at).to_rfc3339()),
+                })
+                .collect();
+            Ok(json!({ "sessions": sessions }))
+        }
+        method::SESSION_CLOSE => {
+            let p: SessionIdParams = parse(params)?;
+            if let Some(s) = engine.remove_session(&p.session_id) {
+                s.cancel();
+                close_mcp(&s).await;
+            }
+            Ok(json!({}))
+        }
+        method::SESSION_DELETE => {
+            let p: SessionIdParams = parse(params)?;
+            if let Some(s) = engine.remove_session(&p.session_id) {
+                s.cancel();
+                close_mcp(&s).await;
+            }
+            engine.store.delete(&p.session_id).map_err(|e| RpcError::invalid_params(format!("{e:#}")))?;
+            Ok(json!({}))
+        }
+        method::SESSION_PROMPT => {
+            let req: PromptRequest = parse(params)?;
+            let s = session(engine, &req.session_id)?;
+            let resp = s.prompt(engine, &client, req.prompt).await?;
+            to_value(resp)
+        }
+        method::SESSION_STEERING => {
+            let req: SteeringRequest = parse(params)?;
+            let s = session(engine, &req.session_id)?;
+            s.steer(req.prompt).await?;
+            Ok(json!({ "outcome": "injected" }))
+        }
+        method::SESSION_SET_MODE => {
+            let req: SetModeRequest = parse(params)?;
+            let s = session(engine, &req.session_id)?;
+            s.set_mode(&req.mode_id).await?;
+            client.notify(SessionNotification {
+                session_id: s.id.clone(),
+                update: SessionUpdate::CurrentModeUpdate { current_mode_id: req.mode_id },
+            });
+            Ok(json!({}))
+        }
+        method::SESSION_SET_CONFIG_OPTION => {
+            let req: SetConfigOptionRequest = parse(params)?;
+            let s = session(engine, &req.session_id)?;
+            let value = req.value.as_str().ok_or_else(|| RpcError::invalid_params("the value must be a string"))?;
+            match req.config_id.as_str() {
+                "model" => s.state.lock().await.model = Some(value.to_string()),
+                "mode" => s.set_mode(value).await?,
+                other => return Err(RpcError::invalid_params(format!("unknown config option `{other}`"))),
+            }
+            Ok(json!({ "configOptions": config_options(engine, &s).await }))
+        }
+        method::PROVIDERS_SET => {
+            let req: SetProviderRequest = parse(params)?;
+            let api = ApiType::from_acp(&req.api_type)
+                .ok_or_else(|| RpcError::invalid_params(format!("unsupported apiType `{}`", req.api_type)))?;
+            let model = req.meta.as_ref().and_then(|m| m.get("model")).and_then(Value::as_str).map(str::to_string);
+            let cfg = ProviderConfig {
+                id: req.provider_id,
+                api,
+                base_url: req.base_url.trim_end_matches('/').to_string(),
+                headers: req.headers,
+            };
+            engine.set_provider(cfg, model);
+            Ok(json!({}))
+        }
+        method::PROVIDERS_LIST => {
+            let providers: Vec<Value> = engine
+                .list_providers()
+                .into_iter()
+                .map(|(id, api, base, active)| json!({"providerId": id, "apiType": api.as_acp(), "baseUrl": base, "active": active}))
+                .collect();
+            Ok(json!({ "providers": providers }))
+        }
+        method::PROVIDERS_DISABLE => {
+            let id = params
+                .get("providerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::invalid_params("providerId is required"))?;
+            engine.disable_provider(id);
+            Ok(json!({}))
+        }
+        other => Err(RpcError::method_not_found(other)),
+    }
+}
+
+fn initialize() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "agentCapabilities": {
+            "loadSession": true,
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
+            "mcpCapabilities": {"http": true, "sse": false},
+            "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
+            "providers": {},
+            "_meta": {"steering": {"supported": true}}
+        },
+        "agentInfo": {"name": "codezal", "title": "Codezal", "version": env!("CARGO_PKG_VERSION")},
+        "authMethods": []
+    })
+}
+
+fn absolute_cwd(cwd: &str) -> Result<PathBuf, RpcError> {
+    let p = PathBuf::from(cwd);
+    if !p.is_absolute() {
+        return Err(RpcError::invalid_params("cwd must be an absolute path"));
+    }
+    Ok(p)
+}
+
+/// Opens a stored session for `session/load` or `session/resume`. A session already open is reused unless a
+/// turn is running in it.
+async fn open_session(engine: &Arc<Engine>, req: &LoadSessionRequest) -> Result<Arc<Session>, RpcError> {
+    if let Some(s) = engine.session(&req.session_id) {
+        if s.is_running() {
+            return Err(RpcError::invalid_request("a turn is running in this session"));
+        }
+        engine.remove_session(&s.id);
+        close_mcp(&s).await;
+    }
+    let data = engine
+        .store
+        .load(&req.session_id)
+        .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?
+        .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
+    let mut items = data.items;
+    // A session that stopped while a tool ran has calls without results; providers reject that history.
+    if !codezal_providers::history::close_dangling_calls(&mut items).is_empty() {
+        let _ = engine.store.append(&req.session_id, &[codezal_store::Record::Replace { items: items.clone() }]);
+    }
+    let cwd = absolute_cwd(&req.cwd).unwrap_or(data.cwd);
+    let s = Arc::new(Session::new(data.id, cwd, items, data.title, engine.config.default_mode.clone()));
+    connect_mcp(engine, &s, &req.mcp_servers).await;
+    engine.insert_session(s.clone());
+    Ok(s)
+}
+
+async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServer]) {
+    for server in servers {
+        match Connection::connect(server, &s.cwd, &engine.env, engine.reaper.clone(), engine.http.clone()).await {
+            Ok(conn) => {
+                match conn.list_tools().await {
+                    Ok(tools) => {
+                        for def in tools {
+                            s.add_tool(Arc::new(McpTool::new(conn.clone(), def)));
+                        }
+                    }
+                    Err(e) => tracing::warn!("MCP server `{}`: listing tools failed: {e:#}", server.name()),
+                }
+                s.mcp.lock().await.push(conn);
+            }
+            // A broken server should not keep the session from starting; its tools are just missing.
+            Err(e) => tracing::warn!("MCP server `{}` is not available: {e:#}", server.name()),
+        }
+    }
+}
+
+async fn close_mcp(s: &Session) {
+    let conns: Vec<_> = s.mcp.lock().await.drain(..).collect();
+    for c in conns {
+        c.close().await;
+    }
+}
+
+async fn config_options(engine: &Engine, s: &Session) -> Value {
+    let current = s.state.lock().await.model.clone().or_else(|| engine.default_model()).unwrap_or_default();
+    let mut models = engine.config.models.clone();
+    if !current.is_empty() && !models.contains(&current) {
+        models.insert(0, current.clone());
+    }
+    json!([{
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": current,
+        "options": models.iter().map(|m| json!({"value": m, "name": m})).collect::<Vec<_>>()
+    }])
+}
+
+async fn session_state(engine: &Engine, s: &Session) -> Value {
+    let mode = s.state.lock().await.mode.clone();
+    json!({
+        "modes": {
+            "currentModeId": mode,
+            "availableModes": [
+                {"id": MODE_FULL_ACCESS, "name": "Full access", "description": "Run tools without asking"},
+                {"id": MODE_ASK, "name": "Ask", "description": "Ask before running commands, editing files or calling MCP tools"}
+            ]
+        },
+        "configOptions": config_options(engine, s).await
+    })
+}

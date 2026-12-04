@@ -47,7 +47,9 @@ impl Item {
 /// it ran. Providers reject a history with an unanswered call.
 pub const INTERRUPTED_RESULT: &str = "The tool call was interrupted before it finished; its result is unknown.";
 
-/// Appends a result for every tool call that has none and returns the ids that got one.
+/// Gives every tool call that has no result one, placed right after the run of calls and results it belongs
+/// to: providers reject a history where a call is followed by anything but results. Returns the ids that got
+/// one.
 pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
     let answered: std::collections::HashSet<String> = items
         .iter()
@@ -56,17 +58,30 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
             _ => None,
         })
         .collect();
-    let dangling: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::ToolCall { call_id, .. } if !answered.contains(call_id) => Some(call_id.clone()),
-            _ => None,
-        })
-        .collect();
-    for id in &dangling {
-        items.push(Item::ToolResult { call_id: id.clone(), output: INTERRUPTED_RESULT.into(), is_error: true });
+    let mut closed = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    let mut pending: Vec<String> = Vec::new();
+    let flush = |out: &mut Vec<Item>, pending: &mut Vec<String>| {
+        for id in pending.drain(..) {
+            out.push(Item::ToolResult { call_id: id, output: INTERRUPTED_RESULT.into(), is_error: true });
+        }
+    };
+    for item in items.drain(..) {
+        let in_tool_run = matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. });
+        if !in_tool_run {
+            flush(&mut out, &mut pending);
+        }
+        if let Item::ToolCall { call_id, .. } = &item {
+            if !answered.contains(call_id) {
+                pending.push(call_id.clone());
+                closed.push(call_id.clone());
+            }
+        }
+        out.push(item);
     }
-    dangling
+    flush(&mut out, &mut pending);
+    *items = out;
+    closed
 }
 
 /// Plain text of a user item, images left out.
@@ -96,5 +111,16 @@ mod tests {
         assert_eq!(close_dangling_calls(&mut items), vec!["b".to_string()]);
         assert!(matches!(items.last(), Some(Item::ToolResult { call_id, is_error: true, .. }) if call_id == "b"));
         assert!(close_dangling_calls(&mut items).is_empty());
+    }
+
+    #[test]
+    fn puts_the_result_before_a_later_user_item() {
+        let mut items = vec![
+            Item::ToolCall { call_id: "a".into(), name: "shell".into(), arguments: "{}".into() },
+            Item::user_text("next"),
+        ];
+        close_dangling_calls(&mut items);
+        assert!(matches!(&items[1], Item::ToolResult { call_id, .. } if call_id == "a"));
+        assert!(matches!(&items[2], Item::User { .. }));
     }
 }

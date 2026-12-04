@@ -203,7 +203,10 @@ impl Provider for AnthropicProvider {
                     match events.next().await {
                         Some(Ok(ev)) => match dec.feed(ev.event.as_deref(), &ev.data) {
                             Ok(evs) => queue.extend(evs),
-                            Err(e) => return Some((Err(e), (events, dec, queue))),
+                            Err(e) => {
+                                dec.done = true;
+                                return Some((Err(e), (events, dec, queue)));
+                            }
                         },
                         Some(Err(e)) => {
                             dec.done = true;

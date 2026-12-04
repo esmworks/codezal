@@ -1,0 +1,454 @@
+//! MCP client for the servers a client names in `session/new` (stdio and streamable HTTP).
+//!
+//! Server tools are offered to the model as `mcp__<server>__<tool>`. Headers for HTTP servers often carry
+//! credentials; they live only in this connection and are never logged or stored.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use codezal_exec::Reaper;
+use codezal_protocol::acp::{McpServer, ToolKind};
+use codezal_providers::ToolSpec;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex};
+
+use crate::{Tool, ToolContext, ToolOutput};
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+
+type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>;
+
+struct StdioConn {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Option<Child>>,
+    pgid: i32,
+    pending: Pending,
+}
+
+struct HttpConn {
+    http: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    session_id: StdMutex<Option<String>>,
+}
+
+enum Transport {
+    Stdio(StdioConn),
+    Http(HttpConn),
+}
+
+pub struct Connection {
+    pub name: String,
+    transport: Transport,
+    next_id: AtomicI64,
+    reaper: Option<Arc<Reaper>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpToolDef {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+impl Connection {
+    pub async fn connect(
+        server: &McpServer,
+        cwd: &Path,
+        base_env: &[(String, String)],
+        reaper: Option<Arc<Reaper>>,
+        http: reqwest::Client,
+    ) -> Result<Arc<Connection>> {
+        let transport = match server {
+            McpServer::Stdio { command, args, env, .. } => {
+                let mut cmd = Command::new(command);
+                cmd.args(args)
+                    .current_dir(cwd)
+                    .env_clear()
+                    .envs(base_env.iter().cloned())
+                    .envs(env.iter().map(|e| (e.name.clone(), e.value.clone())))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                // SAFETY: setsid is async-signal-safe and only affects the child. Its own group lets the reaper
+                // stop the server and anything it starts if codezal dies.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+                let mut child = cmd.spawn().with_context(|| format!("starting MCP server `{command}`"))?;
+                let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+                if let Some(r) = &reaper {
+                    r.register(pgid);
+                }
+                let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+                let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+                let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
+                let conn = StdioConn { stdin: Mutex::new(stdin), child: Mutex::new(Some(child)), pgid, pending: pending.clone() };
+                spawn_reader(stdout, pending);
+                Transport::Stdio(conn)
+            }
+            McpServer::Http { url, headers, kind, .. } => {
+                if kind != "http" {
+                    bail!("MCP transport `{kind}` is not supported; use http or stdio");
+                }
+                Transport::Http(HttpConn {
+                    http,
+                    url: url.clone(),
+                    headers: headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
+                    session_id: StdMutex::new(None),
+                })
+            }
+        };
+        let conn = Arc::new(Connection { name: server.name().to_string(), transport, next_id: AtomicI64::new(1), reaper });
+        let init = conn
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "codezal", "version": env!("CARGO_PKG_VERSION")}
+                }),
+                REQUEST_TIMEOUT,
+            )
+            .await
+            .with_context(|| format!("initialising MCP server `{}`", conn.name));
+        if let Err(e) = init {
+            conn.close().await;
+            return Err(e);
+        }
+        conn.notify("notifications/initialized", json!({})).await?;
+        Ok(conn)
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        let msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        match &self.transport {
+            Transport::Stdio(c) => write_line(&c.stdin, &msg).await,
+            Transport::Http(c) => {
+                let resp = c.post(&msg).await?;
+                if !resp.status().is_success() && resp.status().as_u16() != 202 {
+                    bail!("MCP server answered HTTP {}", resp.status());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        match &self.transport {
+            Transport::Stdio(c) => {
+                let (tx, rx) = oneshot::channel();
+                c.pending.lock().map_err(|_| anyhow!("lock poisoned"))?.insert(id, tx);
+                if let Err(e) = write_line(&c.stdin, &msg).await {
+                    c.pending.lock().ok().map(|mut p| p.remove(&id));
+                    return Err(e);
+                }
+                match tokio::time::timeout(timeout, rx).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(_)) => bail!("MCP server `{}` exited", self.name),
+                    Err(_) => {
+                        c.pending.lock().ok().map(|mut p| p.remove(&id));
+                        bail!("MCP server `{}` did not answer {method} in time", self.name)
+                    }
+                }
+            }
+            Transport::Http(c) => tokio::time::timeout(timeout, c.request(id, &msg))
+                .await
+                .map_err(|_| anyhow!("MCP server `{}` did not answer {method} in time", self.name))?,
+        }
+    }
+
+    pub async fn list_tools(&self) -> Result<Vec<McpToolDef>> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let params = match &cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let r = self.request("tools/list", params, REQUEST_TIMEOUT).await?;
+            for t in r.get("tools").and_then(Value::as_array).cloned().unwrap_or_default() {
+                let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
+                out.push(McpToolDef {
+                    name: name.into(),
+                    description: t.get("description").and_then(Value::as_str).unwrap_or_default().into(),
+                    input_schema: t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"})),
+                });
+            }
+            cursor = r.get("nextCursor").and_then(Value::as_str).map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn call_tool(&self, name: &str, args: Value) -> ToolOutput {
+        match self.request("tools/call", json!({"name": name, "arguments": args}), CALL_TIMEOUT).await {
+            Err(e) => ToolOutput::error(format!("{e:#}")),
+            Ok(r) => {
+                let mut text = String::new();
+                for c in r.get("content").and_then(Value::as_array).cloned().unwrap_or_default() {
+                    match c.get("type").and_then(Value::as_str) {
+                        Some("text") => text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default()),
+                        Some("resource") => {
+                            let res = &c["resource"];
+                            text.push_str(res.get("text").and_then(Value::as_str).unwrap_or_else(|| {
+                                res.get("uri").and_then(Value::as_str).unwrap_or("[resource]")
+                            }))
+                        }
+                        Some(other) => text.push_str(&format!("[{other} content]")),
+                        None => {}
+                    }
+                    text.push('\n');
+                }
+                if text.trim().is_empty() {
+                    if let Some(s) = r.get("structuredContent") {
+                        text = s.to_string();
+                    }
+                }
+                let is_error = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                ToolOutput { text: text.trim_end().to_string(), is_error, ..Default::default() }
+            }
+        }
+    }
+
+    /// Stops a stdio server (its whole process group) or ends an HTTP session.
+    pub async fn close(&self) {
+        match &self.transport {
+            Transport::Stdio(c) => {
+                if let Some(mut child) = c.child.lock().await.take() {
+                    codezal_exec::kill_group(c.pgid, libc::SIGTERM);
+                    if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                        codezal_exec::kill_group(c.pgid, libc::SIGKILL);
+                        let _ = child.wait().await;
+                    }
+                }
+                if let Some(r) = &self.reaper {
+                    r.unregister(c.pgid);
+                }
+            }
+            Transport::Http(c) => {
+                let sid = c.session_id.lock().ok().and_then(|s| s.clone());
+                if let Some(sid) = sid {
+                    let mut req = c.http.delete(&c.url).header("Mcp-Session-Id", sid);
+                    for (k, v) in &c.headers {
+                        req = req.header(k.as_str(), v.as_str());
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(5), req.send()).await;
+                }
+            }
+        }
+    }
+}
+
+async fn write_line(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<()> {
+    let mut line = msg.to_string();
+    line.push('\n');
+    let mut w = stdin.lock().await;
+    w.write_all(line.as_bytes()).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+fn spawn_reader(stdout: tokio::process::ChildStdout, pending: Pending) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            // Requests from the server (ping, roots) are not answered; servers treat that as unsupported.
+            if v.get("method").is_some() {
+                continue;
+            }
+            let Some(id) = v.get("id").and_then(Value::as_i64) else { continue };
+            let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
+            if let Some(tx) = tx {
+                let _ = tx.send(rpc_result(&v));
+            }
+        }
+        // The server exited: every waiting request fails.
+        if let Ok(mut p) = pending.lock() {
+            p.clear();
+        }
+    });
+}
+
+fn rpc_result(v: &Value) -> Result<Value> {
+    if let Some(e) = v.get("error") {
+        bail!("MCP error {}: {}", e.get("code").and_then(Value::as_i64).unwrap_or(0), e.get("message").and_then(Value::as_str).unwrap_or(""));
+    }
+    Ok(v.get("result").cloned().unwrap_or(Value::Null))
+}
+
+impl HttpConn {
+    async fn post(&self, msg: &Value) -> Result<reqwest::Response> {
+        let mut req = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", PROTOCOL_VERSION)
+            .json(msg);
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(sid) = self.session_id.lock().ok().and_then(|s| s.clone()) {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+        let resp = req.send().await.context("MCP request failed")?;
+        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            if let Ok(mut s) = self.session_id.lock() {
+                *s = Some(sid.to_string());
+            }
+        }
+        Ok(resp)
+    }
+
+    async fn request(&self, id: i64, msg: &Value) -> Result<Value> {
+        let resp = self.post(msg).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("MCP server answered HTTP {status}");
+        }
+        let is_sse = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/event-stream"));
+        if !is_sse {
+            let v: Value = resp.json().await.context("MCP response is not JSON")?;
+            return rpc_result(&v);
+        }
+        let mut parser = codezal_providers::sse::SseParser::default();
+        let mut body = resp.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.context("MCP stream failed")?;
+            for ev in parser.push(&chunk) {
+                if let Ok(v) = serde_json::from_str::<Value>(&ev.data) {
+                    if v.get("id").and_then(Value::as_i64) == Some(id) && v.get("method").is_none() {
+                        return rpc_result(&v);
+                    }
+                }
+            }
+        }
+        bail!("MCP stream ended without a response")
+    }
+}
+
+/// Model-facing tool name: `mcp__<server>__<tool>`, limited to the characters and length providers accept.
+pub fn tool_name(server: &str, tool: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+    };
+    let mut n = format!("mcp__{}__{}", clean(server), clean(tool));
+    n.truncate(64);
+    n
+}
+
+pub struct McpTool {
+    conn: Arc<Connection>,
+    def: McpToolDef,
+    name: String,
+}
+
+impl McpTool {
+    pub fn new(conn: Arc<Connection>, def: McpToolDef) -> McpTool {
+        let name = tool_name(&conn.name, &def.name);
+        McpTool { conn, def, name }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for McpTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: self.name.clone(), description: self.def.description.clone(), parameters: self.def.input_schema.clone() }
+    }
+    fn kind(&self) -> ToolKind {
+        ToolKind::Other
+    }
+    fn needs_permission(&self) -> bool {
+        true
+    }
+    fn title(&self, _args: &Value) -> String {
+        format!("{}: {}", self.conn.name, self.def.name)
+    }
+    async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
+        tokio::select! {
+            out = self.conn.call_tool(&self.def.name, args) => out,
+            _ = ctx.cancel.cancelled() => ToolOutput::error("cancelled by the user"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_sanitised() {
+        assert_eq!(tool_name("my server", "do.it"), "mcp__my_server__do_it");
+        assert!(tool_name("s", &"x".repeat(100)).len() <= 64);
+    }
+
+    /// A tiny stdio MCP server written in shell+python answers initialize, tools/list and tools/call.
+    #[tokio::test]
+    async fn stdio_server_round_trip() {
+        let Ok(python) = which("python3") else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("srv.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    meth = m["method"]
+    if meth == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}}
+    elif meth == "tools/list": r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]}
+    elif meth == "tools/call": r = {"content": [{"type": "text", "text": "got " + json.dumps(m["params"]["arguments"])}]}
+    else: r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#,
+        )
+        .unwrap();
+        let server = McpServer::Stdio {
+            name: "t".into(),
+            command: python,
+            args: vec!["-I".into(), script.display().to_string()],
+            env: vec![],
+        };
+        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
+        let conn = Connection::connect(&server, tmp.path(), &env, None, reqwest::Client::new()).await.unwrap();
+        let tools = conn.list_tools().await.unwrap();
+        assert_eq!(tools[0].name, "echo");
+        let out = conn.call_tool("echo", json!({"a": 1})).await;
+        assert_eq!(out.text, "got {\"a\": 1}");
+        conn.close().await;
+    }
+
+    fn which(bin: &str) -> Result<String> {
+        for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+            let p = Path::new(dir).join(bin);
+            if p.is_file() {
+                return Ok(p.display().to_string());
+            }
+        }
+        bail!("not found")
+    }
+}

@@ -130,11 +130,15 @@ def text(s):
 
 
 def init(a):
-    return a.request("initialize", {
+    r = a.request("initialize", {
         "protocolVersion": 1,
         "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
         "clientInfo": {"name": "codezal-recorder", "version": "0.0.0"},
     })
+    provider = os.environ.get("REC_PROVIDER")  # JSON params for providers/set, for agents configured over ACP
+    if provider:
+        a.request("providers/set", json.loads(provider))
+    return r
 
 
 def new_session(a, cwd):

@@ -13,6 +13,10 @@ before the agent exists.
   directories in a temporary directory outside the home directory, so the user's own configuration, sessions and
   instruction files are neither read nor changed.
 - `sanitize.py`: copies recordings into `fixtures/`, replacing machine-specific paths.
+- `run-codezal.sh`: runs the same scenarios against `codezal acp`, giving it the fake provider with `providers/set`.
+- `compare.py`: compares recordings with the fixtures on what clients depend on (order of requests and responses,
+  tool status sequences, stop reasons, error codes, what `session/load` replays). Codezal's conformance test runs
+  `run-codezal.sh` and `compare.py`.
 
 ```bash
 ./run-opencode.sh out-opencode basic permission-reject cancel steering provider-401 load resume
@@ -21,6 +25,12 @@ python3 sanitize.py out-opencode ../../fixtures/opencode-$(opencode --version | 
 npm install --prefix /tmp/claude-acp --omit=optional --ignore-scripts @agentclientprotocol/claude-agent-acp@0.114.0
 ADAPTER=/tmp/claude-acp ./run-claude.sh out-claude basic permission-reject cancel steering provider-401 load resume
 python3 sanitize.py out-claude ../../fixtures/claude-agent-acp-0.114.0
+```
+
+```bash
+cargo build -p codezal
+./run-codezal.sh ../../target/debug/codezal out-codezal basic permission-reject cancel steering provider-401 load resume
+python3 compare.py out-codezal ../../fixtures/opencode-2.4.3 ../../fixtures/claude-agent-acp-0.114.0
 ```
 
 `provider-401` takes about three minutes with Claude Code, which retries the request before giving up.

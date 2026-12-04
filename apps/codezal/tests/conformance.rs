@@ -1,0 +1,148 @@
+//! End-to-end checks of `codezal acp` against a scripted provider (tools/acp-record). They need python3 and are
+//! skipped without it.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn have_python() -> bool {
+    Command::new("python3").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Every scenario matches at least one reference agent, and the session files hold no trace of the API key.
+#[test]
+fn scenarios_match_the_reference_agents_and_keep_secrets_off_disk() {
+    if !have_python() {
+        eprintln!("python3 not found; skipping");
+        return;
+    }
+    let repo = repo();
+    let rec = repo.join("tools/acp-record");
+    let out = tempfile::tempdir().unwrap();
+    let status = Command::new("bash")
+        .arg(rec.join("run-codezal.sh"))
+        .arg(env!("CARGO_BIN_EXE_codezal"))
+        .arg(out.path())
+        .args(["basic", "permission-reject", "cancel", "steering", "provider-401", "load", "resume"])
+        .env("KEEP_ISO", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let iso = PathBuf::from(std::fs::read_to_string(out.path().join(".iso")).unwrap().trim());
+    let home = iso.join("home/.codezal");
+    let mut leaked = Vec::new();
+    let mut files = 0;
+    for entry in std::fs::read_dir(home.join("sessions")).unwrap() {
+        let path = entry.unwrap().path();
+        files += 1;
+        if std::fs::read_to_string(&path).unwrap().contains("test-key") {
+            leaked.push(path);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&iso);
+    assert!(files > 0, "no session files were written");
+    assert!(leaked.is_empty(), "the API key was written to {leaked:?}");
+
+    let cmp = Command::new("python3")
+        .arg("-I")
+        .arg(rec.join("compare.py"))
+        .arg(out.path())
+        .arg(repo.join("fixtures/opencode-2.4.3"))
+        .arg(repo.join("fixtures/claude-agent-acp-0.114.0"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&cmp.stdout);
+    assert!(cmp.status.success(), "{report}");
+    for s in ["basic", "permission-reject", "cancel", "steering", "provider-401", "load", "resume"] {
+        assert!(report.contains(&format!("{s}: ok")), "{s} missing from:\n{report}");
+    }
+}
+
+fn processes_matching(needle: &str) -> Vec<String> {
+    let out = Command::new("ps").args(["-axo", "pid=,command="]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(needle) && !l.contains("ps -axo")).map(str::to_string).collect()
+}
+
+/// Killing codezal with SIGKILL, when none of its own cleanup runs, still ends the command it started.
+#[test]
+fn killing_codezal_kills_its_running_command() {
+    if !have_python() {
+        eprintln!("python3 not found; skipping");
+        return;
+    }
+    let rec = repo().join("tools/acp-record");
+    let iso = tempfile::tempdir().unwrap();
+    let mut fake = Command::new("python3")
+        .arg("-I")
+        .arg(rec.join("fake_provider.py"))
+        .arg("0")
+        .env("TMPDIR", iso.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(fake.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    let port = port.trim().to_string();
+
+    let work = iso.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_codezal"))
+        .arg("acp")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", iso.path())
+        .env("CODEZAL_HOME", iso.path().join(".codezal"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = agent.stdin.take().unwrap();
+    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+    let mut send = |v: serde_json::Value| {
+        stdin.write_all(format!("{v}\n").as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    };
+    send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}));
+    send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
+        "providerId":"fake","apiType":"openai","baseUrl":format!("http://127.0.0.1:{port}/v1"),
+        "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}));
+    send(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}));
+    let mut session = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut running = false;
+    while Instant::now() < deadline {
+        let Some(Ok(line)) = lines.next() else { break };
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if v["id"] == 3 {
+            let sid = v["result"]["sessionId"].as_str().unwrap().to_string();
+            send(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                "sessionId":sid,"prompt":[{"type":"text","text":"run the sleeper shell command"}]}}));
+            session = Some(sid);
+        }
+        if v["params"]["update"]["status"] == "in_progress" {
+            running = true;
+            break;
+        }
+    }
+    assert!(session.is_some() && running, "the command never started");
+    // Give the shell a moment to start sleep.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!processes_matching("sleep 307").is_empty(), "the command is not running");
+    agent.kill().unwrap();
+    let _ = agent.wait();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut left = processes_matching("sleep 307");
+    while !left.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        left = processes_matching("sleep 307");
+    }
+    let _ = fake.kill();
+    let _ = fake.wait();
+    assert!(left.is_empty(), "left running after codezal was killed: {left:?}");
+}

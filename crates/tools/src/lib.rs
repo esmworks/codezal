@@ -1,1 +1,119 @@
-pub fn placeholder() {}
+//! The tools the model can call.
+//!
+//! Built-in tools work on the local machine with the engine's own permissions; MCP tools are forwarded to MCP
+//! servers ([`mcp`]). Every tool reports its result as text for the model plus optional extras for the client
+//! (a diff, file locations, a plan).
+
+pub mod builtin;
+pub mod mcp;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use codezal_exec::Reaper;
+use codezal_protocol::acp::{PlanEntry, ToolCallLocation, ToolKind};
+use codezal_providers::ToolSpec;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+pub struct ToolContext {
+    pub cwd: PathBuf,
+    pub cancel: CancellationToken,
+    pub reaper: Option<Arc<Reaper>>,
+    /// Environment for commands, with secrets already removed.
+    pub env: Vec<(String, String)>,
+}
+
+impl ToolContext {
+    /// Resolves a path argument against the session's working directory.
+    pub fn resolve(&self, p: &str) -> PathBuf {
+        let p = Path::new(p);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.cwd.join(p)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolOutput {
+    /// What the model sees.
+    pub text: String,
+    pub is_error: bool,
+    pub diff: Option<FileDiff>,
+    pub locations: Vec<ToolCallLocation>,
+    /// Set by the plan tool: the new plan to show the client.
+    pub plan: Option<Vec<PlanEntry>>,
+}
+
+impl ToolOutput {
+    pub fn ok(text: impl Into<String>) -> Self {
+        ToolOutput { text: text.into(), ..Default::default() }
+    }
+    pub fn error(text: impl Into<String>) -> Self {
+        ToolOutput { text: text.into(), is_error: true, ..Default::default() }
+    }
+}
+
+#[async_trait::async_trait]
+pub trait Tool: Send + Sync {
+    fn spec(&self) -> ToolSpec;
+    fn kind(&self) -> ToolKind;
+    /// Whether the asking permission mode asks before running it.
+    fn needs_permission(&self) -> bool;
+    /// One line describing this call for the client.
+    fn title(&self, args: &Value) -> String;
+    fn locations(&self, _args: &Value, _ctx_cwd: &Path) -> Vec<ToolCallLocation> {
+        Vec::new()
+    }
+    async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput;
+}
+
+#[derive(Clone, Default)]
+pub struct Registry {
+    tools: Vec<Arc<dyn Tool>>,
+}
+
+impl Registry {
+    pub fn builtin() -> Registry {
+        Registry { tools: builtin::all() }
+    }
+
+    pub fn add(&mut self, tool: Arc<dyn Tool>) {
+        let name = tool.spec().name;
+        self.tools.retain(|t| t.spec().name != name);
+        self.tools.push(tool);
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.iter().find(|t| t.spec().name == name).cloned()
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.tools.iter().map(|t| t.spec()).collect()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.tools.iter().map(|t| t.spec().name).collect()
+    }
+}
+
+/// Parses a tool's argument text. Models occasionally send an empty string for "no arguments".
+pub fn parse_args(arguments: &str) -> Result<Value, String> {
+    if arguments.trim().is_empty() {
+        return Ok(Value::Object(Default::default()));
+    }
+    match serde_json::from_str::<Value>(arguments) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err("the tool arguments must be a JSON object".into()),
+        Err(e) => Err(format!("the tool arguments are not valid JSON: {e}")),
+    }
+}

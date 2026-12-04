@@ -1,1 +1,276 @@
-pub fn placeholder() {}
+//! Sessions on disk: one JSON Lines file per session under `<home>/sessions/<id>.jsonl`.
+//!
+//! Files are append-only, so a crash loses at most the line being written; a broken last line is skipped on
+//! load. Compaction writes a `replace` record instead of rewriting the file. Nothing secret is written here:
+//! provider headers and MCP server headers stay in memory.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{bail, Context, Result};
+use codezal_providers::Item;
+use serde::{Deserialize, Serialize};
+
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Record {
+    Meta {
+        id: String,
+        cwd: PathBuf,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+        version: u32,
+    },
+    Item {
+        item: Item,
+    },
+    Title {
+        title: String,
+    },
+    /// Replaces every item before it, written by compaction.
+    Replace {
+        items: Vec<Item>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionData {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub created_at: String,
+    pub title: Option<String>,
+    pub items: Vec<Item>,
+    pub updated_at: SystemTime,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionSummary {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub title: Option<String>,
+    pub updated_at: SystemTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+/// `CODEZAL_HOME`, or `~/.codezal`.
+pub fn default_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("CODEZAL_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(h);
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".codezal")
+}
+
+/// Session ids become file names, so only a safe alphabet is accepted.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn private_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn open(home: &Path) -> Result<Store> {
+        private_dir(home)?;
+        let dir = home.join("sessions");
+        private_dir(&dir)?;
+        Ok(Store { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) {
+            bail!("invalid session id");
+        }
+        Ok(self.dir.join(format!("{id}.jsonl")))
+    }
+
+    pub fn exists(&self, id: &str) -> bool {
+        self.path(id).map(|p| p.exists()).unwrap_or(false)
+    }
+
+    pub fn create(&self, id: &str, cwd: &Path) -> Result<()> {
+        let path = self.path(id)?;
+        if path.exists() {
+            bail!("session {id} already exists");
+        }
+        let meta = Record::Meta {
+            id: id.into(),
+            cwd: cwd.into(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            version: FORMAT_VERSION,
+        };
+        self.append(id, &[meta])
+    }
+
+    pub fn append(&self, id: &str, records: &[Record]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let path = self.path(id)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let mut buf = Vec::new();
+        for r in records {
+            serde_json::to_writer(&mut buf, r)?;
+            buf.push(b'\n');
+        }
+        f.write_all(&buf)?;
+        Ok(())
+    }
+
+    pub fn append_items(&self, id: &str, items: &[Item]) -> Result<()> {
+        let records: Vec<Record> = items.iter().cloned().map(|item| Record::Item { item }).collect();
+        self.append(id, &records)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Option<SessionData>> {
+        let path = self.path(id)?;
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+        };
+        let updated_at = file.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut data =
+            SessionData { id: id.into(), cwd: PathBuf::new(), created_at: String::new(), title: None, items: vec![], updated_at };
+        for (n, line) in BufReader::new(file).lines().enumerate() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Record>(&line) {
+                Ok(Record::Meta { cwd, created_at, .. }) => {
+                    data.cwd = cwd;
+                    data.created_at = created_at;
+                }
+                Ok(Record::Item { item }) => data.items.push(item),
+                Ok(Record::Title { title }) => data.title = Some(title),
+                Ok(Record::Replace { items }) => data.items = items,
+                // A line cut short by a crash, or a record from a newer version.
+                Err(e) => tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1),
+            }
+        }
+        Ok(Some(data))
+    }
+
+    /// Sessions, most recently changed first; only those started in `cwd` when given.
+    pub fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionSummary>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".jsonl") else { continue };
+            if !valid_id(id) {
+                continue;
+            }
+            let Some(s) = self.summary(id)? else { continue };
+            if cwd.is_some_and(|c| c != s.cwd) {
+                continue;
+            }
+            out.push(s);
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    /// Reads only the meta and title records, not the whole history.
+    fn summary(&self, id: &str) -> Result<Option<SessionSummary>> {
+        let path = self.path(id)?;
+        let Ok(file) = File::open(&path) else { return Ok(None) };
+        let updated_at = file.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut cwd = None;
+        let mut title = None;
+        for line in BufReader::new(file).lines() {
+            let Ok(line) = line else { break };
+            if !(line.contains("\"type\":\"meta\"") || line.contains("\"type\":\"title\"")) {
+                continue;
+            }
+            match serde_json::from_str::<Record>(&line) {
+                Ok(Record::Meta { cwd: c, .. }) => cwd = Some(c),
+                Ok(Record::Title { title: t }) => title = Some(t),
+                _ => {}
+            }
+        }
+        Ok(cwd.map(|cwd| SessionSummary { id: id.into(), cwd, title, updated_at }))
+    }
+
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let path = self.path(id)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_items_title_and_compaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("s1", Path::new("/w")).unwrap();
+        store.append_items("s1", &[Item::user_text("a"), Item::Assistant { text: "b".into() }]).unwrap();
+        store.append("s1", &[Record::Title { title: "T".into() }]).unwrap();
+        let d = store.load("s1").unwrap().unwrap();
+        assert_eq!(d.items.len(), 2);
+        assert_eq!(d.title.as_deref(), Some("T"));
+        assert_eq!(d.cwd, PathBuf::from("/w"));
+        store.append("s1", &[Record::Replace { items: vec![Item::Summary { text: "s".into() }] }]).unwrap();
+        store.append_items("s1", &[Item::user_text("c")]).unwrap();
+        assert_eq!(store.load("s1").unwrap().unwrap().items.len(), 2);
+    }
+
+    #[test]
+    fn tolerates_a_truncated_last_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("s2", Path::new("/w")).unwrap();
+        store.append_items("s2", &[Item::user_text("a")]).unwrap();
+        let mut f = OpenOptions::new().append(true).open(store.dir().join("s2.jsonl")).unwrap();
+        f.write_all(b"{\"type\":\"item\",\"item\":{\"ty").unwrap();
+        assert_eq!(store.load("s2").unwrap().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn lists_by_cwd_and_rejects_bad_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("a", Path::new("/one")).unwrap();
+        store.create("b", Path::new("/two")).unwrap();
+        assert_eq!(store.list(None).unwrap().len(), 2);
+        let l = store.list(Some(Path::new("/two"))).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].id, "b");
+        assert!(store.load("../x").is_err());
+        assert!(store.delete("a").unwrap());
+        assert!(store.load("a").unwrap().is_none());
+    }
+}
