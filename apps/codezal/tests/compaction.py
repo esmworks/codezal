@@ -170,7 +170,7 @@ summary = [i for i in items if i.get("type") == "summary" or (i.get("item") or {
 check(len(summary) == 1, f"the session file holds {len(summary)} summaries:\n{session[:2000]}")
 s = summary[0].get("item", summary[0])
 check(s["text"].startswith("## Task\n- notes 2") and s.get("read_files") == ["big.txt"], f"summary on disk: {s}")
-# The second cut also fell inside the first turn; its request is carried from the first summary, not retold.
-check(s.get("request") == "read the big file", f"summary on disk: {s}")
+# The first turn was answered before /compact, so its request is not carried as one still being worked on.
+check("request" not in s, f"summary on disk: {s}")
 check("/compact" not in session, "the /compact request went into the history")
 print("ok")

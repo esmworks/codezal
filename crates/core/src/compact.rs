@@ -252,7 +252,7 @@ fn render(items: &[Item], detail: Detail) -> String {
 const PART_TOKENS: usize = 8000;
 
 /// The items grouped into exchanges, each starting at a user message (the first may start without one), and
-/// long ones in parts of about `PART_TOKENS`.
+/// long ones in parts of about `PART_TOKENS`; only the first part of an exchange holds its user message.
 fn exchanges(items: &[Item]) -> Vec<&[Item]> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -272,46 +272,62 @@ fn exchanges(items: &[Item]) -> Vec<&[Item]> {
 }
 
 /// The summarised items written out as a transcript of about `budget_tokens` at most. When the whole of it is
-/// larger, exchanges lose detail a level at a time, oldest first, and no exchange loses a second level before
-/// every older one has lost the first: what happened long ago fades before anything recent does. The newest
-/// exchange always keeps at least the user's request. Summaries and reasoning are not part of it.
+/// larger, parts lose detail a level at a time, oldest first, and no part loses a second level before every
+/// older one has lost the first: what happened long ago fades before anything recent does. A part that holds a
+/// user message keeps at least that message, and goes entirely only when everything else has gone and it still
+/// does not fit; the newest part never goes. Summaries and reasoning are not part of it.
 pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
     let groups = exchanges(items);
     let mut detail = vec![Detail::Full; groups.len()];
     let mut texts: Vec<String> = groups.iter().map(|g| render(g, Detail::Full)).collect();
     let mut total: usize = texts.iter().map(|t| text_tokens(t)).sum();
     let last = groups.len().saturating_sub(1);
-    while total > budget_tokens {
+    let asks = |i: usize| matches!(groups[i].first(), Some(Item::User { .. }));
+    // First requests are spared; only when that is not enough may older ones go too.
+    for spare_requests in [true, false] {
         let cap = |i: usize| {
-            if i == last {
+            if i == last || (spare_requests && asks(i)) {
                 Detail::Requests
             } else {
                 Detail::Omitted
             }
         };
-        // The oldest exchange among those with the most detail left.
-        let Some(i) = (0..groups.len())
-            .filter(|&i| detail[i] < cap(i))
-            .min_by_key(|&i| (detail[i], i))
-        else {
-            break;
-        };
-        detail[i] = detail[i].next();
-        total -= text_tokens(&texts[i]);
-        texts[i] = render(groups[i], detail[i]);
-        total += text_tokens(&texts[i]);
+        while total > budget_tokens {
+            // The oldest part among those with the most detail left.
+            let Some(i) = (0..groups.len())
+                .filter(|&i| detail[i] < cap(i))
+                .min_by_key(|&i| (detail[i], i))
+            else {
+                break;
+            };
+            detail[i] = detail[i].next();
+            total -= text_tokens(&texts[i]);
+            texts[i] = render(groups[i], detail[i]);
+            total += text_tokens(&texts[i]);
+        }
     }
-    let omitted = detail.iter().filter(|d| **d == Detail::Omitted).count();
+    // Parts left out are marked where they were, a run of them at a time.
     let mut out = String::new();
-    if omitted > 0 {
-        out.push_str(&format!(
-            "[{omitted} older parts of the conversation left out]\n\n"
-        ));
-    }
-    for t in texts {
+    let mut omitted = 0;
+    for (d, t) in detail.iter().zip(texts) {
+        if *d == Detail::Omitted {
+            omitted += 1;
+            continue;
+        }
+        if omitted > 0 {
+            out.push_str(&format!(
+                "[{omitted} parts of the conversation left out]\n\n"
+            ));
+            omitted = 0;
+        }
         out.push_str(&t);
     }
     out.trim_end().to_string()
+}
+
+/// About how many tokens a request carries besides the history: the system prompt and the tool definitions.
+pub fn overhead_tokens(system: &str, tools: &[codezal_providers::ToolSpec]) -> usize {
+    text_tokens(system) + serde_json::to_string(tools).map_or(0, |t| text_tokens(&t))
 }
 
 /// The summary an earlier compaction left at the start of the history, if any.
@@ -324,11 +340,17 @@ pub fn previous_summary(items: &[Item]) -> Option<&str> {
 
 /// The request still being worked on when the history is cut at `split` inside its turn, word for word: the
 /// last user message before the cut, or, when there is none because an earlier cut in the same turn already
-/// took it, the request the summary at the start carries. `None` when the kept part starts with a user message
-/// of its own, since the turn before it was answered. The kept part otherwise starts in the middle of the work
-/// for that request, which would survive only as the summariser retold it.
+/// took it, the request the summary at the start carries. The kept part otherwise starts in the middle of the
+/// work for that request, which would survive only as the summariser retold it.
+///
+/// `None` when that turn is over: the kept part holds a user message (a newer request, or a message added while
+/// the turn ran), or the history ends with an answer rather than a tool call or result, as it does between
+/// turns. An answered request carried as in progress would have the model do it again.
 pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
-    if matches!(items.get(split), None | Some(Item::User { .. })) {
+    let kept = items.get(split..).filter(|k| !k.is_empty())?;
+    if kept.iter().any(|i| matches!(i, Item::User { .. }))
+        || matches!(items.last(), Some(Item::Assistant { .. }))
+    {
         return None;
     }
     items[..split].iter().rev().find_map(|item| match item {
@@ -661,10 +683,15 @@ mod tests {
         assert!(!t.contains(&"x".repeat(100)), "{t}");
         assert!(t.contains("answer 5"), "{t}");
 
-        // With almost no room, old exchanges go entirely and the newest request is still there.
+        // Short of room, every request stays after all else has gone.
+        let t = transcript(&items, 92);
+        assert!((0..6).all(|n| t.contains(&format!("request {n}"))), "{t}");
+        assert!(!t.contains("answer"), "{t}");
+
+        // With almost no room, old requests go too, oldest first, and the newest one is still there.
         let t = transcript(&items, 5);
         assert!(
-            t.starts_with("[5 older parts of the conversation left out]"),
+            t.starts_with("[5 parts of the conversation left out]"),
             "{t}"
         );
         assert!(t.contains("request 5") && !t.contains("request 4"), "{t}");
@@ -684,12 +711,19 @@ mod tests {
         ];
         // Cut at the call or its answer: the second request's work goes on in the kept part.
         assert_eq!(request_in_progress(&items, 3).as_deref(), Some("second"));
-        assert_eq!(request_in_progress(&items, 1).as_deref(), Some("first"));
-        // A cut at a request starts a turn of its own; the one before it was answered.
+        assert_eq!(request_in_progress(&items, 4).as_deref(), Some("second"));
+        // A newer request in the kept part means the one before the cut was answered, at the cut or after it.
         assert_eq!(request_in_progress(&items, 2), None);
+        assert_eq!(request_in_progress(&items, 1), None);
         // Nothing kept, or no request before the cut.
         assert_eq!(request_in_progress(&items, 5), None);
         assert_eq!(request_in_progress(&items[3..], 1), None);
+        // Between turns the history ends with the answer: the turn is over even with only its end kept.
+        let mut answered = items.clone();
+        answered.push(Item::Assistant {
+            text: "all done".into(),
+        });
+        assert_eq!(request_in_progress(&answered, 5), None);
 
         // A second cut in the same turn finds no user message before it; the first cut's summary has the request.
         let after_first_cut = vec![
@@ -728,6 +762,12 @@ mod tests {
         assert!(t.contains("one long request"), "{t}");
         assert!(t.ends_with(&"x".repeat(1000)), "{t}");
         assert!(t.contains("[tool result left out]"), "{t}");
+
+        // So tight that whole parts go: the request's part stays, the steps after it go, where they were.
+        let t = transcript(&items, 30);
+        assert!(t.starts_with("[user]\none long request"), "{t}");
+        assert!(t.contains("parts of the conversation left out]"), "{t}");
+        assert!(t.ends_with("steps left out]"), "{t}");
     }
 
     #[test]

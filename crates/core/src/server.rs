@@ -540,13 +540,15 @@ async fn open_session(
     Ok((s, skipped, problems))
 }
 
-/// Puts the MCP servers left out (from the config file, or that did not connect) in the response's `_meta`, where
-/// codezal's terminal UI shows them; other clients ignore it, and the log has them too.
+/// Puts the MCP servers left out (from the config file, or that did not connect) and the other settings of the
+/// config file left out in the response's `_meta`, where codezal's terminal UI shows them; other clients ignore
+/// it, and the log has them too. They share the one list the terminal UI already reads.
 fn add_problems(v: &mut Value, engine: &Engine, connect: Vec<String>) {
     let problems: Vec<String> = engine
         .config
-        .mcp_problems
+        .config_problems
         .iter()
+        .chain(&engine.config.mcp_problems)
         .cloned()
         .chain(connect)
         .collect();

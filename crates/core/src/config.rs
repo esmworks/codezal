@@ -43,6 +43,8 @@ pub struct Config {
     pub mcp_servers: Vec<McpServer>,
     /// Why servers of the config file were left out, for the client to show.
     pub mcp_problems: Vec<String>,
+    /// Other settings of the config file that were left out and why, for the client to show.
+    pub config_problems: Vec<String>,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -95,8 +97,8 @@ struct FileConfig {
     default_mode: Option<String>,
     image_input: Option<bool>,
     thinking: Option<String>,
-    #[serde(default)]
-    compaction: FileCompaction,
+    /// Read on its own, so that a mistake in it leaves out only these settings rather than stopping codezal.
+    compaction: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
@@ -214,14 +216,26 @@ impl Config {
         }
         let context_window = file.context_window.unwrap_or(200_000);
         let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
+        let mut config_problems = Vec::new();
+        let file_compaction = match file.compaction {
+            None => FileCompaction::default(),
+            Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
+                config_problems.push(format!(
+                    "`compaction` in the config file was left out ({e}); the defaults are used"
+                ));
+                FileCompaction::default()
+            }),
+        };
         let compaction = Compaction {
-            auto: file.compaction.auto.unwrap_or(true),
-            reserve_tokens: file
-                .compaction
+            auto: file_compaction.auto.unwrap_or(true),
+            reserve_tokens: file_compaction
                 .reserve_tokens
                 .unwrap_or_else(|| Compaction::default_reserve(context_window, max_output_tokens)),
-            keep_recent_tokens: file.compaction.keep_recent_tokens.unwrap_or(20_000),
+            keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
         };
+        for p in &config_problems {
+            tracing::warn!("{p}");
+        }
         Ok(Config {
             home: home.into(),
             model,
@@ -236,6 +250,7 @@ impl Config {
             compaction,
             mcp_servers,
             mcp_problems,
+            config_problems,
         })
     }
 }
@@ -428,7 +443,19 @@ mod tests {
         assert!(!c.compaction.auto);
         assert_eq!(c.compaction.threshold(c.context_window), 950_000);
         assert_eq!(c.compaction.keep_recent_tokens, 8000);
-        assert!(serde_json::from_str::<FileConfig>(r#"{"compaction":{"reserve":1}}"#).is_err());
+        assert!(c.config_problems.is_empty());
+
+        // A misspelt key leaves out the section, not the program, and says why.
+        let file: FileConfig =
+            serde_json::from_str(r#"{"compaction":{"reserve":1,"auto":false}}"#).unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        assert!(c.compaction.auto);
+        assert_eq!(c.config_problems.len(), 1);
+        assert!(
+            c.config_problems[0].contains("reserve"),
+            "{:?}",
+            c.config_problems
+        );
     }
 
     #[test]

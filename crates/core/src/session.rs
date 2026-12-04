@@ -643,6 +643,8 @@ impl Session {
             };
             let mut calls: Vec<ToolCallItem> = Vec::new();
             let mut stream_error = None;
+            // Whether this call reported its usage; `usage` is the whole turn's and says nothing about it.
+            let mut measured = false;
             let end = loop {
                 tokio::select! {
                     biased;
@@ -679,6 +681,7 @@ impl Session {
                                 *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
                             }
                             usage.total_tokens = usage.input_tokens + usage.output_tokens;
+                            measured = true;
                             {
                                 let mut st = self.state.lock().await;
                                 st.context_tokens = input_tokens + output_tokens;
@@ -736,7 +739,7 @@ impl Session {
                         let mut st = self.state.lock().await;
                         // The answer is counted in the call's output tokens; only what comes after it is
                         // estimated.
-                        if usage.total_tokens > 0 {
+                        if measured {
                             st.context_len = st.items.len();
                         }
                         // Cleared here as well as at a usage report, for providers that send none.
@@ -1112,16 +1115,27 @@ impl Session {
             Why::Asked { focus } => focus,
             Why::Full | Why::TooLong => None,
         };
+        // What every request carries besides the history. The check before each call needs it only where no call
+        // has measured the context yet, and building the system prompt reads files, so it is not worked out for
+        // nothing.
+        let unmeasured = self.state.lock().await.context_tokens == 0;
+        let overhead = (unmeasured || why != Why::Full).then(|| self.overhead(eng));
         let (items, due) = {
             let st = self.state.lock().await;
             (
                 st.items.clone(),
-                compaction_due(&st, &eng.config.compaction, eng.config.context_window),
+                compaction_due(
+                    &st,
+                    &eng.config.compaction,
+                    eng.config.context_window,
+                    overhead.unwrap_or(0),
+                ),
             )
         };
         if why == Why::Full && !due {
             return Compacted::NotNeeded;
         }
+        let overhead = overhead.unwrap_or_else(|| self.overhead(eng));
         let window = eng.config.context_window;
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some(split) = crate::compact::split_point(&items, keep)
@@ -1129,7 +1143,7 @@ impl Session {
         else {
             return Compacted::NothingToCut;
         };
-        let before: usize = items.iter().map(crate::compact::estimate).sum();
+        let before: usize = overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
         let previous = crate::compact::previous_summary(&items[..split]);
         let request = crate::compact::request_in_progress(&items, split);
         // The transcript can itself be too long when the configured window is larger than the model's real one;
@@ -1188,7 +1202,11 @@ impl Session {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
             return Compacted::Failed(format!("cannot write the session file: {e:#}"));
         }
-        let after: usize = new_items.iter().map(crate::compact::estimate).sum();
+        let after: usize = overhead
+            + new_items
+                .iter()
+                .map(crate::compact::estimate)
+                .sum::<usize>();
         let mut st = self.state.lock().await;
         // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
         let start = items.len().min(st.items.len());
@@ -1220,6 +1238,11 @@ impl Session {
             );
         }
         Compacted::Done { before, after }
+    }
+
+    /// About how many tokens a request carries besides the history: the system prompt and tool definitions.
+    fn overhead(&self, eng: &Engine) -> usize {
+        crate::compact::overhead_tokens(&self.system_prompt(eng), &self.registry().specs())
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
@@ -1286,20 +1309,26 @@ fn provider_error(e: ProviderError) -> RpcError {
 
 /// About how many tokens the next call starts from: what the last call measured, plus an estimate of what was
 /// added after it, which is mostly tool output and can be large. With no measurement (a session just opened or
-/// compacted) the whole history is estimated.
-fn context_estimate(st: &State) -> u64 {
-    let from = if st.context_tokens == 0 {
-        0
+/// compacted) the whole history is estimated, with `overhead`: the system prompt and tool definitions, which a
+/// measurement includes.
+fn context_estimate(st: &State, overhead: usize) -> u64 {
+    let (base, from) = if st.context_tokens == 0 {
+        (overhead as u64, 0)
     } else {
-        st.context_len.min(st.items.len())
+        (st.context_tokens, st.context_len.min(st.items.len()))
     };
     let added: usize = st.items[from..].iter().map(crate::compact::estimate).sum();
-    st.context_tokens + added as u64
+    base + added as u64
 }
 
 /// Whether the context is full enough to compact on its own.
-fn compaction_due(st: &State, c: &crate::config::Compaction, context_window: u64) -> bool {
-    c.auto && !st.compacted && context_estimate(st) >= c.threshold(context_window)
+fn compaction_due(
+    st: &State,
+    c: &crate::config::Compaction,
+    context_window: u64,
+    overhead: usize,
+) -> bool {
+    c.auto && !st.compacted && context_estimate(st, overhead) >= c.threshold(context_window)
 }
 
 /// The text of a model call's answer, and why it ended.
@@ -1404,23 +1433,26 @@ mod tests {
             Item::user_text("x".repeat(400)),
             Item::user_text("y".repeat(400)),
         ];
-        // Nothing measured yet: the whole history is estimated (200 tokens).
-        assert_eq!(context_estimate(&st), 200);
-        assert!(!compaction_due(&st, &c, 1000));
-        assert!(compaction_due(&st, &c, 400));
+        // Nothing measured yet: the whole history is estimated (200 tokens), with the system prompt and tools.
+        assert_eq!(context_estimate(&st, 0), 200);
+        assert!(!compaction_due(&st, &c, 1000, 0));
+        assert!(compaction_due(&st, &c, 400, 0));
+        assert_eq!(context_estimate(&st, 650), 850);
+        assert!(compaction_due(&st, &c, 1000, 650));
 
-        // A call measured the first item; a large tool output after it pushes the context over the line.
+        // A call measured the first item, system prompt and tools included; a large tool output after it pushes
+        // the context over the line.
         st.context_tokens = 700;
         st.context_len = 1;
-        assert_eq!(context_estimate(&st), 800);
-        assert!(compaction_due(&st, &c, 1000));
+        assert_eq!(context_estimate(&st, 650), 800);
+        assert!(compaction_due(&st, &c, 1000, 0));
 
         // Not again before a call has measured the compacted history, and never with auto off.
         st.compacted = true;
-        assert!(!compaction_due(&st, &c, 1000));
+        assert!(!compaction_due(&st, &c, 1000, 0));
         st.compacted = false;
         let off = crate::config::Compaction { auto: false, ..c };
-        assert!(!compaction_due(&st, &off, 1000));
+        assert!(!compaction_due(&st, &off, 1000, 0));
     }
 
     fn bash(command: &str) -> Request {
