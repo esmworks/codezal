@@ -649,7 +649,8 @@ impl Session {
             model: model.into(),
             system: "You write summaries of coding sessions.".into(),
             items: old,
-            tools: vec![],
+            // The history may hold tool calls; some APIs reject those without the tool definitions.
+            tools: self.registry().specs(),
             max_tokens: 4096,
         };
         let summary = tokio::select! {

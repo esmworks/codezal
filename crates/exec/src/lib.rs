@@ -141,11 +141,15 @@ pub async fn run(
     let deadline = tokio::time::sleep(spec.timeout);
     tokio::pin!(deadline);
     let mut forced: Option<Outcome> = None;
+    // Once both pipes are closed (the command redirected its output away) the channel stays empty for good;
+    // without this flag its branch would be ready on every pass and spin a core until the command exits.
+    let mut pipes_open = true;
     let status = loop {
         tokio::select! {
-            chunk = rx.recv() => {
-                if let Some(c) = chunk { out.push(&c) }
-            }
+            chunk = rx.recv(), if pipes_open => match chunk {
+                Some(c) => out.push(&c),
+                None => pipes_open = false,
+            },
             status = child.wait() => break status?,
             _ = &mut deadline, if forced.is_none() => {
                 forced = Some(Outcome::TimedOut);
@@ -159,10 +163,13 @@ pub async fn run(
     };
     let drain = tokio::time::sleep(DRAIN_AFTER_EXIT);
     tokio::pin!(drain);
-    loop {
-        tokio::select! {
-            chunk = rx.recv() => match chunk { Some(c) => out.push(&c), None => break },
-            _ = &mut drain => break,
+    // When both pipes already closed there is nothing left to drain.
+    if pipes_open {
+        loop {
+            tokio::select! {
+                chunk = rx.recv() => match chunk { Some(c) => out.push(&c), None => break },
+                _ = &mut drain => break,
+            }
         }
     }
     if forced.is_some() {
@@ -257,6 +264,34 @@ mod tests {
             timeout,
             max_output: DEFAULT_MAX_OUTPUT,
         }
+    }
+
+    fn cpu_seconds() -> f64 {
+        // SAFETY: getrusage fills the struct we pass.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let t = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 / 1e6;
+        t(u.ru_utime) + t(u.ru_stime)
+    }
+
+    #[tokio::test]
+    async fn waiting_on_a_command_without_output_does_not_spin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = cpu_seconds();
+        let out = run(
+            spec(
+                "exec >/dev/null 2>&1; sleep 1",
+                tmp.path(),
+                Duration::from_secs(10),
+            ),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(out.success());
+        let used = cpu_seconds() - before;
+        assert!(used < 0.5, "waiting used {used:.2} s of CPU");
     }
 
     #[tokio::test]

@@ -66,6 +66,9 @@ impl AcpClient {
             .stdout(Stdio::piped())
             .stderr(stderr)
             .kill_on_drop(true)
+            // Its own process group: a Ctrl-C in the terminal goes to the client, which turns it into
+            // session/cancel, instead of killing the agent. The agent still exits when its stdin closes.
+            .process_group(0)
             .spawn()
             .with_context(|| format!("starting {}", exe.display()))?;
         let mut stdin = child.stdin.take().context("no stdin")?;

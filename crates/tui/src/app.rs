@@ -62,6 +62,8 @@ pub struct App {
     pub context: Option<(u64, u64)>,
     listed: Vec<String>,
     quit: bool,
+    /// Set when the agent's output ended; the UI then exits and says where the agent's log is.
+    agent_gone: bool,
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
@@ -95,6 +97,7 @@ pub async fn run(opts: Options) -> Result<()> {
         context: None,
         listed: Vec::new(),
         quit: false,
+        agent_gone: false,
         done_tx,
     };
     match &opts.resume {
@@ -120,11 +123,14 @@ pub async fn run(opts: Options) -> Result<()> {
                 Some(ev) = keys.recv() => app.on_term(ev).await,
                 ev = events.recv() => match ev {
                     Some(ev) => app.on_agent(ev),
-                    None => break,
+                    None => {
+                        app.agent_gone = true;
+                        break;
+                    }
                 },
                 Some(d) = done_rx.recv() => app.on_done(d),
             }
-            if app.quit {
+            if app.quit || app.agent_gone {
                 break;
             }
         }
@@ -138,6 +144,12 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     }
     client.shutdown().await;
+    if app.agent_gone {
+        anyhow::bail!(
+            "the agent stopped unexpectedly; its log is {}",
+            opts.log.display()
+        );
+    }
     result
 }
 
@@ -544,7 +556,7 @@ impl App {
         match ev {
             Event::Closed => {
                 self.busy = false;
-                self.error("the agent stopped; see its log in ~/.codezal/logs/agent.log");
+                self.agent_gone = true;
             }
             Event::Permission { request, reply } => {
                 if Some(&request.session_id) == self.session.as_ref() {

@@ -30,7 +30,11 @@ else
   PROVIDER="{\"providerId\":\"fake\",\"apiType\":\"openai\",\"baseUrl\":\"http://127.0.0.1:$PORT/v1\",\"headers\":{\"Authorization\":\"Bearer test-key\"},\"_meta\":{\"model\":\"fake-model\"}}"
 fi
 
+# Older macOS has no timeout(1); GNU coreutils installs it as gtimeout. Without either the run is not limited.
+LIMIT=""
+if command -v timeout >/dev/null; then LIMIT="timeout 600"; elif command -v gtimeout >/dev/null; then LIMIT="gtimeout 600"; fi
+
 env -i PATH="$PATH" HOME="$ISO/home" TMPDIR="$ISO/tmp/" LANG=C.UTF-8 \
   CODEZAL_HOME="$ISO/home/.codezal" \
   REC_WORKDIR="$ISO/work" REC_AGENT="$BIN acp" REC_MODE=ask REC_PROVIDER="$PROVIDER" REC_STATE="$OUT/state.json" \
-  timeout 600 python3 -I "$HERE/record.py" "$OUT" "$@"
+  $LIMIT python3 -I "$HERE/record.py" "$OUT" "$@"
