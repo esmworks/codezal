@@ -48,7 +48,7 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 }
 
 /// Directories searched for instruction files, outermost first.
-fn agents_dirs(cwd: &Path) -> Vec<PathBuf> {
+pub(crate) fn agents_dirs(cwd: &Path) -> Vec<PathBuf> {
     match git_root(cwd) {
         Some(root) => {
             let mut dirs: Vec<PathBuf> = cwd
@@ -161,7 +161,7 @@ pub struct Skill {
 }
 
 /// Splits a Markdown file into its YAML front matter (between `---` lines at the top) and the rest.
-fn split_front_matter(text: &str) -> (Option<String>, String) {
+pub(crate) fn split_front_matter(text: &str) -> (Option<String>, String) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     if lines.next().map(str::trim_end) != Some("---") {

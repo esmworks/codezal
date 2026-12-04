@@ -273,7 +273,7 @@ async fn handle(
             let id = uuid::Uuid::new_v4().to_string();
             engine
                 .store
-                .create(&id, &cwd)
+                .create(&id, &cwd, None)
                 .map_err(|e| RpcError::internal(format!("{e:#}")))?;
             let s = Arc::new(Session::new(
                 id.clone(),

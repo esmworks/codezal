@@ -26,6 +26,10 @@ pub enum Record {
         #[serde(rename = "createdAt")]
         created_at: String,
         version: u32,
+        /// The session that started this one as a subagent. Such sessions are kept so they can be continued,
+        /// but are left out of the list: they belong to their parent's conversation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     Item {
         item: Item,
@@ -44,6 +48,7 @@ pub struct SessionData {
     pub id: String,
     pub cwd: PathBuf,
     pub created_at: String,
+    pub parent: Option<String>,
     pub title: Option<String>,
     pub items: Vec<Item>,
     pub updated_at: SystemTime,
@@ -116,7 +121,8 @@ impl Store {
         self.path(id).map(|p| p.exists()).unwrap_or(false)
     }
 
-    pub fn create(&self, id: &str, cwd: &Path) -> Result<()> {
+    /// Starts a session file; `parent` names the session that started this one as a subagent.
+    pub fn create(&self, id: &str, cwd: &Path, parent: Option<&str>) -> Result<()> {
         let path = self.path(id)?;
         if path.exists() {
             bail!("session {id} already exists");
@@ -126,6 +132,7 @@ impl Store {
             cwd: cwd.into(),
             created_at: chrono::Utc::now().to_rfc3339(),
             version: FORMAT_VERSION,
+            parent: parent.map(str::to_string),
         };
         self.append(id, &[meta])
     }
@@ -178,6 +185,7 @@ impl Store {
             id: id.into(),
             cwd: PathBuf::new(),
             created_at: String::new(),
+            parent: None,
             title: None,
             items: vec![],
             updated_at,
@@ -196,10 +204,14 @@ impl Store {
             }
             match serde_json::from_str::<Record>(&line) {
                 Ok(Record::Meta {
-                    cwd, created_at, ..
+                    cwd,
+                    created_at,
+                    parent,
+                    ..
                 }) => {
                     data.cwd = cwd;
                     data.created_at = created_at;
+                    data.parent = parent;
                 }
                 Ok(Record::Item { item }) => data.items.push(item),
                 Ok(Record::Title { title }) => data.title = Some(title),
@@ -214,7 +226,8 @@ impl Store {
         Ok(Some(data))
     }
 
-    /// Sessions, most recently changed first; only those started in `cwd` when given.
+    /// Sessions, most recently changed first; only those started in `cwd` when given. Subagent sessions are left
+    /// out.
     pub fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionSummary>> {
         let mut out = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
@@ -226,7 +239,12 @@ impl Store {
             if !valid_id(id) {
                 continue;
             }
-            let Some(s) = self.summary(id)? else { continue };
+            let Some((s, parent)) = self.summary(id)? else {
+                continue;
+            };
+            if parent.is_some() {
+                continue;
+            }
             if cwd.is_some_and(|c| c != s.cwd) {
                 continue;
             }
@@ -293,7 +311,7 @@ impl Store {
     }
 
     /// Reads only the meta and title records, not the whole history.
-    fn summary(&self, id: &str) -> Result<Option<SessionSummary>> {
+    fn summary(&self, id: &str) -> Result<Option<(SessionSummary, Option<String>)>> {
         let path = self.path(id)?;
         let Ok(file) = File::open(&path) else {
             return Ok(None);
@@ -303,16 +321,18 @@ impl Store {
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let (meta, title) = Self::header(file);
-        let cwd = match meta {
-            Some(Record::Meta { cwd, .. }) => Some(cwd),
-            _ => None,
+        let Some(Record::Meta { cwd, parent, .. }) = meta else {
+            return Ok(None);
         };
-        Ok(cwd.map(|cwd| SessionSummary {
-            id: id.into(),
-            cwd,
-            title,
-            updated_at,
-        }))
+        Ok(Some((
+            SessionSummary {
+                id: id.into(),
+                cwd,
+                title,
+                updated_at,
+            },
+            parent,
+        )))
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -333,7 +353,7 @@ mod tests {
     fn round_trips_items_title_and_compaction() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s1", Path::new("/w")).unwrap();
+        store.create("s1", Path::new("/w"), None).unwrap();
         store
             .append_items(
                 "s1",
@@ -363,7 +383,7 @@ mod tests {
     fn rewriting_keeps_meta_and_title_and_drops_the_old_history() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s3", Path::new("/w")).unwrap();
+        store.create("s3", Path::new("/w"), None).unwrap();
         store
             .append_items("s3", &[Item::user_text("x".repeat(10_000))])
             .unwrap();
@@ -401,7 +421,7 @@ mod tests {
     fn tolerates_a_truncated_last_line() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s2", Path::new("/w")).unwrap();
+        store.create("s2", Path::new("/w"), None).unwrap();
         store.append_items("s2", &[Item::user_text("a")]).unwrap();
         let mut f = OpenOptions::new()
             .append(true)
@@ -418,7 +438,7 @@ mod tests {
     fn a_line_that_is_not_utf8_is_skipped_not_fatal() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s4", Path::new("/w")).unwrap();
+        store.create("s4", Path::new("/w"), None).unwrap();
         let mut f = OpenOptions::new()
             .append(true)
             .open(store.dir().join("s4.jsonl"))
@@ -442,12 +462,21 @@ mod tests {
     fn lists_by_cwd_and_rejects_bad_ids() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("a", Path::new("/one")).unwrap();
-        store.create("b", Path::new("/two")).unwrap();
+        store.create("a", Path::new("/one"), None).unwrap();
+        store.create("b", Path::new("/two"), None).unwrap();
         assert_eq!(store.list(None).unwrap().len(), 2);
         let l = store.list(Some(Path::new("/two"))).unwrap();
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].id, "b");
+
+        // A subagent's session is kept and loads with its parent, but is not listed.
+        store.create("c", Path::new("/two"), Some("b")).unwrap();
+        assert_eq!(store.list(None).unwrap().len(), 2);
+        assert_eq!(
+            store.load("c").unwrap().unwrap().parent.as_deref(),
+            Some("b")
+        );
+        assert_eq!(store.load("b").unwrap().unwrap().parent, None);
         assert!(store.load("../x").is_err());
         assert!(store.delete("a").unwrap());
         assert!(store.load("a").unwrap().is_none());
