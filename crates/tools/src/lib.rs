@@ -108,32 +108,39 @@ pub trait Tool: Send + Sync {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    tools: Vec<Arc<dyn Tool>>,
+    /// Each tool with its name, kept so that finding a tool does not build every tool's spec: some specs are
+    /// built from files on disk.
+    tools: Vec<(String, Arc<dyn Tool>)>,
 }
 
 impl Registry {
     pub fn builtin() -> Registry {
-        Registry {
-            tools: builtin::all(),
+        let mut r = Registry::default();
+        for t in builtin::all() {
+            r.add(t);
         }
+        r
     }
 
     pub fn add(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.spec().name;
-        self.tools.retain(|t| t.spec().name != name);
-        self.tools.push(tool);
+        self.tools.retain(|(n, _)| *n != name);
+        self.tools.push((name, tool));
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.spec().name == name).cloned()
+        self.tools
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.clone())
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools.iter().map(|t| t.spec()).collect()
+        self.tools.iter().map(|(_, t)| t.spec()).collect()
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.tools.iter().map(|t| t.spec().name).collect()
+        self.tools.iter().map(|(n, _)| n.clone()).collect()
     }
 }
 

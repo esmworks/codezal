@@ -30,6 +30,9 @@ pub enum Record {
         /// but are left out of the list: they belong to their parent's conversation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// The agent a subagent session runs as, so that continuing it later keeps its tools and instructions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Item {
         item: Item,
@@ -49,6 +52,7 @@ pub struct SessionData {
     pub cwd: PathBuf,
     pub created_at: String,
     pub parent: Option<String>,
+    pub agent: Option<String>,
     pub title: Option<String>,
     pub items: Vec<Item>,
     pub updated_at: SystemTime,
@@ -121,8 +125,14 @@ impl Store {
         self.path(id).map(|p| p.exists()).unwrap_or(false)
     }
 
-    /// Starts a session file; `parent` names the session that started this one as a subagent.
-    pub fn create(&self, id: &str, cwd: &Path, parent: Option<&str>) -> Result<()> {
+    /// Starts a session file. A subagent's names the session that started it and the agent it runs as.
+    pub fn create(
+        &self,
+        id: &str,
+        cwd: &Path,
+        parent: Option<&str>,
+        agent: Option<&str>,
+    ) -> Result<()> {
         let path = self.path(id)?;
         if path.exists() {
             bail!("session {id} already exists");
@@ -133,6 +143,7 @@ impl Store {
             created_at: chrono::Utc::now().to_rfc3339(),
             version: FORMAT_VERSION,
             parent: parent.map(str::to_string),
+            agent: agent.map(str::to_string),
         };
         self.append(id, &[meta])
     }
@@ -186,6 +197,7 @@ impl Store {
             cwd: PathBuf::new(),
             created_at: String::new(),
             parent: None,
+            agent: None,
             title: None,
             items: vec![],
             updated_at,
@@ -207,11 +219,13 @@ impl Store {
                     cwd,
                     created_at,
                     parent,
+                    agent,
                     ..
                 }) => {
                     data.cwd = cwd;
                     data.created_at = created_at;
                     data.parent = parent;
+                    data.agent = agent;
                 }
                 Ok(Record::Item { item }) => data.items.push(item),
                 Ok(Record::Title { title }) => data.title = Some(title),
@@ -335,13 +349,27 @@ impl Store {
         )))
     }
 
+    /// Deletes a session and the subagent sessions it started, which are not listed and so could not be deleted
+    /// on their own.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let path = self.path(id)?;
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
+        let deleted = match fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        for entry in fs::read_dir(&self.dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(child) = name.strip_suffix(".jsonl").filter(|c| valid_id(c)) else {
+                continue;
+            };
+            if let Ok(Some((_, Some(parent)))) = self.summary(child) {
+                if parent == id {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
         }
+        Ok(deleted)
     }
 }
 
@@ -353,7 +381,7 @@ mod tests {
     fn round_trips_items_title_and_compaction() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s1", Path::new("/w"), None).unwrap();
+        store.create("s1", Path::new("/w"), None, None).unwrap();
         store
             .append_items(
                 "s1",
@@ -383,7 +411,7 @@ mod tests {
     fn rewriting_keeps_meta_and_title_and_drops_the_old_history() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s3", Path::new("/w"), None).unwrap();
+        store.create("s3", Path::new("/w"), None, None).unwrap();
         store
             .append_items("s3", &[Item::user_text("x".repeat(10_000))])
             .unwrap();
@@ -421,7 +449,7 @@ mod tests {
     fn tolerates_a_truncated_last_line() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s2", Path::new("/w"), None).unwrap();
+        store.create("s2", Path::new("/w"), None, None).unwrap();
         store.append_items("s2", &[Item::user_text("a")]).unwrap();
         let mut f = OpenOptions::new()
             .append(true)
@@ -438,7 +466,7 @@ mod tests {
     fn a_line_that_is_not_utf8_is_skipped_not_fatal() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("s4", Path::new("/w"), None).unwrap();
+        store.create("s4", Path::new("/w"), None, None).unwrap();
         let mut f = OpenOptions::new()
             .append(true)
             .open(store.dir().join("s4.jsonl"))
@@ -462,21 +490,27 @@ mod tests {
     fn lists_by_cwd_and_rejects_bad_ids() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("a", Path::new("/one"), None).unwrap();
-        store.create("b", Path::new("/two"), None).unwrap();
+        store.create("a", Path::new("/one"), None, None).unwrap();
+        store.create("b", Path::new("/two"), None, None).unwrap();
         assert_eq!(store.list(None).unwrap().len(), 2);
         let l = store.list(Some(Path::new("/two"))).unwrap();
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].id, "b");
 
         // A subagent's session is kept and loads with its parent, but is not listed.
-        store.create("c", Path::new("/two"), Some("b")).unwrap();
+        store
+            .create("c", Path::new("/two"), Some("b"), Some("explore"))
+            .unwrap();
         assert_eq!(store.list(None).unwrap().len(), 2);
+        let c = store.load("c").unwrap().unwrap();
         assert_eq!(
-            store.load("c").unwrap().unwrap().parent.as_deref(),
-            Some("b")
+            (c.parent.as_deref(), c.agent.as_deref()),
+            (Some("b"), Some("explore"))
         );
         assert_eq!(store.load("b").unwrap().unwrap().parent, None);
+        // Deleting the parent deletes its subagents too.
+        assert!(store.delete("b").unwrap());
+        assert!(store.load("c").unwrap().is_none());
         assert!(store.load("../x").is_err());
         assert!(store.delete("a").unwrap());
         assert!(store.load("a").unwrap().is_none());

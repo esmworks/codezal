@@ -121,13 +121,27 @@ fn tools_field(v: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Logs why a definition file is skipped, once per file and reason: definitions are read again for every model
+/// call, and one stray file would otherwise fill the log.
+fn warn_once(path: &Path, why: &str) {
+    static WARNED: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut warned) = WARNED.lock() else {
+        return;
+    };
+    let key = (path.to_path_buf(), why.to_string());
+    if !warned.contains(&key) {
+        tracing::warn!("skipping agent {}: {why}", path.display());
+        warned.push(key);
+    }
+}
+
 fn parse(path: &Path) -> Option<Agent> {
     let text = std::fs::read_to_string(path).ok()?;
     let (front, body) = split_front_matter(&text);
     let meta: Value = match front.map(|f| serde_yaml::from_str(&f)) {
         Some(Ok(v)) => v,
         Some(Err(e)) => {
-            tracing::warn!("skipping agent {}: bad front matter: {e}", path.display());
+            warn_once(path, &format!("bad front matter: {e}"));
             return None;
         }
         None => Value::Null,
@@ -150,7 +164,7 @@ fn parse(path: &Path) -> Option<Agent> {
         .take(MAX_DESCRIPTION_CHARS)
         .collect();
     if description.is_empty() {
-        tracing::warn!("skipping agent {}: it has no description", path.display());
+        warn_once(path, "it has no description");
         return None;
     }
     Some(Agent {

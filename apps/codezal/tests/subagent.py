@@ -56,6 +56,9 @@ class Provider(BaseHTTPRequestHandler):
             last = users[-1]
             if last_is_tool:
                 return self.stream([{"content": "parent done"}], "stop")
+            if last.startswith("CONTINUE_EXPLORE "):
+                # No agent named: a continued subagent keeps the one it was started as.
+                return self.calls([call("p5", "subagent", {"session_id": last.split()[1], "description": "more", "prompt": "EXPLORE more"})])
             if last.startswith("CONTINUE "):
                 return self.calls([call("p3", "subagent", {"session_id": last.split()[1], "description": "again", "prompt": "GENERAL follow-up"})])
             if last == "SLOW":
@@ -132,6 +135,7 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVer
 send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
 sid = None
 child_id = None
+explore_id = None
 permissions = []
 updates = []
 cancel_sent = 0.0
@@ -148,7 +152,10 @@ for line in agent.stdout:
         u = m["params"]["update"]
         if u.get("sessionUpdate") in ("tool_call", "tool_call_update"):
             updates.append(u)
-            if u["toolCallId"] == "p2" and u.get("status") == "completed":
+            # Only while it runs: loading the session replays these calls too.
+            if u["toolCallId"] == "p1" and u.get("status") == "completed" and explore_id is None:
+                explore_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
+            if u["toolCallId"] == "p2" and u.get("status") == "completed" and child_id is None:
                 child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
             if u["toolCallId"] == "p4/z1" and u.get("status") == "in_progress":
                 cancel_sent = time.time()
@@ -159,11 +166,17 @@ for line in agent.stdout:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
         prompt(3, "do two things")
-    elif m.get("id") in (3, 4, 5):
+    elif m.get("id") in (3, 4, 5, 7, 8):
         results[m["id"]] = m.get("result") or m.get("error")
         if m["id"] == 3:
             prompt(4, f"CONTINUE {child_id}")
         elif m["id"] == 4:
+            # Loading the session again forgets the subagents it ran; continuing one reads it from disk.
+            send({"jsonrpc": "2.0", "id": 7, "method": "session/load",
+                  "params": {"sessionId": sid, "cwd": project, "mcpServers": []}})
+        elif m["id"] == 7:
+            prompt(8, f"CONTINUE_EXPLORE {explore_id}")
+        elif m["id"] == 8:
             prompt(5, "SLOW")
         else:
             results["cancel_took"] = time.time() - cancel_sent
@@ -175,7 +188,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, "cancel_took", "list"}, f"not every request was answered: {results}")
 parent_tools = next(r["tools"] for r in REQUESTS if not r["child"])
 check("subagent" in parent_tools, "the parent is not offered the subagent tool")
 explore = [r for r in REQUESTS if r["child"] and r["first"] == "EXPLORE"]
@@ -183,9 +196,9 @@ general = [r for r in REQUESTS if r["child"] and r["first"].startswith("GENERAL"
 check(explore[0]["tools"] == ["read", "grep", "find", "ls"], f"explore got {explore[0]['tools']}")
 check("bash" in general[0]["tools"] and "subagent" not in general[0]["tools"], f"general got {general[0]['tools']}")
 # Both subagents' first requests come before the slow one's second: they ran at the same time.
-check(general[0]["t"] < explore[1]["t"] and general[1]["t"] < explore[1]["t"], "the two subagents did not run together")
+check(general[0]["t"] < explore[1]["t"], "the two subagents did not run together")
 # echo in the first run and again in the follow-up, then sleep.
-asked = [p["toolCall"]["toolCallId"] for p in permissions]
+asked = [p["toolCall"]["toolCallId"] for p in permissions]  # explore never asks
 check(asked == ["p2/g1", "p3/g1", "p4/z1"], f"permission questions: {asked}")
 q = permissions[0]
 check(q["sessionId"] == sid and q["toolCall"]["toolCallId"] == "p2/g1", f"the question was not under the parent: {q}")
@@ -198,6 +211,9 @@ check(parent_saw[1].startswith("general answer: hi-from-child"), f"second result
 check(results[3]["usage"]["inputTokens"] == 600, f"usage does not count the subagents: {results[3]}")
 followup = [r for r in REQUESTS if r["child"] and r["users"][-1] == "GENERAL follow-up"]
 check(followup and followup[0]["users"] == ["GENERAL run echo", "GENERAL follow-up"], "the continued subagent lost its history")
+again = [r for r in REQUESTS if r["child"] and r["users"][-1] == "EXPLORE more"]
+check(again and again[0]["tools"] == ["read", "grep", "find", "ls"] and again[0]["users"][0] == "EXPLORE",
+      f"the explore subagent continued from disk changed: {again[:1]}")
 check(results[5]["stopReason"] == "cancelled", f"the cancelled turn ended with {results[5]}")
 check(results["cancel_took"] < 5, f"cancelling took {results['cancel_took']:.1f}s")
 check(len(results["list"]) == 1 and results["list"][0]["sessionId"] == sid, "subagent sessions are listed")

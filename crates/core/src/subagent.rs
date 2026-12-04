@@ -198,6 +198,17 @@ fn child_registry(parent: &Registry, agent: &Agent) -> Registry {
     r
 }
 
+/// Narrows a subagent session opened on its own (`session/load` of its id) to what its agent allows: its
+/// instructions, and its tools once the session's MCP servers have joined.
+pub(crate) fn narrow(s: &Session) {
+    if let Some(agent) = &s.agent {
+        let narrowed = child_registry(&s.registry(), agent);
+        if let Ok(mut r) = s.registry.lock() {
+            *r = narrowed;
+        }
+    }
+}
+
 /// The text of the model's last answer: the assistant messages after its last tool result or user message.
 fn final_answer(items: &[Item]) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -277,8 +288,7 @@ impl Session {
     /// The subagent to run for a call: a new one, or the earlier one it names.
     async fn child_for(&self, eng: &Engine, args: &Args) -> Result<Arc<Session>, String> {
         let all = agents::agents(&self.cwd, eng.home());
-        let name = args.agent.as_deref().unwrap_or(DEFAULT_AGENT);
-        let agent = || {
+        let agent = |name: &str| {
             all.iter().find(|a| a.name == name).cloned().ok_or_else(|| {
                 let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
                 format!(
@@ -288,10 +298,10 @@ impl Session {
             })
         };
         let Some(id) = &args.session_id else {
-            let agent = agent()?;
+            let agent = agent(args.agent.as_deref().unwrap_or(DEFAULT_AGENT))?;
             let id = uuid::Uuid::new_v4().to_string();
             eng.store
-                .create(&id, &self.cwd, Some(&self.id))
+                .create(&id, &self.cwd, Some(&self.id), Some(&agent.name))
                 .map_err(|e| format!("cannot start the subagent's session: {e:#}"))?;
             let title = args.description.trim().to_string();
             if let Err(e) = eng.store.append(
@@ -307,7 +317,8 @@ impl Session {
         if let Some(child) = self.children.lock().await.get(id).cloned() {
             return Ok(child);
         }
-        // A subagent of this conversation from before codezal was restarted.
+        // A subagent of this conversation from before it was loaded again. It runs as the agent it was started
+        // as, whatever the call says: continuing an `explore` subagent must not give it tools to write with.
         let data = eng
             .store
             .load(id)
@@ -315,10 +326,13 @@ impl Session {
             .flatten()
             .filter(|d| d.parent.as_deref() == Some(self.id.as_str()))
             .ok_or_else(|| format!("`{id}` is not a subagent session of this conversation"))?;
+        let agent = agent(data.agent.as_deref().ok_or_else(|| {
+            format!("`{id}` does not say which agent it ran as; start a new subagent instead")
+        })?)?;
         let mut items = data.items;
         codezal_providers::history::close_dangling_calls(&mut items);
         Ok(self
-            .make_child(eng, data.id, items, data.title, agent()?)
+            .make_child(eng, data.id, items, data.title, agent)
             .await)
     }
 

@@ -274,7 +274,7 @@ async fn handle(
             let id = uuid::Uuid::new_v4().to_string();
             engine
                 .store
-                .create(&id, &cwd, None)
+                .create(&id, &cwd, None, None)
                 .map_err(|e| RpcError::internal(format!("{e:#}")))?;
             let s = Arc::new(Session::new(
                 id.clone(),
@@ -506,8 +506,13 @@ async fn open_session(
         .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?
         .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
     let skipped = data.skipped_lines;
-    // A subagent's session opened on its own does not start subagents either.
-    let is_child = data.parent.is_some();
+    let parent = data.parent.clone();
+    // A subagent's session opened on its own keeps its agent's instructions and tools.
+    let agent = data.agent.as_deref().and_then(|name| {
+        crate::agents::agents(&cwd, engine.home())
+            .into_iter()
+            .find(|a| a.name == name)
+    });
     let mut items = data.items;
     // A session that stopped while a tool ran has calls without results; providers reject that history.
     if !codezal_providers::history::close_dangling_calls(&mut items).is_empty() {
@@ -518,18 +523,23 @@ async fn open_session(
             }],
         );
     }
-    let s = Arc::new(Session::new(
+    let mut s = Session::new(
         data.id,
         cwd,
         items,
         data.title,
         engine.config.default_mode.clone(),
-    ));
-    if !is_child {
+    );
+    s.parent = parent;
+    s.agent = agent;
+    let s = Arc::new(s);
+    // Subagents do not start subagents, even when opened on their own.
+    if s.parent.is_none() {
         s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
     }
     let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
     problems.extend(connect_mcp(engine, &s, &servers).await);
+    crate::subagent::narrow(&s);
     engine.insert_session(s.clone());
     Ok((s, skipped, problems))
 }
