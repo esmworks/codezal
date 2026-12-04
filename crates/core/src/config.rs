@@ -54,6 +54,8 @@ pub struct Config {
     pub mcp_servers: Vec<McpServer>,
     /// Why servers of the config file were left out, for the client to show.
     pub mcp_problems: Vec<String>,
+    /// Prices that beat the lists', by `provider::model` or a bare model id.
+    pub prices: BTreeMap<String, crate::prices::Price>,
     /// Other settings of the config file that were left out and why, for the client to show.
     pub config_problems: Vec<String>,
 }
@@ -191,6 +193,9 @@ pub(crate) struct FileConfig {
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
+    /// What models cost, per million tokens, where the lists codezal has are wrong or say nothing.
+    #[serde(default)]
+    prices: BTreeMap<String, crate::prices::Price>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -426,6 +431,7 @@ impl Config {
             mcp_servers,
             mcp_problems,
             config_problems,
+            prices: file.prices,
         })
     }
 }

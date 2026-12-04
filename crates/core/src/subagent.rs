@@ -432,7 +432,11 @@ impl Session {
             call_id: c.call_id.clone(),
             lock: self.permission_lock.clone(),
         });
+        let spent_before = child.state.lock().await.spent;
         let result = run_child(&child, eng, &child_client, start, args.prompt).await;
+        // What the subagent's calls cost is the parent's too; a continued subagent adds only this run's.
+        let spent = child.state.lock().await.spent - spent_before;
+        self.add_spent(eng, spent).await;
         let answer = final_answer(&child.state.lock().await.items);
         let footer = footer(&child.id);
         let problem = match result {

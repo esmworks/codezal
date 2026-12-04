@@ -318,6 +318,10 @@ async fn handle(
                     },
                 });
             }
+            client.notify(SessionNotification {
+                session_id: s.id.clone(),
+                update: s.usage(engine).await,
+            });
             let mut v = session_state(engine, &s).await;
             add_problems(&mut v, engine, problems);
             Ok(v)
@@ -645,6 +649,7 @@ async fn open_session(
         .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?
         .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
     let skipped = data.skipped_lines;
+    let spent = data.spent;
     let parent = data.parent.clone();
     // A subagent's session opened on its own keeps its agent's instructions and tools.
     let agent = data.agent.as_deref().and_then(|name| {
@@ -672,6 +677,7 @@ async fn open_session(
     s.parent = parent;
     s.agent = agent;
     s.instructions = instructions;
+    s.state.get_mut().spent = spent;
     let s = Arc::new(s);
     // Subagents do not start subagents, even when opened on their own.
     if s.parent.is_none() {

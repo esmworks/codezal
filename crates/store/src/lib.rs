@@ -44,6 +44,10 @@ pub enum Record {
     Replace {
         items: Vec<Item>,
     },
+    /// What the session has cost so far, in US dollars; the last one counts.
+    Spent {
+        usd: f64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +59,8 @@ pub struct SessionData {
     pub agent: Option<String>,
     pub title: Option<String>,
     pub items: Vec<Item>,
+    /// What the session has cost so far, in US dollars, as its last `spent` record says.
+    pub spent: f64,
     pub updated_at: SystemTime,
     /// Lines that could not be read (1-based): cut short by a crash, damaged, or from a newer version.
     pub skipped_lines: Vec<usize>,
@@ -66,6 +72,14 @@ pub struct SessionSummary {
     pub cwd: PathBuf,
     pub title: Option<String>,
     pub updated_at: SystemTime,
+}
+
+/// What [`Store::header`] reads.
+#[derive(Default)]
+struct Header {
+    meta: Option<Record>,
+    title: Option<String>,
+    spent: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +223,7 @@ impl Store {
             agent: None,
             title: None,
             items: vec![],
+            spent: 0.0,
             updated_at,
             skipped_lines: vec![],
         };
@@ -239,6 +254,7 @@ impl Store {
                 Ok(Record::Item { item }) => data.items.push(item),
                 Ok(Record::Title { title }) => data.title = Some(title),
                 Ok(Record::Replace { items }) => data.items = items,
+                Ok(Record::Spent { usd }) => data.spent = usd,
                 // A line cut short by a crash, or a record from a newer version.
                 Err(e) => {
                     tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1);
@@ -277,38 +293,48 @@ impl Store {
         Ok(out)
     }
 
-    /// The meta record and the last title of an open session file, read without parsing the history.
-    fn header(file: File) -> (Option<Record>, Option<String>) {
-        let mut meta = None;
-        let mut title = None;
+    /// The meta record, the last title and the last cost of an open session file, read without parsing the
+    /// history.
+    fn header(file: File) -> Header {
+        let mut h = Header::default();
         for line in BufReader::new(file).split(b'\n') {
             let Ok(line) = line else { break };
             // A broken line, as `load` skips it; the title may come after it.
             let Ok(line) = String::from_utf8(line) else {
                 continue;
             };
-            if !(line.contains("\"type\":\"meta\"") || line.contains("\"type\":\"title\"")) {
+            if !["meta", "title", "spent"]
+                .iter()
+                .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
+            {
                 continue;
             }
             match serde_json::from_str::<Record>(&line) {
-                Ok(m @ Record::Meta { .. }) => meta = Some(m),
-                Ok(Record::Title { title: t }) => title = Some(t),
+                Ok(m @ Record::Meta { .. }) => h.meta = Some(m),
+                Ok(Record::Title { title }) => h.title = Some(title),
+                Ok(Record::Spent { usd }) => h.spent = Some(usd),
                 _ => {}
             }
         }
-        (meta, title)
+        h
     }
 
-    /// Writes the session anew with `items` as its whole history, keeping its meta record and title.
+    /// Writes the session anew with `items` as its whole history, keeping its meta record, title and cost.
     pub fn rewrite(&self, id: &str, items: &[Item]) -> Result<()> {
         let path = self.path(id)?;
         let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-        let (Some(meta), title) = Self::header(file) else {
+        let Header {
+            meta: Some(meta),
+            title,
+            spent,
+        } = Self::header(file)
+        else {
             bail!("{} has no meta record", path.display());
         };
         let mut buf = Vec::new();
         let records = std::iter::once(meta)
             .chain(title.map(|title| Record::Title { title }))
+            .chain(spent.map(|usd| Record::Spent { usd }))
             .chain(items.iter().cloned().map(|item| Record::Item { item }));
         for r in records {
             serde_json::to_writer(&mut buf, &r)?;
@@ -343,7 +369,7 @@ impl Store {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let (meta, title) = Self::header(file);
+        let Header { meta, title, .. } = Self::header(file);
         let Some(Record::Meta { cwd, parent, .. }) = meta else {
             return Ok(None);
         };
@@ -417,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn rewriting_keeps_meta_and_title_and_drops_the_old_history() {
+    fn rewriting_keeps_meta_title_and_cost_and_drops_the_old_history() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
         store.create("s3", Path::new("/w"), None, None).unwrap();
@@ -425,7 +451,14 @@ mod tests {
             .append_items("s3", &[Item::user_text("x".repeat(10_000))])
             .unwrap();
         store
-            .append("s3", &[Record::Title { title: "T".into() }])
+            .append(
+                "s3",
+                &[
+                    Record::Title { title: "T".into() },
+                    Record::Spent { usd: 0.25 },
+                    Record::Spent { usd: 0.5 },
+                ],
+            )
             .unwrap();
         let before = fs::metadata(store.dir().join("s3.jsonl")).unwrap().len();
         store.rewrite("s3", &[Item::summary("s")]).unwrap();
@@ -435,6 +468,7 @@ mod tests {
         let d = store.load("s3").unwrap().unwrap();
         assert_eq!(d.items, [Item::summary("s"), Item::user_text("c")]);
         assert_eq!(d.title.as_deref(), Some("T"));
+        assert_eq!(d.spent, 0.5);
         assert_eq!(d.cwd, PathBuf::from("/w"));
         assert!(d.skipped_lines.is_empty());
         assert_eq!(store.list(None).unwrap().len(), 1);
