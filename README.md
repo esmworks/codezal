@@ -35,7 +35,10 @@ codezal acp                           # ACP on stdin/stdout, for editors and oth
 ```
 
 In the terminal UI, Enter sends a message. While the agent is working, Enter adds your message to the running turn
-(the agent stops its current answer and reads it) and Esc stops the turn. A `/` lists the commands. `/sessions`
+(the agent stops its current answer and reads it), Tab keeps it until the turn ends and then sends it, and Esc
+stops the turn (messages kept with Tab then go back into the input instead of being sent). ↑ and ↓ in an empty
+input bring back the messages you typed before; the last 100, from every folder, are kept in
+`~/.codezal/prompt-history.jsonl`. A `/` lists the commands. `/sessions`
 finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
 (or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as

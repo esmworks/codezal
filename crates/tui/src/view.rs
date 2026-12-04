@@ -409,14 +409,41 @@ fn subagent_lines(
     lines
 }
 
+/// The messages waiting for the turn to end, one line each, the oldest first; at most three, then how many more.
+fn queued_lines(queued: &[String]) -> Vec<Line<'static>> {
+    const SHOWN: usize = 3;
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut lines: Vec<Line> = queued
+        .iter()
+        .take(SHOWN)
+        .map(|q| {
+            let first = q.lines().next().unwrap_or_default();
+            let more = if q.contains('\n') { " …" } else { "" };
+            Line::from(vec![
+                Span::styled(" ↳ after the turn: ", dim),
+                Span::raw(format!("{}{more}", clean(first))),
+            ])
+        })
+        .collect();
+    if queued.len() > SHOWN {
+        lines.push(Line::styled(
+            format!(" ↳ and {} more", queued.len() - SHOWN),
+            dim,
+        ));
+    }
+    lines
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     let input_lines = app.input.split('\n').count().clamp(1, 6) as u16;
     // The question and, on its own line so a long command cannot push it out of sight, what each key does.
     let permission_height = if app.permission.is_some() { 4 } else { 0 };
-    let [main, perm, input, status] = Layout::vertical([
+    let waiting = queued_lines(&app.queued);
+    let [main, perm, queue, input, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(permission_height),
+        Constraint::Length(waiting.len() as u16),
         Constraint::Length(input_lines + 2),
         Constraint::Length(2),
     ])
@@ -472,11 +499,12 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     let dim = Style::default().fg(Color::DarkGray);
+    f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
     let hint = if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy {
-        " working · Enter adds to the turn · Esc stops "
+        " working · Enter adds to the turn · Tab sends after it · Esc stops "
     } else {
         " message "
     };

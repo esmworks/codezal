@@ -88,7 +88,8 @@ pub struct Permission {
 /// Results of requests that run in the background.
 enum Done {
     Prompt(Result<Value, RpcError>),
-    Steer(Result<Value, RpcError>),
+    /// The answer to adding a message to the running turn, with the message.
+    Steer(String, Result<Value, RpcError>),
     Loaded(String, Result<Value, RpcError>),
     /// Sessions for the picker: of every folder, or of this one.
     Listed(bool, Result<Value, RpcError>),
@@ -203,6 +204,10 @@ pub struct App {
     /// A rewind or redo is waiting for its answer: nothing is sent until it comes, as the agent would refuse it
     /// and the message would be lost.
     going_back: bool,
+    /// Messages to send once the running turn ends, oldest first (Tab during a turn).
+    pub queued: Vec<String>,
+    /// The messages typed before, for ↑ and ↓.
+    history: crate::history::History,
     pub permission: Option<Permission>,
     /// Lines scrolled up from the bottom of the transcript.
     pub scroll_up: std::cell::Cell<usize>,
@@ -250,12 +255,14 @@ pub const START: &str = "Enter send · Ctrl+J new line · Esc stop · /help keys
 /// The keys `/help` lists, with what each does.
 const KEYS: &[(&str, &str)] = &[
     ("Enter", "send; during a turn, add to it"),
+    ("Tab", "during a turn, send after it"),
+    ("↑↓", "messages typed before, in an empty input"),
     ("Ctrl+J", "new line"),
     ("Esc", "stop the turn, or clear the input"),
     ("Esc Esc", "go back to an earlier message"),
     ("Ctrl+C", "stop the turn, clear the input, or quit"),
     ("Ctrl+D", "quit when the input is empty"),
-    ("wheel, ↑↓, PgUp/PgDn", "scroll"),
+    ("wheel, PgUp/PgDn", "scroll"),
     ("Ctrl+Home, Ctrl+End", "oldest, latest"),
     ("Ctrl+O", "show whole tool output"),
     ("drag", "copy text"),
@@ -337,6 +344,8 @@ pub async fn run(opts: Options) -> Result<()> {
         flash: None,
         last_esc: None,
         going_back: false,
+        queued: Vec::new(),
+        history: crate::history::History::load(opts.home.join("prompt-history.jsonl")),
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),
@@ -673,6 +682,104 @@ impl App {
         });
     }
 
+    /// Tab during a turn: the message waits for the turn to end. A command is run as Enter would.
+    fn queue(&mut self) {
+        let text = self.input.trim().to_string();
+        if text.is_empty() || self.going_back {
+            return;
+        }
+        if text.starts_with('/') {
+            self.error("a command cannot wait for the turn; stop it with Esc first");
+            return;
+        }
+        self.input.clear();
+        self.cursor = 0;
+        self.history.add(&text);
+        self.queued.push(text);
+    }
+
+    /// When a turn ends: the next waiting message is sent, unless the turn was stopped or failed; then they all go
+    /// back into the input, to be sent or changed by hand.
+    fn after_turn(&mut self, stopped: bool) {
+        if self.queued.is_empty() {
+            return;
+        }
+        if stopped {
+            let mut back = std::mem::take(&mut self.queued);
+            if !self.input.trim().is_empty() {
+                back.push(std::mem::take(&mut self.input));
+            }
+            self.set_input(back.join("\n"));
+            self.info("the waiting messages are back in the input");
+        } else {
+            let next = self.queued.remove(0);
+            self.send_prompt(next);
+        }
+    }
+
+    /// A message the running turn did not take (it ended just then): it is sent after the turn, or now when the
+    /// turn is over, rather than lost. It leaves the place in the transcript it was shown at.
+    fn steer_failed(&mut self, text: String, e: &RpcError) {
+        if let Some(at) = self
+            .entries
+            .iter()
+            .rposition(|en| matches!(en, Entry::User(t) if *t == text))
+        {
+            self.entries.remove(at);
+        }
+        if self.busy {
+            self.queued.insert(0, text);
+            self.info(format!(
+                "not added to the turn ({}); it is sent when the turn ends",
+                error_text(e)
+            ));
+        } else {
+            self.send_prompt(text);
+        }
+    }
+
+    /// ↑: the line above in a message of several lines, else the message typed before (in an empty input, or while
+    /// going through them), else the transcript scrolls.
+    fn up(&mut self) {
+        let before: String = self.input.chars().take(self.cursor).collect();
+        if let Some(line_start) = before.rfind('\n') {
+            let col = before[line_start + 1..].chars().count();
+            let prev_start = before[..line_start].rfind('\n').map_or(0, |i| i + 1);
+            let prev_len = before[prev_start..line_start].chars().count();
+            self.cursor = before[..prev_start].chars().count() + col.min(prev_len);
+            return;
+        }
+        if self.input.is_empty() || self.history.browsing(&self.input) {
+            if let Some(text) = self.history.older(&self.input) {
+                self.set_input(text);
+                // At the start, so that ↑ again goes on to the one before rather than to the line above.
+                self.cursor = 0;
+            }
+            return;
+        }
+        self.scroll(1);
+    }
+
+    /// ↓: the line below in a message of several lines, else the message typed after the one shown, else the
+    /// transcript scrolls.
+    fn down(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let after: String = chars[self.cursor.min(chars.len())..].iter().collect();
+        if let Some(line_end) = after.find('\n') {
+            let before: String = chars[..self.cursor.min(chars.len())].iter().collect();
+            let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+            let rest = &after[line_end + 1..];
+            let next_len = rest.split('\n').next().map_or(0, |l| l.chars().count());
+            self.cursor += after[..line_end].chars().count() + 1 + col.min(next_len);
+            return;
+        }
+        if let Some(text) = self.history.newer(&self.input) {
+            self.set_input(text);
+            return;
+        }
+        self.scroll(-1);
+    }
+
     fn steer(&mut self, text: String) {
         let Some(sid) = self.session.clone() else {
             return;
@@ -684,10 +791,10 @@ impl App {
             let r = client
                 .request(
                     method::SESSION_STEERING,
-                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]}),
+                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text.clone())]}),
                 )
                 .await;
-            let _ = tx.send(Done::Steer(r));
+            let _ = tx.send(Done::Steer(text, r));
         });
     }
 
@@ -1494,6 +1601,7 @@ impl App {
                 }
                 self.input.clear();
                 self.cursor = 0;
+                self.history.add(&text);
                 if text.starts_with('/') {
                     self.command(&text).await;
                 } else if self.busy {
@@ -1527,8 +1635,9 @@ impl App {
             KeyCode::End => self.cursor = self.input.chars().count(),
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
-            KeyCode::Up => self.scroll(1),
-            KeyCode::Down => self.scroll(-1),
+            KeyCode::Tab if self.busy => self.queue(),
+            KeyCode::Up => self.up(),
+            KeyCode::Down => self.down(),
             _ => {}
         }
     }
@@ -1564,6 +1673,10 @@ impl App {
                 if let Some(p) = self.permission.take() {
                     drop(p);
                 }
+                let stopped = match &r {
+                    Ok(v) => v["stopReason"].as_str() == Some("cancelled"),
+                    Err(_) => true,
+                };
                 match r {
                     Ok(v) => match v["stopReason"].as_str() {
                         Some("end_turn") | None => {}
@@ -1572,10 +1685,11 @@ impl App {
                     },
                     Err(e) => self.error(error_text(&e)),
                 }
+                self.after_turn(stopped);
             }
-            Done::Steer(r) => {
+            Done::Steer(text, r) => {
                 if let Err(e) = r {
-                    self.error(format!("not added to the turn: {}", error_text(&e)));
+                    self.steer_failed(text, &e);
                 }
             }
             Done::Loaded(id, r) => match r {

@@ -15,3 +15,6 @@ ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 codezal-client.workspace = true
 codezal-protocol.workspace = true
 pulldown-cmark.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -5,6 +5,7 @@
 
 mod app;
 mod clipboard;
+mod history;
 mod markdown;
 mod picker;
 mod slash;
@@ -24,6 +25,8 @@ pub struct Options {
     pub model: Option<String>,
     /// Session to open instead of starting a new one.
     pub resume: Option<String>,
+    /// Codezal's folder, where the messages typed before are kept for ↑.
+    pub home: PathBuf,
 }
 
 pub async fn run(opts: Options) -> Result<()> {

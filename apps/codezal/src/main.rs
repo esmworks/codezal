@@ -159,6 +159,7 @@ fn main() -> Result<()> {
                     log: codezal_tui::default_log(&home),
                     model: cli.model,
                     resume: cli.resume,
+                    home,
                 })
                 .await
             }
