@@ -12,6 +12,7 @@ pub mod config;
 pub mod connect;
 pub mod convert;
 pub mod folders;
+pub mod pictures;
 pub mod project_mcp;
 pub mod prompt;
 pub mod server;

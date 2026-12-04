@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
-use crate::convert::{blocks_to_parts, clip, title_from};
+use crate::convert::{clip, title_from};
 use crate::folders::{self, Folders};
 use crate::snapshot::{CaptureError, Snapshots};
 use crate::{Client, Engine};
@@ -649,8 +649,12 @@ impl Session {
     }
 
     /// Queues a steering message for the running turn and waits until it is in the history.
-    pub async fn steer(&self, blocks: Vec<ContentBlock>) -> Result<(), RpcError> {
-        let parts = blocks_to_parts(&blocks);
+    pub async fn steer(
+        &self,
+        blocks: Vec<ContentBlock>,
+        image_input: bool,
+    ) -> Result<(), RpcError> {
+        let parts = crate::pictures::prompt_parts(&blocks, image_input)?;
         if parts.is_empty() {
             return Err(RpcError::invalid_params("the steering prompt is empty"));
         }
@@ -739,16 +743,18 @@ impl Session {
     ) -> Result<PromptResponse, RpcError> {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
-        let mut parts = blocks_to_parts(&blocks);
-        let result = if let Some(focus) = self.compact_command(&parts) {
-            self.compact_on_request(eng, client, &cancel, focus.as_deref())
-                .await
-        } else {
-            match self.expand_skill_command(eng, &mut parts) {
+        let result = match crate::pictures::prompt_parts(&blocks, eng.config.image_input) {
+            Err(e) => Err(e),
+            Ok(parts) if self.compact_command(&parts).is_some() => {
+                let focus = self.compact_command(&parts).flatten();
+                self.compact_on_request(eng, client, &cancel, focus.as_deref())
+                    .await
+            }
+            Ok(mut parts) => match self.expand_skill_command(eng, &mut parts) {
                 Err(e) => Err(e),
                 Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
                 Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
-            }
+            },
         };
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
