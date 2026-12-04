@@ -1306,18 +1306,20 @@ impl App {
             }
             KeyCode::Char('j') if ctrl => self.insert('\n'),
             KeyCode::Esc => {
+                // Only an Esc that did nothing else counts towards the double Esc: pressing it twice to stop a turn
+                // or to clear the input must not open the rewind list.
                 let now = tokio::time::Instant::now();
+                let last = self.last_esc.take();
                 if self.busy {
                     self.stop();
                 } else if !self.input.is_empty() {
                     self.input.clear();
                     self.cursor = 0;
-                } else if self.last_esc.is_some_and(|t| now - t < DOUBLE_ESC) {
-                    self.last_esc = None;
+                } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
                     self.open_rewind();
-                    return;
+                } else {
+                    self.last_esc = Some(now);
                 }
-                self.last_esc = Some(now);
             }
             KeyCode::Enter => {
                 let text = self.input.trim().to_string();
