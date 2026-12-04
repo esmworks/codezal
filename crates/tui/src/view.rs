@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Entry};
-use crate::markdown::{clean, plain, render};
+use crate::markdown::{clean, plain, render_cached, Blocks};
 
 /// Tool output lines shown under a tool call.
 const TOOL_PREVIEW_LINES: usize = 6;
@@ -19,6 +19,8 @@ struct Drawn {
     width: u16,
     lines: Vec<Line<'static>>,
     rows: usize,
+    /// The answer's Markdown blocks, so a growing answer redraws only its last block.
+    blocks: Blocks,
 }
 
 /// Lines of the transcript, kept per entry. Drawing Markdown and wrapping lines costs time in proportion to the
@@ -39,7 +41,12 @@ impl DrawCache {
                     continue;
                 }
             }
-            let lines = entry_lines(e);
+            let mut blocks = self
+                .drawn
+                .get_mut(i)
+                .map(|d| std::mem::take(&mut d.blocks))
+                .unwrap_or_default();
+            let lines = entry_lines(e, &mut blocks);
             let rows = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
                 .line_count(width);
@@ -48,6 +55,7 @@ impl DrawCache {
                 width,
                 lines,
                 rows,
+                blocks,
             };
             match self.drawn.get_mut(i) {
                 Some(slot) => *slot = d,
@@ -71,7 +79,7 @@ fn window(rows: &[usize], height: usize, up: usize) -> (usize, usize) {
     (first, top - above)
 }
 
-fn entry_lines(e: &Entry) -> Vec<Line<'static>> {
+fn entry_lines(e: &Entry, blocks: &mut Blocks) -> Vec<Line<'static>> {
     let dim = Style::default().fg(Color::DarkGray);
     let mut lines: Vec<Line<'static>> = Vec::new();
     match e {
@@ -89,7 +97,7 @@ fn entry_lines(e: &Entry) -> Vec<Line<'static>> {
                 ]));
             }
         }
-        Entry::Agent(t) => lines.extend(render(t)),
+        Entry::Agent(t) => lines.extend(render_cached(t, blocks)),
         Entry::Thought(t) => lines.extend(plain(t, dim)),
         Entry::Tool {
             title,

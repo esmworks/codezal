@@ -1,11 +1,14 @@
 //! Turns text into lines a terminal can draw: control characters removed and, for the agent's answers, Markdown
 //! drawn with styles instead of shown as raw `**` and backticks.
 
+use std::collections::HashMap;
+
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 const TAB_STOP: usize = 4;
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TASKLISTS);
 
 /// Expands tabs and drops escape sequences and other control characters. The terminal acts on them instead of
 /// drawing them: a tab moves the cursor past cells ratatui thinks it filled, leaving old text on screen, and
@@ -127,7 +130,7 @@ impl Renderer {
 /// Tables are left as their source text, which reads well in a fixed-width font.
 pub fn render(text: &str) -> Vec<Line<'static>> {
     let text = clean(text);
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let text = trim_partial_fence(&text);
     let mut r = Renderer {
         lines: Vec::new(),
         spans: Vec::new(),
@@ -140,7 +143,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
     };
     let code = Style::default().fg(Color::Yellow);
     let dim = Style::default().fg(Color::DarkGray);
-    for ev in Parser::new_ext(&text, opts) {
+    for ev in Parser::new_ext(text, OPTIONS) {
         let after_paragraph = std::mem::take(&mut r.after_paragraph);
         match ev {
             Event::Start(tag) => match tag {
@@ -267,6 +270,175 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
     r.lines
 }
 
+/// Drops the last line of an open fenced code block when it is the start of the closing fence (a backtick or two
+/// of three). A streamed answer gets its closing fence one piece at a time, and until the last piece the partial
+/// fence shows as a line of code that then vanishes, making the block jump.
+fn trim_partial_fence(text: &str) -> &str {
+    let mut open: Option<(char, usize)> = None;
+    let mut last_start = 0;
+    for (start, line) in line_starts(text) {
+        last_start = start;
+        let t = line.trim_start_matches([' ', '>', '\t']);
+        let c = t.chars().next().unwrap_or(' ');
+        let run = t.chars().take_while(|&x| x == c).count();
+        match open {
+            None if (c == '`' || c == '~') && run >= 3 => open = Some((c, run)),
+            Some((m, n)) if c == m && run >= n && t.trim_end().chars().all(|x| x == m) => {
+                open = None
+            }
+            _ => {}
+        }
+    }
+    let Some((m, n)) = open else {
+        return text;
+    };
+    let last = &text[last_start..];
+    let t = last.trim_start_matches([' ', '>', '\t']);
+    if !t.is_empty() && t.len() < n && t.chars().all(|x| x == m) {
+        text[..last_start]
+            .strip_suffix('\n')
+            .unwrap_or(&text[..last_start])
+    } else {
+        text
+    }
+}
+
+fn line_starts(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    text.split('\n').map(move |l| {
+        let s = start;
+        start += l.len() + 1;
+        (s, l)
+    })
+}
+
+/// Lines of the top-level blocks of one answer, by their source. While an answer streams only its end changes:
+/// the blocks before its last two are settled, kept drawn and not parsed again, and of the last two only a block
+/// whose source changed is drawn again.
+#[derive(Default)]
+pub struct Blocks {
+    drawn: HashMap<String, Vec<Line<'static>>>,
+    settled: Settled,
+}
+
+/// The start of an answer that text added at its end can no longer change, with its lines.
+#[derive(Default)]
+struct Settled {
+    source: String,
+    lines: Vec<Line<'static>>,
+    last_kind: Option<Kind>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Paragraph,
+    List,
+    Other,
+}
+
+/// Top-level blocks of `text`: each one's range, from the start of its first line, and kind.
+fn top_blocks(
+    parser: &mut pulldown_cmark::OffsetIter<'_, pulldown_cmark::DefaultBrokenLinkCallback>,
+    text: &str,
+) -> Vec<(std::ops::Range<usize>, Kind)> {
+    let mut blocks = Vec::new();
+    let mut depth = 0usize;
+    let mut open: Option<(usize, Kind)> = None;
+    for (ev, range) in parser {
+        match ev {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    let kind = match tag {
+                        Tag::Paragraph => Kind::Paragraph,
+                        Tag::List(_) => Kind::List,
+                        _ => Kind::Other,
+                    };
+                    open = Some((range.start, kind));
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some((start, kind)) = open.take() {
+                        blocks.push((start..range.end, kind));
+                    }
+                }
+            }
+            _ if depth == 0 => blocks.push((range, Kind::Other)),
+            _ => {}
+        }
+    }
+    // From the start of the line, so an indented code block keeps the indent that makes it one.
+    for (range, _) in &mut blocks {
+        range.start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    }
+    blocks
+}
+
+/// [`render`], reusing what `cache` drew of the same answer before. The result is the same as `render`'s.
+pub fn render_cached(text: &str, cache: &mut Blocks) -> Vec<Line<'static>> {
+    let cleaned = clean(text);
+    let text = trim_partial_fence(&cleaned);
+    let settled = std::mem::take(&mut cache.settled);
+    let (base, mut out, mut last_kind) =
+        if !settled.source.is_empty() && text.starts_with(settled.source.as_str()) {
+            (settled.source.len(), settled.lines, settled.last_kind)
+        } else {
+            (0, Vec::new(), None)
+        };
+    let tail = &text[base..];
+    let mut parser = Parser::new_ext(tail, OPTIONS).into_offset_iter();
+    // A reference link resolves through a definition anywhere in the text, so the same block can draw differently
+    // depending on the rest; such answers are rare and are drawn whole.
+    if parser.reference_definitions().iter().next().is_some() {
+        cache.drawn.clear();
+        return render(text);
+    }
+    let blocks = top_blocks(&mut parser, tail);
+    let (kept_lines, kept_kind) = (out.len(), last_kind);
+    let mut previous = std::mem::take(&mut cache.drawn);
+    // Where each block began: its offset in `text`, the lines before it and the kind of the block before it.
+    let mut starts: Vec<(usize, usize, Option<Kind>)> = Vec::new();
+    for (range, kind) in &blocks {
+        let source = &tail[range.clone()];
+        let lines = match cache.drawn.get(source) {
+            Some(l) => l.clone(),
+            None => {
+                let l = previous.remove(source).unwrap_or_else(|| render(source));
+                let shown = l.clone();
+                cache.drawn.insert(source.to_string(), l);
+                shown
+            }
+        };
+        if lines.is_empty() {
+            continue;
+        }
+        starts.push((base + range.start, out.len(), last_kind));
+        // Blocks are set apart by an empty line, except a list straight under a paragraph, as render does.
+        if last_kind.is_some() && !(last_kind == Some(Kind::Paragraph) && *kind == Kind::List) {
+            out.push(Line::default());
+        }
+        out.extend(lines);
+        last_kind = Some(*kind);
+    }
+    // Text added later can change the last block (a paragraph turning into a heading, a list growing) and, through
+    // the blank lines between them, the one before; everything before those two stays as it is.
+    cache.settled = match starts.len().checked_sub(2).map(|i| starts[i]) {
+        Some((at, n, kind)) if at > base => Settled {
+            source: text[..at].to_string(),
+            lines: out[..n].to_vec(),
+            last_kind: kind,
+        },
+        _ => Settled {
+            source: text[..base].to_string(),
+            lines: out[..kept_lines].to_vec(),
+            last_kind: kept_kind,
+        },
+    };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +486,62 @@ mod tests {
                 "2. two"
             ]
         );
+    }
+
+    #[test]
+    fn a_partial_closing_fence_is_not_shown() {
+        assert_eq!(
+            trim_partial_fence("```rust\nfn a() {}\n``"),
+            "```rust\nfn a() {}"
+        );
+        assert_eq!(trim_partial_fence("> ~~~~\n> x\n> ~~~"), "> ~~~~\n> x");
+        // Closed, empty last line, or a backtick in code that is not a fence: kept.
+        assert_eq!(trim_partial_fence("```\nx\n```"), "```\nx\n```");
+        assert_eq!(trim_partial_fence("```\nx\n"), "```\nx\n");
+        assert_eq!(trim_partial_fence("```\nx\n`a`"), "```\nx\n`a`");
+        assert_eq!(trim_partial_fence("no code\n``"), "no code\n``");
+    }
+
+    #[test]
+    fn blocks_draw_as_the_whole_does_and_are_reused() {
+        let samples = [
+            "**Ne yapıyor:**\n- bir `kod`\n- iki\n\n## Başlık\n\nson",
+            "Run:\n\n```bash\ncargo test\n\techo hi\n```\n\n1. one\n2. two",
+            "a\n\n    indented code\n\n> quote\n> more\n\n---\n\n- [x] done\n- [ ] todo\n\nend [l](https://x.dev)",
+            "para\n\n\n\n\nafter many blanks\n- list\n  - nested\n\ntext",
+            "[ref][1] link\n\n[1]: https://x.dev",
+            "```\nopen code\n``",
+        ];
+        for s in samples {
+            let mut cache = Blocks::default();
+            assert_eq!(render_cached(s, &mut cache), render(s), "{s:?}");
+            assert_eq!(render_cached(s, &mut cache), render(s), "{s:?}");
+        }
+
+        // An answer arriving a few characters at a time draws like the whole at every step.
+        let answer =
+            samples[..4].join("\n\n") + "\n\nSteps:\n1. a\n2. b\n\nTitle\n===\n\n```\ncode\n```\n";
+        let mut cache = Blocks::default();
+        let chars: Vec<char> = answer.chars().collect();
+        for n in (1..=chars.len()).step_by(3).chain([chars.len()]) {
+            let part: String = chars[..n].iter().collect();
+            assert_eq!(render_cached(&part, &mut cache), render(&part), "{part:?}");
+        }
+
+        let mut cache = Blocks::default();
+        render_cached("# Title\n\nfirst paragraph", &mut cache);
+        assert_eq!(cache.settled.source, "");
+        render_cached("# Title\n\nfirst paragraph\n\nsecond", &mut cache);
+        // The heading is settled: drawn, and not parsed again while the answer grows.
+        assert_eq!(cache.settled.source, "# Title\n\n");
+        assert_eq!(cache.settled.lines.len(), 1);
+        assert_eq!(cache.drawn.len(), 3);
+        render_cached("# Title\n\nfirst paragraph\n\nsecond\n\nthird", &mut cache);
+        // Only the blocks after the settled heading were parsed this time.
+        assert_eq!(cache.drawn.len(), 3);
+        assert!(!cache.drawn.keys().any(|k| k.starts_with("# Title")));
+        // A different answer in the same cache starts over.
+        assert_eq!(render_cached("other", &mut cache), render("other"));
     }
 
     #[test]
