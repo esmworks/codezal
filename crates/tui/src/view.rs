@@ -420,6 +420,9 @@ pub fn draw(f: &mut Frame, app: &App) {
             tokens(app.tokens.1)
         ));
     }
+    if let Some(read) = app.cache_read {
+        left.push(cache_label(read, app.tokens.0));
+    }
     let right: Vec<&str> = [app.model.as_str(), app.mode.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -443,6 +446,15 @@ fn context_label(used: u64, size: u64) -> String {
         Some(p) => format!("{p}%"),
     };
     format!("context {}/{} {pct}", tokens(used), tokens(size))
+}
+
+/// Tokens read from the prompt cache and their share of all input: how much of each request was not paid for
+/// again in full.
+fn cache_label(read: u64, input: u64) -> String {
+    match (read * 100).checked_div(input) {
+        Some(p) => format!("cache {} {p}%", tokens(read)),
+        None => format!("cache {}", tokens(read)),
+    }
 }
 
 fn tokens(n: u64) -> String {
@@ -594,6 +606,13 @@ mod tests {
             ToolCallStatus::Failed,
         );
         assert!(texts(&tool_lines(&failed, false)).contains(&"no such file".to_string()));
+    }
+
+    #[test]
+    fn cache_use_shows_its_share_of_input() {
+        assert_eq!(cache_label(64_000, 81_000), "cache 64k 79%");
+        assert_eq!(cache_label(0, 5_000), "cache 0 0%");
+        assert_eq!(cache_label(10, 0), "cache 10");
     }
 
     #[test]

@@ -153,6 +153,8 @@ pub struct AnthropicDecoder {
     tool_blocks: BTreeMap<u64, (String, String, String)>,
     /// The whole prompt: uncached input plus what was written to and read from the cache.
     input_tokens: u64,
+    cache_read: u64,
+    cache_written: u64,
     stop: Option<FinishReason>,
     pub done: bool,
 }
@@ -187,6 +189,8 @@ impl AnthropicDecoder {
                     usage("cache_read_input_tokens"),
                 );
                 self.input_tokens = fresh + written + read;
+                self.cache_read = read;
+                self.cache_written = written;
                 tracing::debug!("prompt tokens: {fresh} new, {written} written to cache, {read} read from cache");
             }
             "content_block_start" => {
@@ -270,6 +274,8 @@ impl AnthropicDecoder {
                     out.push(ModelEvent::Usage {
                         input_tokens: self.input_tokens,
                         output_tokens: o,
+                        cache_read_tokens: self.cache_read,
+                        cache_write_tokens: self.cache_written,
                     });
                 }
             }
@@ -488,7 +494,9 @@ mod tests {
             evs,
             [ModelEvent::Usage {
                 input_tokens: 5320,
-                output_tokens: 9
+                output_tokens: 9,
+                cache_read_tokens: 5000,
+                cache_write_tokens: 300,
             }]
         );
     }
@@ -552,7 +560,9 @@ mod tests {
             evs[2],
             ModelEvent::Usage {
                 input_tokens: 7,
-                output_tokens: 4
+                output_tokens: 4,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             }
         );
         assert_eq!(evs[3], ModelEvent::Finished(FinishReason::ToolCalls));

@@ -243,12 +243,12 @@ impl ChatDecoder {
             }
         }
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            let n = |p: &str| u.pointer(p).and_then(Value::as_u64).unwrap_or(0);
             out.push(ModelEvent::Usage {
-                input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                output_tokens: u
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
+                input_tokens: n("/prompt_tokens"),
+                output_tokens: n("/completion_tokens"),
+                cache_read_tokens: n("/prompt_tokens_details/cached_tokens"),
+                cache_write_tokens: n("/prompt_tokens_details/cache_write_tokens"),
             });
         }
         Ok(out)
@@ -493,7 +493,7 @@ mod tests {
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
-            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":8}}}"#,
             "[DONE]",
         ] {
             evs.extend(d.feed(line).unwrap());
@@ -506,7 +506,9 @@ mod tests {
         }));
         assert!(evs.contains(&ModelEvent::Usage {
             input_tokens: 10,
-            output_tokens: 3
+            output_tokens: 3,
+            cache_read_tokens: 8,
+            cache_write_tokens: 0,
         }));
         assert_eq!(
             evs.last(),

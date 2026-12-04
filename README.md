@@ -73,7 +73,7 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   for models that cannot take them.
 - **Prompt caching.** Anthropic requests mark the system prompt and the end of the conversation for the cache, as
   do Claude models on OpenRouter; OpenAI requests carry the session id as `prompt_cache_key` so a session's turns
-  reach the same cache.
+  reach the same cache. The TUI's status line shows how much input came from the cache.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP

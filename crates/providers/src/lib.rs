@@ -132,8 +132,13 @@ pub enum ModelEvent {
         arguments: String,
     },
     Usage {
+        /// All input, the cached part included.
         input_tokens: u64,
         output_tokens: u64,
+        /// Input read from the provider's prompt cache.
+        cache_read_tokens: u64,
+        /// Input written to the cache for later requests.
+        cache_write_tokens: u64,
     },
     Finished(FinishReason),
 }

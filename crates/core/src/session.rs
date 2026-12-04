@@ -300,6 +300,8 @@ impl Session {
             input_tokens: 0,
             output_tokens: 0,
             total_tokens: 0,
+            cached_read_tokens: None,
+            cached_write_tokens: None,
         };
         let done = |reason: StopReason, usage: &Usage| PromptResponse {
             stop_reason: reason,
@@ -355,9 +357,16 @@ impl Session {
                             self.announce_call(client, &registry, &call_id, &name, &arguments);
                             calls.push(ToolCallItem { call_id, name, arguments });
                         }
-                        Some(Ok(ModelEvent::Usage { input_tokens, output_tokens })) => {
+                        Some(Ok(ModelEvent::Usage { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens })) => {
                             usage.input_tokens += input_tokens;
                             usage.output_tokens += output_tokens;
+                            // Reported only once a provider has said anything about its cache.
+                            if cache_read_tokens > 0 || usage.cached_read_tokens.is_some() {
+                                *usage.cached_read_tokens.get_or_insert(0) += cache_read_tokens;
+                            }
+                            if cache_write_tokens > 0 || usage.cached_write_tokens.is_some() {
+                                *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
+                            }
                             usage.total_tokens = usage.input_tokens + usage.output_tokens;
                             self.state.lock().await.context_tokens = input_tokens + output_tokens;
                             self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window });

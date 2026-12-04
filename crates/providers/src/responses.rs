@@ -138,9 +138,12 @@ impl ResponsesDecoder {
             "response.completed" | "response.incomplete" => {
                 let resp = &v["response"];
                 if let Some(u) = resp.get("usage").filter(|u| !u.is_null()) {
+                    let n = |p: &str| u.pointer(p).and_then(Value::as_u64).unwrap_or(0);
                     out.push(ModelEvent::Usage {
-                        input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                        output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+                        input_tokens: n("/input_tokens"),
+                        output_tokens: n("/output_tokens"),
+                        cache_read_tokens: n("/input_tokens_details/cached_tokens"),
+                        cache_write_tokens: 0,
                     });
                 }
                 let incomplete = kind == "response.incomplete"

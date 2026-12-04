@@ -75,6 +75,8 @@ pub struct App {
     tool_started: HashMap<String, Instant>,
     /// Tokens sent and received over the session's turns in this TUI.
     pub tokens: (u64, u64),
+    /// Of the tokens sent, those read from the provider's prompt cache, once a provider has reported any.
+    pub cache_read: Option<u64>,
     /// The git branch of the working folder, if it is in a repository.
     pub branch: Option<String>,
     pub input: String,
@@ -122,6 +124,7 @@ pub async fn run(opts: Options) -> Result<()> {
         expand_tools: false,
         tool_started: HashMap::new(),
         tokens: (0, 0),
+        cache_read: None,
         branch: git_branch(&opts.cwd),
         input: String::new(),
         cursor: 0,
@@ -654,6 +657,9 @@ impl App {
                 if let Ok(v) = &r {
                     self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);
                     self.tokens.1 += v["usage"]["outputTokens"].as_u64().unwrap_or(0);
+                    if let Some(r) = v["usage"]["cachedReadTokens"].as_u64() {
+                        *self.cache_read.get_or_insert(0) += r;
+                    }
                 }
                 // A turn may have switched branches.
                 self.branch = git_branch(std::path::Path::new(&self.cwd));
