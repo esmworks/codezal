@@ -280,7 +280,7 @@ async fn handle(
                 None,
                 engine.config.default_mode.clone(),
             ));
-            connect_mcp(engine, &s, &req.mcp_servers).await;
+            connect_mcp(engine, &s, &session_servers(engine, &req.mcp_servers)).await;
             engine.insert_session(s.clone());
             let mut v = session_state(engine, &s).await;
             v["sessionId"] = json!(id);
@@ -502,9 +502,22 @@ async fn open_session(
         data.title,
         engine.config.default_mode.clone(),
     ));
-    connect_mcp(engine, &s, &req.mcp_servers).await;
+    connect_mcp(engine, &s, &session_servers(engine, &req.mcp_servers)).await;
     engine.insert_session(s.clone());
     Ok((s, skipped))
+}
+
+/// The servers a session uses: those of the config file, then those the client named. A client that names a
+/// server the file also has means its own, so that one wins.
+fn session_servers(engine: &Engine, from_client: &[McpServer]) -> Vec<McpServer> {
+    engine
+        .config
+        .mcp_servers
+        .iter()
+        .filter(|s| from_client.iter().all(|c| c.name() != s.name()))
+        .chain(from_client)
+        .cloned()
+        .collect()
 }
 
 /// Connects the session's MCP servers in parallel. A server that fails or does not answer in time is left

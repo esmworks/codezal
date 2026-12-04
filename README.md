@@ -93,8 +93,22 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
   directly; `disable-model-invocation: true` keeps a skill for that use only.
 - **Long sessions** are summarised when the context passes 80% of the window; the current turn stays as it is.
-- **MCP.** Servers an ACP client names in `session/new` (stdio or streamable HTTP) are connected per session; their
-  tools appear as `mcp__<server>__<tool>`.
+- **MCP.** Servers listed under `mcpServers` in `~/.codezal/config.json` join every session, in the TUI, in
+  `codezal exec` and in editors; an ACP client can name more in `session/new`, and its own wins when a name is taken
+  twice. Their tools appear as `mcp__<server>__<tool>`. A server is a program to start or a streamable HTTP
+  endpoint; `${VAR}` in `env` and `headers` is filled in from the environment, so tokens stay out of the file, and
+  a server whose variable is not set is left out with a warning. `"enabled": false` turns one off. Only this file is
+  read: a repository cannot add servers, since opening it would then start programs it names. A server that fails
+  to start within 20 seconds is left out and logged.
+
+  ```json
+  {
+    "mcpServers": {
+      "github": { "command": "github-mcp-server", "args": ["stdio"], "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" } },
+      "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+    }
+  }
+  ```
 - **Network.** Codezal sends no telemetry and checks for no updates; it talks only to the model provider and the MCP
   servers you configure.
 
