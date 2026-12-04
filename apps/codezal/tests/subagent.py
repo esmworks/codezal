@@ -150,6 +150,13 @@ def prompt(rid, t):
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
 send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
 sid = None
+
+
+def stop_subagent(k):
+    send({"jsonrpc": "2.0", "id": 100 + k, "method": "_codezal/session/stop_subagent",
+          "params": {"sessionId": sid, "toolCallId": f"p{7 + k}"}})
+
+
 child_id = None
 explore_id = None
 slow_id = None
@@ -176,11 +183,10 @@ for line in agent.stdout:
             if u["toolCallId"] == "p2" and u.get("status") == "completed" and child_id is None:
                 child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
             if u["toolCallId"] == "p7" and u.get("status") == "in_progress" and not stops_sent:
-                # Each subagent stopped on its own, the fifth before it got a place to start.
+                # Each subagent stopped on its own. The fifth, still waiting for a place, goes first and alone:
+                # stopping a running one frees a place, and the fifth would start before its own stop arrived.
                 stops_sent = time.time()
-                for k in range(5):
-                    send({"jsonrpc": "2.0", "id": 100 + k, "method": "_codezal/session/stop_subagent",
-                          "params": {"sessionId": sid, "toolCallId": f"p{7 + k}"}})
+                stop_subagent(4)
             if u["toolCallId"] == "p4" and slow_id is None:
                 slow_id = ((u.get("_meta") or {}).get("codezal") or {}).get("subagentSessionId")
             if u["toolCallId"] == "p4/z1" and u.get("status") == "in_progress":
@@ -195,6 +201,9 @@ for line in agent.stdout:
         prompt(3, "do two things")
     elif 100 <= (m.get("id") or 0) < 105:
         results[m["id"]] = m.get("result", m.get("error"))
+        if m["id"] == 104:
+            for k in range(4):
+                stop_subagent(k)
     elif m.get("id") == 11:
         results[11] = m.get("result") or m.get("error")
         cancel_sent = time.time()
