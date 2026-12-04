@@ -12,10 +12,9 @@ use serde_json::{json, Value};
 
 use crate::{auth, qualify, Engine};
 
-pub const PROVIDERS: &str = "_codezal/providers";
-pub const LOGIN: &str = "_codezal/providers/login";
-pub const LOGOUT: &str = "_codezal/providers/logout";
-pub const MODELS: &str = "_codezal/models";
+use codezal_protocol::method::{
+    MODELS, PROVIDERS_LOGIN as LOGIN, PROVIDERS_LOGOUT as LOGOUT, PROVIDERS_REACHABLE as PROVIDERS,
+};
 
 /// Answers one of the methods above; `None` for any other method.
 pub async fn handle(

@@ -235,17 +235,6 @@ enum Done {
     Rewound(bool, Result<Value, RpcError>),
 }
 
-/// Codezal's own methods for connecting providers.
-mod connect {
-    pub const CHECKPOINTS: &str = "_codezal/session/checkpoints";
-    pub const REWIND: &str = "_codezal/session/rewind";
-    pub const REDO: &str = "_codezal/session/redo";
-    pub const PROVIDERS: &str = "_codezal/providers";
-    pub const LOGIN: &str = "_codezal/providers/login";
-    pub const LOGOUT: &str = "_codezal/providers/logout";
-    pub const MODELS: &str = "_codezal/models";
-}
-
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
 const DOUBLE_ESC: std::time::Duration = std::time::Duration::from_millis(600);
 
@@ -1221,7 +1210,7 @@ impl App {
             None => json!({}),
         };
         tokio::spawn(async move {
-            let r = client.request(connect::MODELS, params).await;
+            let r = client.request(method::MODELS, params).await;
             let _ = tx.send(Done::Models(provider, r));
         });
     }
@@ -1281,7 +1270,7 @@ impl App {
     fn list_providers(&self) {
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let r = client.request(connect::PROVIDERS, json!({})).await;
+            let r = client.request(method::PROVIDERS_REACHABLE, json!({})).await;
             let _ = tx.send(Done::Providers(r));
         });
     }
@@ -1411,7 +1400,7 @@ impl App {
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
-                .request(connect::CHECKPOINTS, json!({"sessionId": sid}))
+                .request(method::SESSION_CHECKPOINTS, json!({"sessionId": sid}))
                 .await;
             let _ = tx.send(Done::Checkpoints(r));
         });
@@ -1457,7 +1446,7 @@ impl App {
         tokio::spawn(async move {
             let r = client
                 .request(
-                    connect::REWIND,
+                    method::SESSION_REWIND,
                     json!({"sessionId": sid, "index": index, "files": files}),
                 )
                 .await;
@@ -1526,7 +1515,7 @@ impl App {
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
-                .request(connect::REDO, json!({"sessionId": sid}))
+                .request(method::SESSION_REDO, json!({"sessionId": sid}))
                 .await;
             let _ = tx.send(Done::Rewound(false, r));
         });
@@ -1624,7 +1613,7 @@ impl App {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
                     let r = client
-                        .request(connect::LOGOUT, json!({"providerId": id}))
+                        .request(method::PROVIDERS_LOGOUT, json!({"providerId": id}))
                         .await;
                     let _ = tx.send(Done::LoggedOut(id, r));
                 });
@@ -1666,7 +1655,10 @@ impl App {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
                     let r = client
-                        .request(connect::LOGIN, json!({"providerId": id, "apiKey": key}))
+                        .request(
+                            method::PROVIDERS_LOGIN,
+                            json!({"providerId": id, "apiKey": key}),
+                        )
                         .await;
                     let _ = tx.send(Done::LoggedIn(id, r));
                 });

@@ -29,6 +29,13 @@ pub mod method {
     pub const SESSION_CHECKPOINTS: &str = "_codezal/session/checkpoints";
     pub const SESSION_REWIND: &str = "_codezal/session/rewind";
     pub const SESSION_REDO: &str = "_codezal/session/redo";
+    /// Connecting providers from a client, Codezal's own beside `providers/*`, which carry a whole configuration:
+    /// the providers Codezal can reach, taking a key typed into the client and checking it before it is kept,
+    /// forgetting a key, and the models of the providers reached.
+    pub const PROVIDERS_REACHABLE: &str = "_codezal/providers";
+    pub const PROVIDERS_LOGIN: &str = "_codezal/providers/login";
+    pub const PROVIDERS_LOGOUT: &str = "_codezal/providers/logout";
+    pub const MODELS: &str = "_codezal/models";
     /// A subagent's work, Codezal's own: `{sessionId, subagentId}` gives `{updates}`, the `session/update`s that
     /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
     /// A `subagent` call names that session in `_meta.codezal.subagentSessionId` once it has one.
