@@ -74,6 +74,13 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         .iter()
         .find(|e| e.id == id)
         .ok_or_else(|| RpcError::invalid_params(format!("unknown provider `{id}`")))?;
+    // Keys are printable ASCII; anything else (a typographic dash, a stray control character) would only fail
+    // every later request.
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(RpcError::invalid_params(
+            "the key holds spaces or characters keys never have; check it and try again",
+        ));
+    }
     let cfg = entry.with_key(key);
     let (listed, warning) = match list_models(&engine.http, &cfg).await {
         Ok(models) => (Some(models), None),
@@ -83,8 +90,15 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
                 "the provider refused this key; check it and try again",
             ))
         }
-        // The key may be good: some providers list no models. It is kept, and the person told it is unchecked.
-        Err(e) => (None, Some(format!("saved without a check: {e}"))),
+        // Nothing is known about the key, so it is not kept: a typo would otherwise be saved while offline.
+        Err(e @ (ListError::Unreachable(_) | ListError::Unusable)) => {
+            return Err(RpcError::invalid_params(format!(
+                "{e}; nothing was saved, try again"
+            )))
+        }
+        // The provider answered but lists no models; the key may be good. It is kept, and the person told it is
+        // unchecked.
+        Err(e @ ListError::Unavailable(_)) => (None, Some(format!("saved without a check: {e}"))),
     };
     let saved = auth::save(engine.home(), id, key);
     engine.log_in(cfg, listed);
@@ -93,8 +107,7 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         Err(e) => {
             tracing::warn!("cannot save the key of `{id}`: {e}");
             Some(format!(
-                "the key works but could not be saved ({}); it lasts until codezal quits",
-                e.kind()
+                "the key works but could not be saved ({e}); it lasts until codezal quits"
             ))
         }
     };
@@ -138,7 +151,27 @@ async fn models(engine: &Engine, params: &Value) -> Value {
         let Some(cfg) = engine.ready(id) else {
             return (id, Ok(Vec::new()));
         };
-        let got = list_models(&engine.http, &cfg).await;
+        // The provider in use is offered even when its variable is unset; asking it without a key would only be
+        // refused, and blame a key nobody gave.
+        if engine.key_source(id) == Some("none") {
+            if let Some(var) = engine
+                .config
+                .providers
+                .iter()
+                .find(|e| &e.id == id)
+                .and_then(|e| e.api_key_env.as_deref())
+            {
+                return (
+                    id,
+                    Err(format!(
+                        "no key yet: set ${var}, or enter one with Ctrl+K in the provider list"
+                    )),
+                );
+            }
+        }
+        let got = list_models(&engine.http, &cfg)
+            .await
+            .map_err(|e| e.to_string());
         if let Ok(m) = &got {
             engine.set_listed(id, m.clone());
         }
@@ -158,7 +191,7 @@ async fn models(engine: &Engine, params: &Value) -> Value {
                 .unwrap_or_else(|| id.clone());
             let (listed, error) = match got {
                 Ok(m) => (m, None),
-                Err(e) => (Vec::new(), Some(e.to_string())),
+                Err(e) => (Vec::new(), Some(e)),
             };
             json!({
                 "providerId": id,
@@ -268,5 +301,40 @@ mod tests {
         assert_eq!(r["verified"], false);
         assert!(r["warning"].as_str().unwrap().contains("HTTP 404"));
         assert_eq!(auth::load(dir.path())["p"], "k");
+    }
+
+    #[tokio::test]
+    async fn keys_that_cannot_work_or_be_checked_are_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(dir.path(), &provider("200 OK", r#"{"data":[]}"#).await);
+        for key in ["sk-abc\u{2026}", "sk\u{7}x", "two words"] {
+            let r = handle(&e, LOGIN, &json!({"providerId": "p", "apiKey": key}))
+                .await
+                .unwrap();
+            assert!(r.is_err(), "{key:?}");
+        }
+        // A port nothing listens on.
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let e = engine(dir.path(), &format!("http://{closed}/v1"));
+        let r = handle(&e, LOGIN, &json!({"providerId": "p", "apiKey": "k"}))
+            .await
+            .unwrap();
+        assert!(r.unwrap_err().data.unwrap()["details"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was saved"));
+        assert!(!auth::path(dir.path()).exists());
+    }
+
+    #[tokio::test]
+    async fn the_provider_in_use_without_its_key_is_not_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(dir.path(), &provider("401 Unauthorized", "{}").await);
+        let r = handle(&e, MODELS, &json!({})).await.unwrap().unwrap();
+        let error = r["providers"][0]["error"].as_str().unwrap();
+        assert!(error.contains("$CZ_TEST_UNSET"), "{error}");
     }
 }

@@ -251,6 +251,17 @@ pub async fn run(opts: Options) -> Result<()> {
     // reaches only that field.
     let _ =
         ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
+    // ratatui's own panic hook restores the screen but not these two modes; left on, the shell would get escape
+    // codes for every click and around every paste until `reset`.
+    let restore_screen = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
+        restore_screen(info);
+    }));
     // Frames are drawn at most every MIN_FRAME. A fast stream sends many small updates; all that arrive between
     // two frames are applied first and drawn once. Keys are drawn at once, so typing never waits for a frame.
     let mut last_draw: Option<tokio::time::Instant> = None;
@@ -1356,6 +1367,22 @@ impl App {
                     s.kind == crate::picker::Kind::Key && s.provider.as_deref() == Some(id.as_str())
                 });
                 let Some(at) = at else {
+                    // The key field was closed while the key was checked: the answer still counts.
+                    let name = self.provider_name(&id);
+                    match r {
+                        Ok(v) => {
+                            let note = v["warning"].as_str().unwrap_or("key checked and saved");
+                            self.info(format!("{name}: {note}"));
+                        }
+                        Err(e) => self.error(format!(
+                            "{name}: {}",
+                            e.data
+                                .as_ref()
+                                .and_then(|d| d["details"].as_str())
+                                .map_or_else(|| error_text(&e), str::to_string)
+                        )),
+                    }
+                    self.list_providers();
                     return;
                 };
                 match r {

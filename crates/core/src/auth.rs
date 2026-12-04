@@ -7,13 +7,19 @@
 //! Typing a key once is what people expect from an interactive program; a key only in the environment has to be
 //! exported in every shell. The file is readable by its owner alone: it is created with mode 0600 and replaced
 //! whole, never edited in place, so a crash leaves either the old file or the new one. Entries of other types are
-//! kept as they are.
+//! kept as they are, and a file that cannot be read is never written over: it may hold keys only it has.
+//! Changes within one process take turns, so two logins at once both end up in the file.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use serde_json::{json, Map, Value};
+
+/// Held while auth.json is read, changed and written back.
+static WRITING: Mutex<()> = Mutex::new(());
 
 pub fn path(home: &Path) -> PathBuf {
     home.join("auth.json")
@@ -22,8 +28,11 @@ pub fn path(home: &Path) -> PathBuf {
 /// The saved keys by provider id. An unreadable file counts as empty, with a warning: a broken key file should
 /// not stop codezal, which still has the environment's keys.
 pub fn load(home: &Path) -> BTreeMap<String, String> {
-    read(home)
-        .into_iter()
+    let all = read(home).unwrap_or_else(|e| {
+        tracing::warn!("{e}; its keys are not used");
+        Map::new()
+    });
+    all.into_iter()
         .filter_map(|(id, v)| {
             if v.get("type")?.as_str()? != "api_key" {
                 return None;
@@ -35,14 +44,16 @@ pub fn load(home: &Path) -> BTreeMap<String, String> {
 }
 
 pub fn save(home: &Path, id: &str, key: &str) -> std::io::Result<()> {
-    let mut all = read(home);
+    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = read(home)?;
     all.insert(id.into(), json!({"type": "api_key", "key": key}));
     write(home, &all)
 }
 
 /// Removes a saved key; false when there was none.
 pub fn remove(home: &Path, id: &str) -> std::io::Result<bool> {
-    let mut all = read(home);
+    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = read(home)?;
     if all.remove(id).is_none() {
         return Ok(false);
     }
@@ -50,25 +61,23 @@ pub fn remove(home: &Path, id: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn read(home: &Path) -> Map<String, Value> {
+/// The whole file; empty when there is none, an error when it cannot be read or is not a JSON object.
+fn read(home: &Path) -> std::io::Result<Map<String, Value>> {
     let path = path(home);
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(m)) => m,
+            Ok(Value::Object(m)) => Ok(m),
             // The parser's message could quote the file, keys included, so it is not shown.
-            _ => {
-                tracing::warn!(
-                    "{} is not a JSON object; its keys are not used",
-                    path.display()
-                );
-                Map::new()
-            }
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a JSON object; fix or remove it", path.display()),
+            )),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => {
-            tracing::warn!("cannot read {}: {e}", path.display());
-            Map::new()
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!("cannot read {}: {e}", path.display()),
+        )),
     }
 }
 
@@ -77,8 +86,10 @@ fn write(home: &Path, all: &Map<String, Value>) -> std::io::Result<()> {
         create_private_dir(home)?;
     }
     let text = serde_json::to_string_pretty(all).map_err(std::io::Error::other)?;
-    let tmp = home.join(format!(".auth.json.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    // A name of its own for every write, so that no write removes or renames another's file.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = home.join(format!(".auth.json.{}.{n}.tmp", std::process::id()));
     let result = (|| {
         let mut f = private_file(&tmp)?;
         f.write_all(text.as_bytes())?;
@@ -169,5 +180,25 @@ mod tests {
         }
         std::fs::write(path(&home), "not json").unwrap();
         assert!(load(&home).is_empty());
+        // Nor is it written over: it may hold keys only it has.
+        assert!(save(&home, "q", "k2").is_err());
+        assert!(remove(&home, "p").is_err());
+        assert_eq!(std::fs::read_to_string(path(&home)).unwrap(), "not json");
+    }
+
+    #[test]
+    fn logins_at_the_same_time_all_end_up_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let home = home.clone();
+                std::thread::spawn(move || save(&home, &format!("p{i}"), "k").unwrap())
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(load(&home).len(), 16);
     }
 }

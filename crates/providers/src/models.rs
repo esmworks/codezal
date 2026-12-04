@@ -23,6 +23,8 @@ pub enum ListError {
     Unavailable(String),
     /// The provider could not be reached.
     Unreachable(String),
+    /// The request could not even be made: a header, the key among them, holds characters HTTP does not allow.
+    Unusable,
 }
 
 impl std::fmt::Display for ListError {
@@ -31,6 +33,9 @@ impl std::fmt::Display for ListError {
             ListError::Rejected => f.write_str("the provider refused this key"),
             ListError::Unavailable(why) => write!(f, "the provider lists no models ({why})"),
             ListError::Unreachable(why) => write!(f, "the provider could not be reached ({why})"),
+            ListError::Unusable => {
+                f.write_str("the key holds characters a request cannot carry; check it")
+            }
         }
     }
 }
@@ -65,6 +70,9 @@ pub async fn list_models(
         req = req.header("anthropic-version", crate::anthropic::API_VERSION);
     }
     let resp = req.send().await.map_err(|e| {
+        if e.is_builder() {
+            return ListError::Unusable;
+        }
         ListError::Unreachable(if e.is_timeout() {
             "no answer in 20 seconds".into()
         } else if e.is_connect() {

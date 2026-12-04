@@ -358,15 +358,13 @@ impl Engine {
                 .any(|e| self.known_models(&e.id).iter().any(|m| m == value))
     }
 
-    /// Makes `value`'s provider the one in use and its model the default, now and at the next start.
+    /// Remembers `value` as the model to start with next time. Sessions open now keep what they use: a session
+    /// that never picked a model follows the default, and moving the default under it would switch its model
+    /// in the middle of a conversation.
     pub fn remember_model(&self, value: &str) {
         let value = self.qualify_model(value);
-        let Some((id, model)) = split_model(&value) else {
+        if split_model(&value).is_none() {
             return;
-        };
-        if let Ok(mut p) = self.providers.write() {
-            p.active = Some(id.to_string());
-            p.model = Some(model.to_string());
         }
         if let Err(e) = config::save_last_model(self.home(), &value) {
             tracing::warn!("cannot remember the model: {e}");
@@ -422,9 +420,9 @@ mod tests {
         assert!(e.knows_model("groq::anything"));
         assert!(!e.knows_model("deepseek::chat"));
 
-        // Picking a model moves the default there, also for the next start.
+        // Picking a model is kept for the next start; sessions open now keep their default.
         e.remember_model("groq::llama");
-        assert_eq!(e.default_model().as_deref(), Some("groq::llama"));
+        assert_eq!(e.default_model().as_deref(), Some("go::kimi"));
         assert_eq!(
             Stored::load(dir.path()).last_model.as_deref(),
             Some("groq::llama")
@@ -433,7 +431,8 @@ mod tests {
         // A model the config lists keeps its provider after another was picked.
         assert_eq!(e.qualify_model("kimi"), "go::kimi");
         assert!(e.knows_model("kimi"));
-        assert_eq!(e.qualify_model("unlisted"), "groq::unlisted");
+        assert_eq!(e.qualify_model("unlisted"), "go::unlisted");
+        assert_eq!(e.qualify_model("groq::x"), "groq::x");
 
         // Without the saved key the environment's is used.
         e.log_out("groq");

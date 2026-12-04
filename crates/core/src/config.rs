@@ -170,7 +170,7 @@ pub(crate) struct FileConfig {
     provider: Option<FileProvider>,
     /// More providers, by id; `provider` stays the default.
     #[serde(default)]
-    providers: BTreeMap<String, FileProvider>,
+    providers: InOrder<FileProvider>,
     context_window: Option<u64>,
     max_output_tokens: Option<u32>,
     max_iterations: Option<u32>,
@@ -206,6 +206,40 @@ struct FileMcpServer {
     /// The opposite of `enabled`, as other MCP clients write it.
     #[serde(default)]
     disabled: bool,
+}
+
+/// A JSON object read in the order it was written; the first provider is the default when `provider` is missing,
+/// and a map sorted by name would pick another.
+#[derive(Debug)]
+struct InOrder<T>(Vec<(String, T)>);
+
+impl<T> Default for InOrder<T> {
+    fn default() -> Self {
+        InOrder(Vec::new())
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for InOrder<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visit<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visit<T> {
+            type Value = InOrder<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some((k, v)) = map.next_entry::<String, T>()? {
+                    out.push((k, v));
+                }
+                Ok(InOrder(out))
+            }
+        }
+        d.deserialize_map(Visit(std::marker::PhantomData))
+    }
 }
 
 fn yes() -> bool {
@@ -268,7 +302,10 @@ impl Config {
             .provider
             .as_ref()
             .map(|p| (legacy_id(p), None))
-            .or_else(|| file.providers.keys().next().map(|id| (id.clone(), None)))
+            .or_else(|| {
+                let (id, p) = file.providers.0.first()?;
+                Some((p.id.clone().unwrap_or_else(|| id.clone()), None))
+            })
             .or_else(|| {
                 crate::catalog::KNOWN.iter().find_map(|k| {
                     let model = k.default_model?;
@@ -509,6 +546,7 @@ fn provider_entries(
         .map(|p| (legacy_id(p), p, file.models.clone()));
     let named = file
         .providers
+        .0
         .iter()
         .map(|(id, p)| (p.id.clone().unwrap_or_else(|| id.clone()), p, Vec::new()));
     for (id, p, mut models) in legacy.into_iter().chain(named) {
@@ -534,7 +572,14 @@ fn provider_entries(
             base_url: base_url.clone(),
             headers: Default::default(),
         };
-        let env_cfg = match p.api_key_env.as_deref().and_then(env) {
+        // A known provider written into the file keeps its usual variable unless the file names another, but only
+        // at its usual address: the key for api.openai.com must not go to a local server that took the id.
+        let api_key_env = p.api_key_env.clone().or_else(|| {
+            known
+                .filter(|k| k.base_url.trim_end_matches('/') == base_url)
+                .map(|k| k.env.to_string())
+        });
+        let env_cfg = match api_key_env.as_deref().and_then(env) {
             Some(k) => ProviderConfig::with_key(&id, api, &base_url, &k),
             None => keyless,
         };
@@ -551,7 +596,7 @@ fn provider_entries(
             id,
             api,
             base_url,
-            api_key_env: p.api_key_env.clone(),
+            api_key_env,
             models,
             configured: true,
         });
@@ -825,6 +870,32 @@ mod tests {
         );
         let groq = c.providers.iter().find(|p| p.id == "groq").unwrap();
         assert!(groq.ready().is_none());
+    }
+
+    #[test]
+    fn providers_keep_the_file_order_and_known_ones_their_variable() {
+        let env = |k: &str| (k == "DEEPSEEK_API_KEY").then(|| "ds".to_string());
+        let file: FileConfig = serde_json::from_str(
+            r#"{"providers":{
+                "work":{"apiType":"openai","baseUrl":"http://w"},
+                "anthropic-proxy":{"apiType":"anthropic","baseUrl":"http://a"},
+                "deepseek":{"apiType":"openai","baseUrl":"https://api.deepseek.com","models":["deepseek-chat"]}}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let ids: Vec<_> = c.providers.iter().take(3).map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["work", "anthropic-proxy", "deepseek"]);
+        assert_eq!(c.provider.unwrap().id, "work");
+        let deepseek = &c.providers[2];
+        assert_eq!(deepseek.api_key_env.as_deref(), Some("DEEPSEEK_API_KEY"));
+        assert!(deepseek.env_has_key());
+        // The same id at another address does not get that key.
+        let file: FileConfig = serde_json::from_str(
+            r#"{"provider":{"id":"deepseek","apiType":"openai","baseUrl":"http://localhost:1/v1"}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        assert!(!c.providers[0].env_has_key());
     }
 
     #[test]

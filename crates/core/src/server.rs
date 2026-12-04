@@ -402,7 +402,7 @@ async fn handle(
                     }
                     // Stored naming its provider, so that picking another provider later does not move it.
                     s.state.lock().await.model = Some(engine.qualify_model(value));
-                    // What one session picks becomes what the next ones start with.
+                    // What one session picks is what codezal starts with next time.
                     engine.remember_model(value);
                 }
                 "mode" => s.set_mode(value).await?,
