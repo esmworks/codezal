@@ -200,6 +200,10 @@ pub struct Session {
     pub parent: Option<String>,
     /// The agent a subagent session runs as; its prompt is added to the system prompt.
     pub(crate) agent: Option<crate::agents::Agent>,
+    /// Instructions the client gave in `_meta.codezal.instructions` when it opened the session, added to the
+    /// system prompt. Not stored: a client that wants them sends them each time it opens the session, so changed
+    /// instructions apply from then on. Subagents do not get them; they answer this session, not the client.
+    pub(crate) instructions: Option<String>,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
@@ -293,6 +297,7 @@ impl Session {
             mcp: Mutex::new(Vec::new()),
             parent: None,
             agent: None,
+            instructions: None,
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             permission_lock: Arc::new(Mutex::new(())),
@@ -302,10 +307,14 @@ impl Session {
     /// The system prompt for this session's next model call.
     fn system_prompt(&self, eng: &Engine) -> String {
         let base = crate::prompt::system_prompt(&self.cwd, eng.home());
-        match &self.agent {
+        let mut p = match &self.agent {
             Some(a) => a.system_prompt(&base),
             None => base,
+        };
+        if let Some(text) = &self.instructions {
+            crate::prompt::add_client_instructions(&mut p, text);
         }
+        p
     }
 
     pub fn registry(&self) -> Registry {

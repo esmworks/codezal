@@ -195,7 +195,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
 `session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`,
 `session/set_mode`, `session/set_config_option` (`model`, `mode`), `session/request_permission`, and the provider
 methods `providers/set`, `providers/list` and `providers/disable`. Mid-turn messages use `_session/steering`
-(`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`. A
+(`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
+`session/new`, `session/load` and `session/resume` take instructions for the system prompt in
+`_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the
+session is opened), advertised in `agentCapabilities._meta.codezal.instructions`. A
 provider that rejects the key ends the prompt with error `-32000` and `data.reason: "provider_auth"`.
 
 ## Development

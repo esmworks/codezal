@@ -315,6 +315,8 @@ pub struct NewSessionRequest {
     pub cwd: String,
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -324,6 +326,8 @@ pub struct LoadSessionRequest {
     pub cwd: String,
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
