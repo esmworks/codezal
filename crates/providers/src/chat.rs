@@ -92,7 +92,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                     Part::Text { .. } => None,
                 }));
             }
-            Item::User { content } => {
+            Item::User { content, .. } => {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "user", "content": user_content(content)}));
             }

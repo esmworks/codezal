@@ -35,7 +35,7 @@ fn parts_tokens(parts: &[Part]) -> usize {
 /// A rough token count of one item.
 pub fn estimate(item: &Item) -> usize {
     match item {
-        Item::User { content } => parts_tokens(content),
+        Item::User { content, .. } => parts_tokens(content),
         Item::Assistant { text } => text_tokens(text),
         Item::Summary {
             text,
@@ -191,7 +191,7 @@ fn render(items: &[Item], detail: Detail) -> String {
     let mut steps = 0;
     for item in items {
         let line = match item {
-            Item::User { content } => {
+            Item::User { content, .. } => {
                 format!(
                     "[user]\n{}",
                     clip_middle(&user_text(content), text_room, text_room)
@@ -354,7 +354,7 @@ pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
         return None;
     }
     items[..split].iter().rev().find_map(|item| match item {
-        Item::User { content } => Some(clip_middle(&user_text(content), 3000, 1000)),
+        Item::User { content, .. } => Some(clip_middle(&user_text(content), 3000, 1000)),
         Item::Summary { request, .. } => request.clone(),
         _ => None,
     })
@@ -620,6 +620,7 @@ mod tests {
                         data: "AAAA".into(),
                     },
                 ],
+                checkpoint: None,
             },
             Item::Reasoning {
                 text: "secret thoughts".into(),

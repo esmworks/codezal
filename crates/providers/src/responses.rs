@@ -18,7 +18,7 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
     req.items
         .iter()
         .filter_map(|item| match item {
-            Item::User { content } => Some(json!({
+            Item::User { content, .. } => Some(json!({
                 "role": "user",
                 "content": content.iter().map(|p| match p {
                     Part::Text { text } => json!({"type": "input_text", "text": text}),

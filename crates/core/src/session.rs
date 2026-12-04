@@ -11,7 +11,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use codezal_protocol::{
     ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest,
@@ -30,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
 use crate::convert::{blocks_to_parts, clip, title_from};
 use crate::folders::{self, Folders};
+use crate::snapshot::Snapshots;
 use crate::{Client, Engine};
 
 /// A steering message waiting to go into the turn; `ack` is answered once it is in the history.
@@ -71,6 +73,36 @@ pub struct State {
     pub compacted: bool,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
+    /// What the last rewind took away, until the next message: [`Session::redo`] puts it back.
+    pub redo: Option<Redo>,
+}
+
+/// The history and files as they were before a rewind.
+#[derive(Debug, Clone)]
+pub struct Redo {
+    items: Vec<Item>,
+    /// The snapshot of the files taken just before the rewind put older ones back; `None` when it left the
+    /// files alone.
+    files: Option<String>,
+}
+
+/// A message of the user's that the session can go back to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checkpoint {
+    /// Its place in the history.
+    pub index: usize,
+    pub text: String,
+    /// Whether the files can be put back as they were before it.
+    pub files: bool,
+}
+
+/// What a rewind did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rewound {
+    /// The message gone back to, for the user to send again or change.
+    pub text: String,
+    /// The files written back or deleted, relative to the repository's folder.
+    pub paths: Vec<String>,
 }
 
 /// Frees a session's turn when the turn ends, however it ends. Without it a turn that panicked would leave the
@@ -211,6 +243,10 @@ pub struct Session {
     /// Held while one of this session's subagents asks a permission question: subagents running together would
     /// otherwise ask at once, and a client shows one question at a time.
     pub(crate) permission_lock: Arc<Mutex<()>>,
+    /// The store of file snapshots for the repository worked in, found on first use.
+    snapshots: OnceLock<Option<Snapshots>>,
+    /// Set when a snapshot failed or took too long: later messages go on without one rather than wait again.
+    snapshots_off: AtomicBool,
 }
 
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
@@ -291,6 +327,7 @@ impl Session {
                 context_len: 0,
                 compacted: false,
                 nested_instructions: HashSet::new(),
+                redo: None,
             }),
             registry: StdMutex::new(Registry::builtin()),
             turn: StdMutex::new(None),
@@ -301,6 +338,8 @@ impl Session {
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             permission_lock: Arc::new(Mutex::new(())),
+            snapshots: OnceLock::new(),
+            snapshots_off: AtomicBool::new(false),
         }
     }
 
@@ -342,6 +381,147 @@ impl Session {
             if let Some(t) = t.as_ref() {
                 t.cancel.cancel();
             }
+        }
+    }
+
+    /// The store of file snapshots for this session's folder; `None` outside a repository, and for a subagent,
+    /// which works inside its parent's turn and is gone back over with it.
+    fn snapshots(&self, eng: &Engine) -> Option<&Snapshots> {
+        if self.parent.is_some() {
+            return None;
+        }
+        self.snapshots
+            .get_or_init(|| Snapshots::for_folder(eng.home(), &self.cwd))
+            .as_ref()
+    }
+
+    /// A snapshot of the files for the message about to be added, or `None` when none can be taken. One that
+    /// fails or takes too long turns snapshots off for the rest of the session, so that later messages do not
+    /// wait for it again.
+    async fn checkpoint(&self, eng: &Engine) -> Option<String> {
+        if self.snapshots_off.load(Ordering::Relaxed) {
+            return None;
+        }
+        let s = self.snapshots(eng)?;
+        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, s.capture()).await {
+            Ok(Ok(tree)) => return Some(tree),
+            Ok(Err(e)) => e,
+            Err(_) => "it took too long".into(),
+        };
+        tracing::warn!(
+            "session {}: no snapshot of the files ({why}); going back will restore the conversation only",
+            self.id
+        );
+        self.snapshots_off.store(true, Ordering::Relaxed);
+        None
+    }
+
+    /// The user's messages in the history, oldest first, as places to go back to.
+    pub async fn checkpoints(&self) -> Vec<Checkpoint> {
+        let st = self.state.lock().await;
+        st.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| match item {
+                Item::User {
+                    content,
+                    checkpoint,
+                } => Some(Checkpoint {
+                    index,
+                    text: codezal_providers::history::parts_text(content),
+                    files: checkpoint.is_some(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Goes back to the user's message at `index`: the history is cut before it and, with `files`, the files are
+    /// put back as they were before it. Until the next message, [`Session::redo`] undoes this.
+    pub async fn rewind(
+        &self,
+        eng: &Engine,
+        index: usize,
+        files: bool,
+    ) -> Result<Rewound, RpcError> {
+        // Held as a turn, so that no message is added while the history changes.
+        let _reserved = self
+            .begin_turn()
+            .map_err(|_| RpcError::invalid_request("stop the running turn before going back"))?;
+        let _end = EndTurn(self);
+        let mut st = self.state.lock().await;
+        let Some(Item::User {
+            content,
+            checkpoint,
+        }) = st.items.get(index)
+        else {
+            return Err(RpcError::invalid_params(
+                "there is no message of yours at that place in the history",
+            ));
+        };
+        let text = codezal_providers::history::parts_text(content);
+        let checkpoint = checkpoint.clone();
+        let restored = if files {
+            let tree = checkpoint.ok_or_else(|| {
+                RpcError::invalid_params("no snapshot of the files was taken before that message")
+            })?;
+            let s = self
+                .snapshots(eng)
+                .ok_or_else(|| RpcError::invalid_params("this folder keeps no file snapshots"))?;
+            Some(s.restore(&tree).await.map_err(RpcError::internal)?)
+        } else {
+            None
+        };
+        let before = std::mem::take(&mut st.items);
+        st.items = before[..index].to_vec();
+        st.redo = Some(Redo {
+            items: before,
+            files: restored.as_ref().map(|r| r.before.clone()),
+        });
+        self.history_replaced(eng, &mut st);
+        Ok(Rewound {
+            text,
+            paths: restored.map(|r| r.paths).unwrap_or_default(),
+        })
+    }
+
+    /// Undoes the last rewind, history and files, if no message was sent since. Returns the files it changed.
+    pub async fn redo(&self, eng: &Engine) -> Result<Vec<String>, RpcError> {
+        let _reserved = self
+            .begin_turn()
+            .map_err(|_| RpcError::invalid_request("stop the running turn first"))?;
+        let _end = EndTurn(self);
+        let mut st = self.state.lock().await;
+        let Some(redo) = st.redo.take() else {
+            return Err(RpcError::invalid_request("there is nothing to redo"));
+        };
+        let mut paths = Vec::new();
+        if let Some(tree) = &redo.files {
+            let restored = match self.snapshots(eng) {
+                Some(s) => s.restore(tree).await,
+                None => Err("this folder keeps no file snapshots".into()),
+            };
+            match restored {
+                Ok(r) => paths = r.paths,
+                Err(e) => {
+                    st.redo = Some(redo);
+                    return Err(RpcError::internal(e));
+                }
+            }
+        }
+        st.items = redo.items;
+        self.history_replaced(eng, &mut st);
+        Ok(paths)
+    }
+
+    /// After the history was replaced: the session file is written anew, and nothing measured of the old
+    /// history counts any more.
+    fn history_replaced(&self, eng: &Engine, st: &mut State) {
+        st.context_tokens = 0;
+        st.context_len = 0;
+        st.compacted = false;
+        if let Err(e) = eng.store.rewrite(&self.id, &st.items) {
+            tracing::error!("session {}: cannot write history: {e:#}", self.id);
         }
     }
 
@@ -569,7 +749,16 @@ impl Session {
         let model_override = self.state.lock().await.model.clone();
         eng.resolve(model_override.as_deref())?;
         self.set_title_from(eng, client, &parts).await;
-        self.push(eng, vec![Item::User { content: parts }]).await;
+        self.state.lock().await.redo = None;
+        let checkpoint = self.checkpoint(eng).await;
+        self.push(
+            eng,
+            vec![Item::User {
+                content: parts,
+                checkpoint,
+            }],
+        )
+        .await;
         let mut usage = Usage {
             input_tokens: 0,
             output_tokens: 0,
@@ -789,7 +978,14 @@ impl Session {
     }
 
     async fn inject(&self, eng: &Engine, s: Steer) {
-        self.push(eng, vec![Item::User { content: s.parts }]).await;
+        self.push(
+            eng,
+            vec![Item::User {
+                content: s.parts,
+                checkpoint: None,
+            }],
+        )
+        .await;
         let _ = s.ack.send(());
     }
 
@@ -1403,6 +1599,7 @@ mod tests {
             context_len: 0,
             compacted: false,
             nested_instructions: HashSet::new(),
+            redo: None,
         }
     }
 

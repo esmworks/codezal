@@ -21,6 +21,12 @@ pub mod method {
     pub const SESSION_REQUEST_PERMISSION: &str = "session/request_permission";
     /// Mid-turn steering. Not in ACP v1 itself; this name and shape are what ACP agents share for it.
     pub const SESSION_STEERING: &str = "_session/steering";
+    /// Going back to an earlier message of the user's, Codezal's own: the messages there are to go back to
+    /// (`{checkpoints: [{index, text, files}]}`), going back to one (`{index, files}` gives `{text, paths}`),
+    /// and undoing that until the next message (gives `{paths}`).
+    pub const SESSION_CHECKPOINTS: &str = "_codezal/session/checkpoints";
+    pub const SESSION_REWIND: &str = "_codezal/session/rewind";
+    pub const SESSION_REDO: &str = "_codezal/session/redo";
     /// Provider configuration (unstable in ACP). Secrets travel in `headers` and stay in memory.
     pub const PROVIDERS_SET: &str = "providers/set";
     pub const PROVIDERS_LIST: &str = "providers/list";
@@ -334,6 +340,18 @@ pub struct LoadSessionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SessionIdParams {
     pub session_id: String,
+}
+
+/// Parameters of [`method::SESSION_REWIND`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindParams {
+    pub session_id: String,
+    /// The message's place in the history, as the checkpoints give it.
+    pub index: usize,
+    /// Whether the files are put back too.
+    #[serde(default)]
+    pub files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

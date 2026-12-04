@@ -15,6 +15,10 @@ pub enum Part {
 pub enum Item {
     User {
         content: Vec<Part>,
+        /// The snapshot of the working folder's files taken before this message, which going back to it puts
+        /// back ([`crate`] users keep it opaque).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<String>,
     },
     Assistant {
         text: String,
@@ -67,6 +71,7 @@ impl Item {
     pub fn user_text(text: impl Into<String>) -> Item {
         Item::User {
             content: vec![Part::Text { text: text.into() }],
+            checkpoint: None,
         }
     }
 

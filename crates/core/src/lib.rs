@@ -16,6 +16,7 @@ pub mod project_mcp;
 pub mod prompt;
 pub mod server;
 pub mod session;
+pub mod snapshot;
 pub mod subagent;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -45,7 +45,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
     };
     for item in &req.items {
         match item {
-            Item::User { content } => {
+            Item::User { content, .. } => {
                 for p in content {
                     match p {
                         Part::Text { text } => push("user", json!({"type": "text", "text": text})),

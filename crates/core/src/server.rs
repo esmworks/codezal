@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use codezal_protocol::{
     method, ContentBlock, LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest,
-    RequestPermissionRequest, RequestPermissionResponse, RpcError, SessionIdParams, SessionInfo,
-    SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest, SetProviderRequest,
-    SteeringRequest, PROTOCOL_VERSION,
+    RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError, SessionIdParams,
+    SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest,
+    SetProviderRequest, SteeringRequest, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
@@ -365,6 +365,29 @@ async fn handle(
                 .delete(&p.session_id)
                 .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?;
             Ok(json!({}))
+        }
+        method::SESSION_CHECKPOINTS => {
+            let p: SessionIdParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let list: Vec<Value> = s
+                .checkpoints()
+                .await
+                .into_iter()
+                .map(|c| json!({"index": c.index, "text": c.text, "files": c.files}))
+                .collect();
+            Ok(json!({ "checkpoints": list }))
+        }
+        method::SESSION_REWIND => {
+            let p: RewindParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let r = s.rewind(engine, p.index, p.files).await?;
+            Ok(json!({ "text": r.text, "paths": r.paths }))
+        }
+        method::SESSION_REDO => {
+            let p: SessionIdParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let paths = s.redo(engine).await?;
+            Ok(json!({ "paths": paths }))
         }
         method::SESSION_STEERING => {
             let req: SteeringRequest = parse(params)?;

@@ -65,7 +65,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
     let mut out = Vec::new();
     for item in items {
         match item {
-            Item::User { content } => {
+            Item::User { content, .. } => {
                 for p in content {
                     out.push(SessionUpdate::UserMessageChunk {
                         content: part_to_block(p),
