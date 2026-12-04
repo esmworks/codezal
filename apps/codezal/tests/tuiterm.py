@@ -187,7 +187,9 @@ class Screen:
                 self.clear()
             return
         if private:
-            if final == "c" and private == ">":
+            # Questions about the terminal (version, colour scheme, modes) that a terminal may leave unanswered,
+            # and settings such as xterm's modifyOtherKeys.
+            if (private, final) in {(">", "c"), (">", "q"), ("?", "n"), (">", "m"), ("?", "p"), ("?", "S")}:
                 return
             fail(f"CSI {params}{final} not known to the test terminal")
         if final in "Hf":
