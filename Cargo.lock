@@ -219,8 +219,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "codezal-client",
  "codezal-core",
  "codezal-exec",
+ "codezal-protocol",
  "codezal-store",
  "serde_json",
  "tempfile",
@@ -232,6 +234,14 @@ dependencies = [
 [[package]]
 name = "codezal-client"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codezal-protocol",
+ "libc",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "codezal-core"

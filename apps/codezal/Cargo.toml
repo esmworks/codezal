@@ -20,6 +20,8 @@ serde_json.workspace = true
 codezal-exec.workspace = true
 codezal-store.workspace = true
 codezal-core.workspace = true
+codezal-client.workspace = true
+codezal-protocol.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

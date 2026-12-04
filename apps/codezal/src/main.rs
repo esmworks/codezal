@@ -6,6 +6,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+mod exec;
+
 /// Hidden subcommand that runs the process reaper (see codezal-exec).
 const REAPER_COMMAND: &str = "__reaper";
 
@@ -20,6 +22,19 @@ struct Cli {
 enum Command {
     /// Speak the Agent Client Protocol on stdin and stdout (for editors and other ACP clients).
     Acp,
+    /// Run one prompt to completion and print the answer; the prompt is read from stdin when not given.
+    Exec {
+        /// Working directory for the session (default: the current directory).
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Model to use instead of the configured one.
+        #[arg(long)]
+        model: Option<String>,
+        /// Ask before running commands and editing files; with no one to answer, such calls are declined.
+        #[arg(long)]
+        ask: bool,
+        prompt: Vec<String>,
+    },
 }
 
 fn init_logging() {
@@ -47,7 +62,15 @@ fn engine(home: PathBuf) -> Result<Arc<codezal_core::Engine>> {
 
 async fn run_acp() -> Result<()> {
     let engine = engine(codezal_store::default_home())?;
-    codezal_core::server::serve(engine.clone(), tokio::io::stdin(), tokio::io::stdout()).await;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = codezal_core::server::serve(engine.clone(), tokio::io::stdin(), tokio::io::stdout()) => {}
+        _ = term.recv() => {
+            // Stop turns (and with them their commands) and give them a moment to write their history.
+            engine.cancel_all();
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
     if let Some(r) = &engine.reaper {
         r.shutdown();
     }
@@ -64,6 +87,7 @@ fn main() -> Result<()> {
     let result = rt.block_on(async {
         match cli.command {
             Some(Command::Acp) => run_acp().await,
+            Some(Command::Exec { cwd, model, ask, prompt }) => exec::run(cwd, model, ask, prompt).await,
             None => {
                 eprintln!("the terminal UI is not built yet; use `codezal acp`");
                 Ok(())
