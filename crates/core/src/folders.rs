@@ -64,6 +64,10 @@ fn repository(dir: &Path) -> Option<PathBuf> {
 
 /// The path with `..` removed and symbolic links followed as far as it exists.
 pub fn real(path: &Path) -> PathBuf {
+    without_verbatim(resolved(path))
+}
+
+fn resolved(path: &Path) -> PathBuf {
     if let Ok(p) = path.canonicalize() {
         return p;
     }
@@ -79,6 +83,20 @@ pub fn real(path: &Path) -> PathBuf {
         }
     }
     lexical
+}
+
+/// `C:\x` for the `\\?\C:\x` that resolving gives on Windows. A name joined to a path with that prefix has its
+/// `..` removed on the way, before a check can see that it climbs: `build/{a,../../..}` would come out as a
+/// harmless name inside `build`.
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
 }
 
 fn lexical(path: &Path) -> PathBuf {
@@ -250,11 +268,8 @@ fn from_root(word: &str) -> bool {
 /// Where a path an `rm` names leads. A pattern may match all of the folder before its first wildcard when the
 /// wildcard is in the last part (`build/*`), and only what is below that folder otherwise (`*/dist`).
 fn removal_path(path: &Path) -> Option<PathBuf> {
-    let wild = |c: &Component| {
-        c.as_os_str()
-            .to_string_lossy()
-            .contains(['*', '?', '[', '{'])
-    };
+    // Only names can hold a pattern: the `?` of a Windows prefix such as `\\?\C:` is not one.
+    let wild = |c: &Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(['*', '?', '[', '{']));
     let mut parts = path.components();
     let mut fixed = PathBuf::new();
     let mut first_wild = None;
@@ -382,6 +397,12 @@ mod tests {
         );
     }
 
+    /// A path as a command written for bash names it: with `/`, which bash leaves alone where it reads `\` as
+    /// an escape.
+    fn in_bash(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     #[test]
     fn a_forceful_removal_is_free_only_inside_the_working_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -418,8 +439,8 @@ mod tests {
             "cd build && rm -rf x",
             "cd .. && rm -rf app/build",
             "cd build; cd x && rm -rf y",
-            &format!("rm -rf {}", app.join("build").display()),
-            &format!("rm -rf {}/x", scratch.display()),
+            &format!("rm -rf {}", in_bash(&app.join("build"))),
+            &format!("rm -rf {}/x", in_bash(&scratch)),
         ] {
             assert!(!out(&app, &home, free), "`{free}` should run unasked");
         }
@@ -458,7 +479,7 @@ mod tests {
             "rm -rf build/{a,../../..}",
             "rm -rf build/{a,..}",
             "rm -rf",
-            &format!("rm -rf {}", scratch.display()),
+            &format!("rm -rf {}", in_bash(&scratch)),
         ] {
             assert!(out(&app, &home, asked), "`{asked}` should be asked");
         }
