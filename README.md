@@ -199,6 +199,11 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   before its next call. They stop when the session is closed or deleted, or the agent exits. In the TUI the status
   line counts the running ones; `/jobs` lists them, Enter shows one's output as it grows, and Ctrl+D in the list, or
   Esc twice in its output, stops it.
+- **Web pages.** `web_fetch` reads an `http://` or `https://` address and gives the model HTML as Markdown,
+  without scripts and styles (`format: "html"` keeps the HTML). It follows up to ten redirects and says where it
+  landed, reads at most 5 MB within 30 seconds (`timeout` up to 120), and refuses pictures, PDFs and other files
+  that are not text. Past 50 KB the model gets the start and the path of a file with the whole text. It is asked
+  about in every mode but full access, since an address can carry what the model has read to another server.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the

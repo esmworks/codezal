@@ -7,6 +7,7 @@
 pub mod background;
 pub mod builtin;
 pub mod command;
+pub mod fetch;
 pub mod mcp;
 pub mod removal;
 pub mod search;

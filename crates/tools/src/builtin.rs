@@ -27,6 +27,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(crate::search::LsTool),
         Arc::new(crate::background::BashOutputTool),
         Arc::new(crate::background::BashKillTool),
+        Arc::new(crate::fetch::WebFetchTool),
     ]
 }
 

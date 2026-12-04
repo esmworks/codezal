@@ -101,6 +101,7 @@ fn tool_name(name: &str) -> String {
         "Glob" => "find",
         "LS" => "ls",
         "TodoWrite" => "update_plan",
+        "WebFetch" => "web_fetch",
         other => other,
     }
     .to_string()
