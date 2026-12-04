@@ -122,9 +122,7 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
     line.push('\n');
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
-    // Messages may hold what is not for other users of the machine.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    private(&mut options);
     options.open(path)?.write_all(line.as_bytes())?;
     let all = std::fs::read_to_string(path)?;
     if all.lines().count() > 2 * LIMIT {
@@ -133,10 +131,21 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
             .map(|t| json!({ "text": t }).to_string() + "\n")
             .collect();
         let tmp = path.with_extension("jsonl.tmp");
-        std::fs::write(&tmp, kept)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        private(&mut options);
+        options.open(&tmp)?.write_all(kept.as_bytes())?;
         std::fs::rename(&tmp, path)?;
     }
     Ok(())
+}
+
+/// Messages may hold what is not for other users of the machine: the file is readable by its owner only.
+fn private(options: &mut std::fs::OpenOptions) {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    #[cfg(not(unix))]
+    let _ = options;
 }
 
 #[cfg(test)]
@@ -184,6 +193,12 @@ mod tests {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.lines().count() <= 2 * LIMIT);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "still private after being cut back");
+        }
         let again = History::load(path);
         assert_eq!(again.entries.len(), LIMIT);
         assert_eq!(

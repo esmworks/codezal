@@ -2,7 +2,8 @@
 
 Tab during a turn keeps a message until the turn ends and then sends it; Esc stops the turn and puts the waiting
 message back in the input; ↑ and ↓ bring back the messages typed before, which are kept in a file. The provider
-is played here: it answers each message slowly with "answer to <message>".
+is played here: it answers each message slowly with "answer <n> to <message>", n counting the requests, so an
+answer drawn again when the screen is redrawn is not taken for a new one.
 
 Usage: tui_queue.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the
 first that fails.
@@ -23,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXE, SCRATCH = sys.argv[1], sys.argv[2]
 DELAY = 1.5
+requests = [0]
 
 
 def text_of(message):
@@ -39,13 +41,15 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         asked = text_of(body["messages"][-1]).strip()
+        requests[0] += 1
+        n = requests[0]
         time.sleep(DELAY)
         try:
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
             for chunk in (
-                {"choices": [{"index": 0, "delta": {"content": f"answer to {asked}"}, "finish_reason": None}]},
+                {"choices": [{"index": 0, "delta": {"content": f"answer {n} to {asked}"}, "finish_reason": None}]},
                 {
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 10, "completion_tokens": 2},
@@ -90,6 +94,10 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
     os.execve(EXE, [EXE], env)
+# Never wait forever: a key the TUI did not take would otherwise leave the test hanging.
+watchdog = threading.Timer(90, lambda: os.kill(pid, 9))
+watchdog.daemon = True
+watchdog.start()
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
 out = b""
 
@@ -140,7 +148,7 @@ mark = len(out)
 send("first" + ENTER)
 send("second" + TAB)
 check("Tab during a turn keeps the message", wait_for("after the turn: second", mark, 1))
-check("it is sent once the turn ends", wait_for("answer to first", mark) and wait_for("answer to second", mark))
+check("it is sent once the turn ends", wait_for("answer 1 to first", mark) and wait_for("answer 2 to second", mark))
 
 # ↑ twice brings back the message before the last one; Enter sends it again.
 pump(0.5)
@@ -150,7 +158,7 @@ send(UP)
 send(DOWN)
 send(UP)
 send(ENTER)
-check("↑ brings back a message typed before", wait_for("answer to first", mark))
+check("↑ brings back a message typed before", wait_for("answer 3 to first", mark))
 
 pump(0.5)
 mark = len(out)
@@ -161,15 +169,23 @@ mark = len(out)
 send(ESC, 1.0)
 check("Esc puts the waiting message back", wait_for("back in the input", mark))
 pump(DELAY + 0.5)
-check("and does not send it", "answertofourth" not in text(mark))
+check("and does not send it", "answer5tofourth" not in text(mark))
 mark = len(out)
 send(ENTER)
-check("Enter sends it from the input", wait_for("answer to fourth", mark))
+check("Enter sends it from the input", wait_for("answer 5 to fourth", mark))
 
 kept = [json.loads(l)["text"] for l in open(os.path.join(codezal_home, "prompt-history.jsonl"))]
 check("the messages are kept in the file", kept == ["first", "second", "first", "third", "fourth"])
 
-pump(0.5)
+# A command in the history: ↑ goes on past it rather than into the command list it would open.
+mark = len(out)
+send("/help" + ENTER, 0.5)
+send(UP)
+send(UP)
+send(ENTER)
+check("↑ goes on past a command", wait_for("answer 6 to fourth", mark))
+
+pump(1.0)
 send("\x04", 2)
 _, status = os.waitpid(pid, 0)
 print("exit status", os.waitstatus_to_exitcode(status))

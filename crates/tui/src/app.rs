@@ -166,6 +166,32 @@ fn rewind_choice(id: &str, title: &str, detail: &str) -> crate::picker::Row {
     }
 }
 
+/// Where the cursor goes on ↑ in a message of several lines (the same column of the line above, or its end), or
+/// `None` on the first line. Positions count characters.
+fn line_above(input: &str, cursor: usize) -> Option<usize> {
+    let before: String = input.chars().take(cursor).collect();
+    let line_start = before.rfind('\n')?;
+    let col = before[line_start + 1..].chars().count();
+    let prev_start = before[..line_start].rfind('\n').map_or(0, |i| i + 1);
+    let prev_len = before[prev_start..line_start].chars().count();
+    Some(before[..prev_start].chars().count() + col.min(prev_len))
+}
+
+/// Where the cursor goes on ↓ in a message of several lines, or `None` on the last line.
+fn line_below(input: &str, cursor: usize) -> Option<usize> {
+    let chars: Vec<char> = input.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let after: String = chars[cursor..].iter().collect();
+    let line_end = after.find('\n')?;
+    let before: String = chars[..cursor].iter().collect();
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+    let next_len = after[line_end + 1..]
+        .split('\n')
+        .next()
+        .map_or(0, |l| l.chars().count());
+    Some(cursor + after[..line_end].chars().count() + 1 + col.min(next_len))
+}
+
 /// The model of a model value, which may name its provider first (`provider::model`).
 pub fn model_label(value: &str) -> &str {
     value.split_once("::").map_or(value, |(_, m)| m)
@@ -741,17 +767,13 @@ impl App {
     /// ↑: the line above in a message of several lines, else the message typed before (in an empty input, or while
     /// going through them), else the transcript scrolls.
     fn up(&mut self) {
-        let before: String = self.input.chars().take(self.cursor).collect();
-        if let Some(line_start) = before.rfind('\n') {
-            let col = before[line_start + 1..].chars().count();
-            let prev_start = before[..line_start].rfind('\n').map_or(0, |i| i + 1);
-            let prev_len = before[prev_start..line_start].chars().count();
-            self.cursor = before[..prev_start].chars().count() + col.min(prev_len);
+        if let Some(to) = line_above(&self.input, self.cursor) {
+            self.cursor = to;
             return;
         }
         if self.input.is_empty() || self.history.browsing(&self.input) {
             if let Some(text) = self.history.older(&self.input) {
-                self.set_input(text);
+                self.recall(text);
                 // At the start, so that ↑ again goes on to the one before rather than to the line above.
                 self.cursor = 0;
             }
@@ -763,21 +785,22 @@ impl App {
     /// ↓: the line below in a message of several lines, else the message typed after the one shown, else the
     /// transcript scrolls.
     fn down(&mut self) {
-        let chars: Vec<char> = self.input.chars().collect();
-        let after: String = chars[self.cursor.min(chars.len())..].iter().collect();
-        if let Some(line_end) = after.find('\n') {
-            let before: String = chars[..self.cursor.min(chars.len())].iter().collect();
-            let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
-            let rest = &after[line_end + 1..];
-            let next_len = rest.split('\n').next().map_or(0, |l| l.chars().count());
-            self.cursor += after[..line_end].chars().count() + 1 + col.min(next_len);
+        if let Some(to) = line_below(&self.input, self.cursor) {
+            self.cursor = to;
             return;
         }
         if let Some(text) = self.history.newer(&self.input) {
-            self.set_input(text);
+            self.recall(text);
             return;
         }
         self.scroll(-1);
+    }
+
+    /// Shows a message typed before in the input. A command is shown without its list, which would take the next
+    /// ↑ or ↓; typing opens the list again.
+    fn recall(&mut self, text: String) {
+        self.set_input(text);
+        self.menu_hidden = true;
     }
 
     fn steer(&mut self, text: String) {
@@ -2213,6 +2236,20 @@ mod tests {
             name: id.into(),
             kind: kind.into(),
         }
+    }
+
+    #[test]
+    fn arrows_move_between_the_lines_of_a_message() {
+        let text = "çok uzun\nab\nşey";
+        // From column 5 of the first line down: the short second line's end, then column 2 of the third.
+        assert_eq!(line_below(text, 5), Some(11));
+        assert_eq!(line_below(text, 11), Some(14));
+        assert_eq!(line_below(text, 14), None, "the last line");
+        assert_eq!(line_above(text, 14), Some(11));
+        assert_eq!(line_above(text, 11), Some(2));
+        assert_eq!(line_above(text, 2), None, "the first line");
+        assert_eq!(line_above("one line", 3), None);
+        assert_eq!(line_below("one line", 3), None);
     }
 
     #[test]
