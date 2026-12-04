@@ -383,7 +383,18 @@ async fn handle(
                 .as_str()
                 .ok_or_else(|| RpcError::invalid_params("the value must be a string"))?;
             match req.config_id.as_str() {
-                "model" => s.state.lock().await.model = Some(value.to_string()),
+                "model" => {
+                    if let Some((p, _)) = crate::split_model(value) {
+                        if engine.ready(p).is_none() {
+                            return Err(RpcError::invalid_params(format!(
+                                "provider `{p}` has no key; connect it first"
+                            )));
+                        }
+                    }
+                    s.state.lock().await.model = Some(value.to_string());
+                    // What one session picks becomes what the next ones start with.
+                    engine.remember_model(value);
+                }
                 "mode" => s.set_mode(value).await?,
                 other => {
                     return Err(RpcError::invalid_params(format!(
@@ -429,7 +440,10 @@ async fn handle(
             engine.disable_provider(id);
             Ok(json!({}))
         }
-        other => Err(RpcError::method_not_found(other)),
+        other => match crate::connect::handle(engine, other, &params).await {
+            Some(answer) => answer,
+            None => Err(RpcError::method_not_found(other)),
+        },
     }
 }
 
@@ -653,18 +667,50 @@ async fn close_mcp(s: &Session) {
     }
 }
 
+/// The model option: every model known without asking a provider, each naming its provider, so that a client
+/// can switch providers by picking a model.
 async fn config_options(engine: &Engine, s: &Session) -> Value {
+    let active = engine.active_provider();
     let current = s
         .state
         .lock()
         .await
         .model
         .clone()
+        .map(|m| match (&active, crate::split_model(&m)) {
+            (Some(id), None) => crate::qualify(id, &m),
+            _ => m,
+        })
         .or_else(|| engine.default_model())
         .unwrap_or_default();
-    let mut models = engine.config.models.clone();
-    if !current.is_empty() && !models.contains(&current) {
-        models.insert(0, current.clone());
+    let ids: Vec<&str> = engine
+        .config
+        .providers
+        .iter()
+        .map(|e| e.id.as_str())
+        .filter(|id| engine.connected(id))
+        .collect();
+    let mut options: Vec<Value> = Vec::new();
+    for id in &ids {
+        let name = engine
+            .config
+            .providers
+            .iter()
+            .find(|e| e.id == *id)
+            .map(|e| e.name.as_str())
+            .unwrap_or(id);
+        for m in engine.known_models(id) {
+            let label = if ids.len() > 1 {
+                format!("{m} · {name}")
+            } else {
+                m.clone()
+            };
+            options.push(json!({"value": crate::qualify(id, &m), "name": label}));
+        }
+    }
+    if !current.is_empty() && !options.iter().any(|o| o["value"] == current.as_str()) {
+        let label = crate::split_model(&current).map_or(current.as_str(), |(_, m)| m);
+        options.insert(0, json!({"value": current, "name": label}));
     }
     json!([{
         "id": "model",
@@ -672,7 +718,7 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
         "category": "model",
         "type": "select",
         "currentValue": current,
-        "options": models.iter().map(|m| json!({"value": m, "name": m})).collect::<Vec<_>>()
+        "options": options
     }])
 }
 

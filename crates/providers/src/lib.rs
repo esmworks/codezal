@@ -6,6 +6,7 @@
 pub mod anthropic;
 pub mod chat;
 pub mod history;
+pub mod models;
 pub mod responses;
 pub mod sse;
 

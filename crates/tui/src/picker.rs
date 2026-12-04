@@ -1,17 +1,22 @@
 //! Pickers: a window in the middle of the screen with a search line over a list, for choosing a model, a session
 //! and the like. Pickers stack, so one can open another, and Esc goes back one step. Every picker takes the same
-//! keys: letters search, Up and Down choose, Enter picks, Esc clears the search and then goes back.
+//! keys: letters search, Up and Down choose, Enter picks, Esc clears the search and then goes back. The one
+//! screen that is not a list, the key field, takes a secret instead of a search and never shows it.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// What a picker lists, which decides what picking a row does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
+    /// Models of every connected provider, or of `Screen::provider` alone.
     Model,
     /// Sessions of this folder, or of every folder.
     Sessions {
         all: bool,
     },
+    Providers,
+    /// The API key of `Screen::provider`.
+    Key,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +29,8 @@ pub struct Row {
     pub group: String,
     /// The model or session in use, marked in the list and chosen when the picker opens.
     pub current: bool,
+    /// Ctrl+D may remove it: a session not open, a key saved here.
+    pub deletable: bool,
 }
 
 pub struct Screen {
@@ -38,8 +45,16 @@ pub struct Screen {
     pub loading: bool,
     /// An error to show under the list.
     pub note: Option<String>,
+    /// News that is not an error, shown in its place.
+    pub info: Option<String>,
     /// The row a first Ctrl+D marked; a second one deletes it.
     pub confirm: Option<String>,
+    /// The provider a model list is limited to, or whose key is asked for.
+    pub provider: Option<String>,
+    /// The key typed so far. Drawn only as dots and never put in the search, the transcript or a log.
+    pub secret: String,
+    /// Lines shown above the key field.
+    pub prompt: Vec<String>,
 }
 
 /// A line of the list: a group's name, or a row (its index in `rows`).
@@ -59,6 +74,14 @@ pub enum Action {
     Delete(String),
     /// Tab: switch what is listed (this folder or all of them).
     Toggle,
+    /// Tab in the model list: on to the providers.
+    Providers,
+    /// Enter on a search that matches no model: use what was typed as a model id.
+    Typed(String),
+    /// Ctrl+K on a provider: type a new key for it.
+    NewKey(String),
+    /// Enter in the key field.
+    Submit(String),
 }
 
 impl Screen {
@@ -72,8 +95,51 @@ impl Screen {
             first: Default::default(),
             loading: true,
             note: None,
+            info: None,
             confirm: None,
+            provider: None,
+            secret: String::new(),
+            prompt: Vec::new(),
         }
+    }
+
+    /// The field for provider `id`'s key, under `prompt`.
+    pub fn key_field(id: &str, name: &str, prompt: Vec<String>) -> Self {
+        let mut s = Screen::new(Kind::Key, format!("{name} key"));
+        s.provider = Some(id.to_string());
+        s.prompt = prompt;
+        s.loading = false;
+        s
+    }
+
+    /// Fills the list again, keeping the selected row where it still is.
+    pub fn replace_rows(&mut self, rows: Vec<Row>) {
+        let was = self.selected_row().map(|r| r.id.clone());
+        let first = self.first.get();
+        self.set_rows(rows);
+        if let Some(at) = was.and_then(|id| {
+            let shown = self.shown();
+            shown.iter().position(|&i| self.rows[i].id == id)
+        }) {
+            self.selected = at;
+            self.first.set(first);
+        }
+    }
+
+    /// Text pasted while this picker is open: into the key, or into the search.
+    pub fn paste(&mut self, text: &str) {
+        if self.kind == Kind::Key {
+            if !self.loading {
+                // A key has no spaces; a copied one often ends in a newline.
+                self.secret
+                    .extend(text.chars().filter(|c| !c.is_whitespace()));
+                self.note = None;
+            }
+            return;
+        }
+        let text: String = text.lines().collect::<Vec<_>>().join(" ");
+        let q = format!("{}{}", self.query, text.trim());
+        self.set_query(q);
     }
 
     /// Fills the list and selects the row in use, if there is one.
@@ -160,6 +226,9 @@ impl Screen {
 
     pub fn key(&mut self, key: KeyEvent, page: usize) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.kind == Kind::Key {
+            return self.key_field_key(key, ctrl);
+        }
         let len = self.shown().len();
         if !matches!(key.code, KeyCode::Char('d') if ctrl) {
             self.confirm = None;
@@ -171,6 +240,9 @@ impl Screen {
                 if let Some(r) = self.selected_row() {
                     return Action::Pick(r.id.clone());
                 }
+                if self.kind == Kind::Model && !self.query.trim().is_empty() {
+                    return Action::Typed(self.query.trim().to_string());
+                }
             }
             KeyCode::Up if len > 0 => {
                 self.selected = self.selected.checked_sub(1).unwrap_or(len - 1)
@@ -181,12 +253,25 @@ impl Screen {
                 self.selected = (self.selected + page.max(1)).min(len - 1)
             }
             KeyCode::Tab if matches!(self.kind, Kind::Sessions { .. }) => return Action::Toggle,
-            KeyCode::Char('d') if ctrl && matches!(self.kind, Kind::Sessions { .. }) => {
+            KeyCode::Tab if self.kind == Kind::Model => return Action::Providers,
+            KeyCode::Char('k') if ctrl && self.kind == Kind::Providers => {
+                if let Some(r) = self.selected_row() {
+                    return Action::NewKey(r.id.clone());
+                }
+            }
+            KeyCode::Char('d')
+                if ctrl && matches!(self.kind, Kind::Sessions { .. } | Kind::Providers) =>
+            {
                 let Some(r) = self.selected_row() else {
                     return Action::None;
                 };
-                if r.current {
-                    self.note = Some("the open session cannot be deleted".into());
+                if !r.deletable {
+                    self.note = Some(match self.kind {
+                        Kind::Providers => {
+                            "only a key saved in codezal can be forgotten here".into()
+                        }
+                        _ => "the open session cannot be deleted".into(),
+                    });
                 } else if self.confirm.as_deref() == Some(r.id.as_str()) {
                     let id = r.id.clone();
                     self.confirm = None;
@@ -216,10 +301,37 @@ impl Screen {
         self.note = None;
     }
 
+    fn key_field_key(&mut self, key: KeyEvent, ctrl: bool) -> Action {
+        if key.code == KeyCode::Esc {
+            return Action::Back;
+        }
+        // While the key is being checked it stays as it was sent.
+        if self.loading {
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Enter if !self.secret.trim().is_empty() => {
+                return Action::Submit(self.secret.trim().to_string())
+            }
+            KeyCode::Backspace => {
+                self.secret.pop();
+            }
+            KeyCode::Char('u') if ctrl => self.secret.clear(),
+            KeyCode::Char(c) if !ctrl && !c.is_whitespace() => self.secret.push(c),
+            _ => return Action::None,
+        }
+        self.note = None;
+        Action::None
+    }
+
     /// The keys this picker takes, for its last line.
     pub fn hints(&self) -> String {
         match self.kind {
-            Kind::Model => "↑↓ choose · Enter use · Esc back".into(),
+            Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
+            Kind::Providers => {
+                "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
+            }
+            Kind::Key => "Enter check and save · Ctrl+U clear · Esc back".into(),
             Kind::Sessions { all } => format!(
                 "↑↓ choose · Enter open · Ctrl+D delete · Tab {} · Esc back",
                 if all { "this folder" } else { "all folders" }
@@ -263,6 +375,7 @@ mod tests {
             detail: String::new(),
             group: group.into(),
             current,
+            deletable: !current,
         }
     }
 
@@ -352,5 +465,58 @@ mod tests {
         assert_eq!(day_group(1), "Yesterday");
         assert_eq!(day_group(4), "This week");
         assert_eq!(day_group(30), "Earlier");
+    }
+
+    #[test]
+    fn the_key_field_takes_typing_and_pastes_but_not_spaces_and_holds_still_while_checked() {
+        let mut s = Screen::key_field("deepseek", "DeepSeek", vec![]);
+        for c in "sk-1 2".chars() {
+            s.key(key(KeyCode::Char(c)), 5);
+        }
+        s.paste("34\n");
+        assert_eq!(s.secret, "sk-1234");
+        assert!(s.query.is_empty());
+        assert_eq!(
+            s.key(key(KeyCode::Enter), 5),
+            Action::Submit("sk-1234".into())
+        );
+        s.loading = true;
+        s.key(key(KeyCode::Backspace), 5);
+        s.paste("x");
+        assert_eq!(s.secret, "sk-1234");
+        assert_eq!(s.key(key(KeyCode::Esc), 5), Action::Back);
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        s.loading = false;
+        s.key(ctrl_u, 5);
+        assert!(s.secret.is_empty());
+        assert_eq!(s.key(key(KeyCode::Enter), 5), Action::None);
+    }
+
+    #[test]
+    fn a_model_search_that_matches_nothing_is_used_as_the_model_id() {
+        let mut s = Screen::new(Kind::Model, "Models");
+        s.set_rows(vec![row("p::alpha", "P", true)]);
+        assert_eq!(s.key(key(KeyCode::Tab), 5), Action::Providers);
+        for c in "zeta-1".chars() {
+            s.key(key(KeyCode::Char(c)), 5);
+        }
+        assert_eq!(
+            s.key(key(KeyCode::Enter), 5),
+            Action::Typed("zeta-1".into())
+        );
+    }
+
+    #[test]
+    fn refilling_a_list_keeps_the_selected_row() {
+        let mut s = sessions();
+        s.key(key(KeyCode::Down), 5);
+        assert_eq!(s.selected_row().unwrap().id, "gamma");
+        s.replace_rows(vec![
+            row("new", "Today", false),
+            row("alpha", "Today", false),
+            row("beta", "Today", true),
+            row("gamma", "Earlier", false),
+        ]);
+        assert_eq!(s.selected_row().unwrap().id, "gamma");
     }
 }

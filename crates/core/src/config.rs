@@ -1,8 +1,10 @@
 //! Settings: `<home>/config.json` plus environment variables.
 //!
 //! A client may configure providers over ACP (`providers/set`); that always wins. Without one, a provider is
-//! taken from the config file or from a well-known API key variable, so `codezal` also works on its own. The key
-//! itself is read from the environment into memory and never written anywhere.
+//! taken from the config file or from a well-known API key variable, so `codezal` also works on its own. Keys come
+//! from the environment, or from `<home>/auth.json` once someone typed one into a client ([`crate::auth`]); the
+//! config file only names the variable. The model last picked in a client is remembered in `<home>/state.json`
+//! and used at the next start, unless `CODEZAL_MODEL` says otherwise.
 //!
 //! MCP servers listed under `mcpServers` join every session, next to those an ACP client names. A repository's
 //! own servers come only through [`crate::project_mcp`], after the person allowed them: a server is a program
@@ -24,6 +26,8 @@ pub struct Config {
     pub model: Option<String>,
     /// Provider used when the client configured none.
     pub provider: Option<ProviderConfig>,
+    /// Every provider a client can offer: those of the config file, then the known ones not named there.
+    pub providers: Vec<ProviderEntry>,
     /// Models offered in the session's model selector.
     pub models: Vec<String>,
     pub context_window: u64,
@@ -44,16 +48,92 @@ pub struct Config {
     pub mcp_problems: Vec<String>,
 }
 
+/// A provider a client can offer, with the keys found for it.
+#[derive(Debug, Clone)]
+pub struct ProviderEntry {
+    pub id: String,
+    pub name: String,
+    pub api: ApiType,
+    pub base_url: String,
+    /// The variable its key is read from.
+    pub api_key_env: Option<String>,
+    /// Models the config file lists for it; empty when the provider is to be asked.
+    pub models: Vec<String>,
+    /// Named in the config file rather than only known to codezal.
+    pub configured: bool,
+    /// Ready to call with the key saved in auth.json.
+    pub saved: Option<ProviderConfig>,
+    /// Ready to call with the key from the environment, or, for one of the config file, with none: a local
+    /// server may need no key.
+    pub env: Option<ProviderConfig>,
+}
+
+impl ProviderEntry {
+    /// The provider ready to call; a saved key wins over the environment's, since typing it was the later act.
+    pub fn ready(&self) -> Option<&ProviderConfig> {
+        self.saved.as_ref().or(self.env.as_ref())
+    }
+
+    /// The same provider with `key`.
+    pub fn with_key(&self, key: &str) -> ProviderConfig {
+        ProviderConfig::with_key(&self.id, self.api, &self.base_url, key)
+    }
+
+    /// Whether its environment variable holds a key.
+    pub fn env_has_key(&self) -> bool {
+        self.env.as_ref().is_some_and(|c| !c.headers.is_empty())
+    }
+}
+
+/// What earlier runs left in the home folder: saved keys and the model last picked.
+#[derive(Debug, Default)]
+pub struct Stored {
+    pub keys: BTreeMap<String, String>,
+    /// `provider::model`, as [`crate::qualify`] writes it.
+    pub last_model: Option<String>,
+}
+
+impl Stored {
+    pub fn load(home: &Path) -> Stored {
+        let last_model = std::fs::read_to_string(home.join("state.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("model")?.as_str().map(str::to_string));
+        Stored {
+            keys: crate::auth::load(home),
+            last_model,
+        }
+    }
+}
+
+/// Remembers the model picked last, for the next start.
+pub fn save_last_model(home: &Path, model: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let path = home.join("state.json");
+    let mut state = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    state["model"] = Value::String(model.into());
+    let tmp = home.join(format!(".state.json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, format!("{state:#}\n"))?;
+    std::fs::rename(&tmp, path)
+}
+
 /// The `thinking` levels: the effort levels Anthropic models take; OpenAI's APIs get the nearest they know.
 pub const THINKING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FileConfig {
+pub(crate) struct FileConfig {
     model: Option<String>,
     #[serde(default)]
     models: Vec<String>,
     provider: Option<FileProvider>,
+    /// More providers, by id; `provider` stays the default.
+    #[serde(default)]
+    providers: BTreeMap<String, FileProvider>,
     context_window: Option<u64>,
     max_output_tokens: Option<u32>,
     max_iterations: Option<u32>,
@@ -98,10 +178,15 @@ fn yes() -> bool {
 struct FileProvider {
     #[serde(default)]
     id: Option<String>,
+    /// Shown in clients; the id when missing.
+    name: Option<String>,
     api_type: String,
     base_url: String,
-    /// Name of the environment variable holding the key; the key itself never goes in the file.
+    /// Name of the environment variable holding the key; the key itself never goes in this file.
     api_key_env: Option<String>,
+    /// Models to offer for it. Under `providers` only; the top-level `models` belong to `provider`.
+    #[serde(default)]
+    models: Vec<String>,
 }
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
@@ -116,46 +201,81 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileConfig::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        Self::from_parts(home, file, &|k| {
-            std::env::var(k).ok().filter(|v| !v.is_empty())
-        })
-        .with_context(|| format!("in {}", path.display()))
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Self::from_parts_with(home, file, &env, &Stored::load(home))
+            .with_context(|| format!("in {}", path.display()))
     }
 
-    /// A misspelt `apiType` or `defaultMode` is an error rather than a guess: a wrong API sends requests the
-    /// server does not understand, and a misspelt `ask` would otherwise run commands without asking.
+    #[cfg(test)]
     fn from_parts(
         home: &Path,
         file: FileConfig,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Config> {
-        let (provider, provider_model) = match &file.provider {
-            Some(p) => {
-                let api = ApiType::from_acp(&p.api_type).with_context(|| {
-                    format!(
-                        "unknown provider apiType `{}`; use openai, _openai-responses or anthropic",
-                        p.api_type
-                    )
-                })?;
-                let key = p.api_key_env.as_deref().and_then(env);
-                let id = p.id.clone().unwrap_or_else(|| "default".into());
-                let cfg = match key {
-                    Some(k) => ProviderConfig::with_key(&id, api, &p.base_url, &k),
-                    None => ProviderConfig {
-                        id,
-                        api,
-                        base_url: p.base_url.trim_end_matches('/').into(),
-                        headers: Default::default(),
-                    },
-                };
-                (Some(cfg), None)
+        Self::from_parts_with(home, file, env, &Stored::default())
+    }
+
+    /// A misspelt `apiType` or `defaultMode` is an error rather than a guess: a wrong API sends requests the
+    /// server does not understand, and a misspelt `ask` would otherwise run commands without asking.
+    pub(crate) fn from_parts_with(
+        home: &Path,
+        file: FileConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+        stored: &Stored,
+    ) -> Result<Config> {
+        let mut providers = provider_entries(&file, env, &stored.keys)?;
+        // The default provider: the config file's, else one a key in the environment picks with its model.
+        let mut default: Option<(String, Option<String>)> = file
+            .provider
+            .as_ref()
+            .map(|p| (legacy_id(p), None))
+            .or_else(|| file.providers.keys().next().map(|id| (id.clone(), None)))
+            .or_else(|| {
+                crate::catalog::KNOWN.iter().find_map(|k| {
+                    let model = k.default_model?;
+                    providers
+                        .iter()
+                        .find(|p| p.id == k.id)?
+                        .env_has_key()
+                        .then(|| (k.id.to_string(), Some(model.to_string())))
+                })
+            })
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|p| p.saved.is_some())
+                    .map(|p| (p.id.clone(), None))
+            });
+        // The top-level `models` belong to `provider`, or without one to the provider the environment picked.
+        if file.provider.is_none() && !file.models.is_empty() {
+            if let Some(e) = default
+                .as_ref()
+                .and_then(|(id, _)| providers.iter_mut().find(|p| &p.id == id))
+            {
+                if e.models.is_empty() {
+                    e.models = file.models.clone();
+                }
             }
-            None => match provider_from_env(env) {
-                Some((cfg, model)) => (Some(cfg), Some(model)),
-                None => (None, None),
-            },
-        };
-        let model = env("CODEZAL_MODEL").or(file.model).or(provider_model);
+        }
+        let find = |id: &str| providers.iter().find(|p| p.id == id);
+        // The model picked last, if its provider can still be called; CODEZAL_MODEL is the stronger wish.
+        let mut last = None;
+        if env("CODEZAL_MODEL").is_none() {
+            if let Some((id, model)) = stored.last_model.as_deref().and_then(crate::split_model) {
+                if find(id).is_some_and(|p| p.ready().is_some()) {
+                    default = Some((id.to_string(), None));
+                    last = Some(model.to_string());
+                }
+            }
+        }
+        let provider = default
+            .as_ref()
+            .and_then(|(id, _)| find(id)?.ready().cloned());
+        let provider_model = default.and_then(|(_, m)| m);
+        let model = env("CODEZAL_MODEL")
+            .or(last)
+            .or(file.model)
+            .or(provider_model);
         let default_mode = match file.default_mode.as_deref() {
             Some(MODE_ASK) => MODE_ASK.to_string(),
             Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
@@ -179,6 +299,7 @@ impl Config {
             home: home.into(),
             model,
             provider,
+            providers,
             models: file.models,
             context_window: file.context_window.unwrap_or(200_000),
             max_output_tokens: file.max_output_tokens.unwrap_or(16_384),
@@ -307,34 +428,95 @@ fn expand(value: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String, S
     Ok(out)
 }
 
-/// The first well-known key found decides the provider, with a default model for it.
-fn provider_from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<(ProviderConfig, String)> {
-    if let Some(k) = env("ANTHROPIC_API_KEY") {
-        let base = env("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com".into());
-        return Some((
-            ProviderConfig::with_key("anthropic", ApiType::Anthropic, &base, &k),
-            "claude-sonnet-5-5".into(),
-        ));
+fn legacy_id(p: &FileProvider) -> String {
+    p.id.clone().unwrap_or_else(|| "default".into())
+}
+
+/// The providers of the config file (`provider` first, then `providers`), then the known ones it does not name,
+/// each with the keys found for it.
+fn provider_entries(
+    file: &FileConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    saved: &BTreeMap<String, String>,
+) -> Result<Vec<ProviderEntry>> {
+    let mut out: Vec<ProviderEntry> = Vec::new();
+    let legacy = file
+        .provider
+        .as_ref()
+        .map(|p| (legacy_id(p), p, file.models.clone()));
+    let named = file
+        .providers
+        .iter()
+        .map(|(id, p)| (p.id.clone().unwrap_or_else(|| id.clone()), p, Vec::new()));
+    for (id, p, mut models) in legacy.into_iter().chain(named) {
+        if out.iter().any(|e| e.id == id) {
+            continue;
+        }
+        let api = ApiType::from_acp(&p.api_type).with_context(|| {
+            format!(
+                "unknown provider apiType `{}`; use openai, _openai-responses or anthropic",
+                p.api_type
+            )
+        })?;
+        for m in &p.models {
+            if !models.contains(m) {
+                models.push(m.clone());
+            }
+        }
+        let known = crate::catalog::KNOWN.iter().find(|k| k.id == id);
+        let base_url = p.base_url.trim_end_matches('/').to_string();
+        let keyless = ProviderConfig {
+            id: id.clone(),
+            api,
+            base_url: base_url.clone(),
+            headers: Default::default(),
+        };
+        let env_cfg = match p.api_key_env.as_deref().and_then(env) {
+            Some(k) => ProviderConfig::with_key(&id, api, &base_url, &k),
+            None => keyless,
+        };
+        out.push(ProviderEntry {
+            name: p
+                .name
+                .clone()
+                .or_else(|| known.map(|k| k.name.to_string()))
+                .unwrap_or_else(|| id.clone()),
+            saved: saved
+                .get(&id)
+                .map(|k| ProviderConfig::with_key(&id, api, &base_url, k)),
+            env: Some(env_cfg),
+            id,
+            api,
+            base_url,
+            api_key_env: p.api_key_env.clone(),
+            models,
+            configured: true,
+        });
     }
-    if let Some(k) = env("OPENAI_API_KEY") {
-        let base = env("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into());
-        return Some((
-            ProviderConfig::with_key("openai", ApiType::Responses, &base, &k),
-            "gpt-5".into(),
-        ));
+    for k in crate::catalog::KNOWN {
+        if out.iter().any(|e| e.id == k.id) {
+            continue;
+        }
+        let base_url = k
+            .base_env
+            .and_then(env)
+            .unwrap_or_else(|| k.base_url.to_string());
+        let base_url = base_url.trim_end_matches('/').to_string();
+        out.push(ProviderEntry {
+            id: k.id.into(),
+            name: k.name.into(),
+            api: k.api,
+            saved: saved
+                .get(k.id)
+                .map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, key)),
+            env: env(k.env).map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, &key)),
+            base_url,
+            api_key_env: Some(k.env.into()),
+            models: Vec::new(),
+            configured: false,
+        });
     }
-    if let Some(k) = env("OPENROUTER_API_KEY") {
-        return Some((
-            ProviderConfig::with_key(
-                "openrouter",
-                ApiType::Chat,
-                "https://openrouter.ai/api/v1",
-                &k,
-            ),
-            "openrouter/auto".into(),
-        ));
-    }
-    None
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -494,5 +676,104 @@ mod tests {
         );
         let c = Config::from_parts(Path::new("/h"), file(r#"{"thinking":"high"}"#), &env).unwrap();
         assert_eq!(c.thinking.as_deref(), Some("high"));
+    }
+
+    fn stored(keys: &[(&str, &str)], last: Option<&str>) -> Stored {
+        Stored {
+            keys: keys
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            last_model: last.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_config_file_names_providers_before_the_known_ones_and_keeps_their_models() {
+        let env = |k: &str| (k == "OPENCODE_API_KEY").then(|| "env-key".to_string());
+        let file: FileConfig = serde_json::from_str(
+            r#"{"model":"kimi","models":["kimi","glm"],
+                "provider":{"id":"opencode-go","apiType":"openai","baseUrl":"http://go/v1","apiKeyEnv":"OPENCODE_API_KEY"},
+                "providers":{"local":{"name":"Local","apiType":"openai","baseUrl":"http://localhost:1/v1","models":["qwen"]}}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts_with(
+            Path::new("/h"),
+            file,
+            &env,
+            &stored(&[("deepseek", "saved-key")], None),
+        )
+        .unwrap();
+        let ids: Vec<_> = c.providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(&ids[..3], ["opencode-go", "local", "anthropic"]);
+        assert_eq!(ids.iter().filter(|i| **i == "opencode-go").count(), 1);
+        let go = &c.providers[0];
+        assert_eq!(go.name, "OpenCode Go");
+        assert_eq!(go.base_url, "http://go/v1");
+        assert_eq!(go.models, ["kimi", "glm"]);
+        assert!(go.env_has_key());
+        assert_eq!(c.provider.as_ref().unwrap().id, "opencode-go");
+        assert_eq!(c.model.as_deref(), Some("kimi"));
+        let local = &c.providers[1];
+        assert!(local.ready().is_some() && !local.env_has_key());
+        let deepseek = c.providers.iter().find(|p| p.id == "deepseek").unwrap();
+        assert_eq!(
+            deepseek.ready().unwrap().headers["Authorization"],
+            "Bearer saved-key"
+        );
+        let groq = c.providers.iter().find(|p| p.id == "groq").unwrap();
+        assert!(groq.ready().is_none());
+    }
+
+    #[test]
+    fn top_level_models_go_to_the_provider_the_environment_picked() {
+        let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "k".to_string());
+        let file: FileConfig = serde_json::from_str(r#"{"models":["m1","m2"]}"#).unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let openai = c.providers.iter().find(|p| p.id == "openai").unwrap();
+        assert_eq!(openai.models, ["m1", "m2"]);
+        assert_eq!(c.model.as_deref(), Some("gpt-5"));
+    }
+
+    #[test]
+    fn the_model_picked_last_wins_while_its_provider_can_be_called() {
+        let none = |_: &str| None;
+        let file = || -> FileConfig {
+            serde_json::from_str(r#"{"model":"kimi","models":["kimi"],"provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}}"#)
+                .unwrap()
+        };
+        let c = Config::from_parts_with(
+            Path::new("/h"),
+            file(),
+            &none,
+            &stored(&[("deepseek", "k")], Some("deepseek::deepseek-chat")),
+        )
+        .unwrap();
+        assert_eq!(c.provider.unwrap().id, "deepseek");
+        assert_eq!(c.model.as_deref(), Some("deepseek-chat"));
+        // The top-level models stay with the config's provider, not with the one picked last.
+        let deepseek = c.providers.iter().find(|p| p.id == "deepseek").unwrap();
+        assert!(deepseek.models.is_empty());
+        // No key for it any more: the config's choice stands.
+        let c = Config::from_parts_with(
+            Path::new("/h"),
+            file(),
+            &none,
+            &stored(&[], Some("deepseek::deepseek-chat")),
+        )
+        .unwrap();
+        assert_eq!(c.provider.unwrap().id, "go");
+        assert_eq!(c.model.as_deref(), Some("kimi"));
+        // CODEZAL_MODEL is asked for by name.
+        let env = |k: &str| (k == "CODEZAL_MODEL").then(|| "m".to_string());
+        let c = Config::from_parts_with(
+            Path::new("/h"),
+            file(),
+            &env,
+            &stored(&[("deepseek", "k")], Some("deepseek::deepseek-chat")),
+        )
+        .unwrap();
+        assert_eq!(c.provider.unwrap().id, "go");
+        assert_eq!(c.model.as_deref(), Some("m"));
     }
 }

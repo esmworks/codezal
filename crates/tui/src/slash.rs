@@ -16,6 +16,7 @@ const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("sessions", None, "find, open or delete a session"),
     ("load", Some("<id>"), "open a session by its id"),
     ("model", None, "choose the model; or /model <name>"),
+    ("providers", None, "connect a provider or forget its key"),
     (
         "mode",
         Some("ask|full-access"),

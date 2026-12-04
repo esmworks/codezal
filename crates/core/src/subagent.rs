@@ -262,9 +262,7 @@ impl Session {
         agent: Agent,
     ) -> Arc<Session> {
         let model = match &agent.model {
-            Some(m) if eng.config.models.contains(m) || eng.config.model.as_ref() == Some(m) => {
-                Some(m.clone())
-            }
+            Some(m) if eng.knows_model(m) => Some(m.clone()),
             Some(m) => {
                 tracing::warn!(
                     "agent `{}` asks for model `{m}`, which is not in the config's `models`; it uses the session's",

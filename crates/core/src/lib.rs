@@ -5,8 +5,11 @@
 //! way clients reach the engine, the TUI included.
 
 pub mod agents;
+pub mod auth;
+pub mod catalog;
 pub mod compact;
 pub mod config;
+pub mod connect;
 pub mod convert;
 pub mod folders;
 pub mod project_mcp;
@@ -15,12 +18,13 @@ pub mod server;
 pub mod session;
 pub mod subagent;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use codezal_exec::Reaper;
 use codezal_protocol::RpcError;
+use codezal_providers::models::ModelInfo;
 use codezal_providers::{make_provider, ApiType, Provider, ProviderConfig};
 use codezal_store::Store;
 
@@ -43,8 +47,28 @@ struct Providers {
     from_client: BTreeMap<String, ProviderConfig>,
     /// Id of the client provider in use: the one set last.
     active: Option<String>,
-    /// Model named with the active client provider (`_meta.model`).
+    /// Model named with the active client provider (`_meta.model`), or picked last in this run.
     model: Option<String>,
+    /// Keys typed into a client in this run, by provider id.
+    logged_in: BTreeMap<String, ProviderConfig>,
+    /// Providers whose saved key was removed in this run.
+    logged_out: BTreeSet<String>,
+    /// What each provider's endpoint listed in this run.
+    listed: BTreeMap<String, Vec<ModelInfo>>,
+}
+
+/// Separates a provider from a model in a model value: `opencode-go::glm-5.4`. Model ids hold `/` and `:`
+/// (`anthropic/claude-x:free`), so neither can be the separator.
+pub const MODEL_SEPARATOR: &str = "::";
+
+/// The provider and the model of a value naming both.
+pub fn split_model(value: &str) -> Option<(&str, &str)> {
+    let (p, m) = value.split_once(MODEL_SEPARATOR)?;
+    (!p.is_empty() && !m.is_empty()).then_some((p, m))
+}
+
+pub fn qualify(provider: &str, model: &str) -> String {
+    format!("{provider}{MODEL_SEPARATOR}{model}")
 }
 
 pub struct Engine {
@@ -141,43 +165,191 @@ impl Engine {
         out
     }
 
-    /// The provider client and model for a call; `session_model` is the session's own choice, if any.
+    /// The provider client and model for a call; `session_model` is the session's own choice, if any. A model
+    /// naming its provider goes to that provider; a bare one to the provider in use.
     pub fn resolve(
         &self,
         session_model: Option<&str>,
     ) -> Result<(Arc<dyn Provider>, String), RpcError> {
-        let (cfg, client_model) = {
-            let p = self
-                .providers
-                .read()
-                .map_err(|_| RpcError::internal("provider lock poisoned"))?;
-            match p.active.as_ref().and_then(|id| p.from_client.get(id)) {
-                Some(c) => (Some(c.clone()), p.model.clone()),
-                None => (self.config.provider.clone(), None),
-            }
-        };
-        let Some(cfg) = cfg else {
-            return Err(RpcError::auth_required(
-                "no_provider",
-                "no model provider is configured: send providers/set, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or \
-                 OPENROUTER_API_KEY",
-            ));
-        };
         let model = session_model
             .map(str::to_string)
-            .or(client_model)
-            .or_else(|| self.config.model.clone())
+            .or_else(|| self.default_model())
             .ok_or_else(|| {
                 RpcError::invalid_request(
                     "no model is selected: set CODEZAL_MODEL or the model option",
                 )
             })?;
+        let (id, model) = match split_model(&model) {
+            Some((p, m)) => (Some(p.to_string()), m.to_string()),
+            None => (self.active_provider(), model),
+        };
+        let Some(id) = id else {
+            return Err(RpcError::auth_required(
+                "no_provider",
+                "no model provider is configured: connect one with /model in codezal, send providers/set, or set \
+                 ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY",
+            ));
+        };
+        let cfg = self.ready(&id).ok_or_else(|| {
+            RpcError::auth_required(
+                "no_provider",
+                format!("provider `{id}` has no key: connect it with /model in codezal, or set its variable"),
+            )
+        })?;
         Ok((make_provider(cfg, self.http.clone()), model))
     }
 
+    /// The model new sessions use, naming its provider when one is in use.
     pub fn default_model(&self) -> Option<String> {
         let from_client = self.providers.read().ok().and_then(|p| p.model.clone());
-        from_client.or_else(|| self.config.model.clone())
+        let model = from_client.or_else(|| self.config.model.clone())?;
+        if split_model(&model).is_some() {
+            return Some(model);
+        }
+        Some(match self.active_provider() {
+            Some(id) => qualify(&id, &model),
+            None => model,
+        })
+    }
+
+    /// The provider a bare model goes to: the one the client set or picked last, else the config's.
+    pub fn active_provider(&self) -> Option<String> {
+        let picked = self.providers.read().ok().and_then(|p| p.active.clone());
+        picked.or_else(|| self.config.provider.as_ref().map(|c| c.id.clone()))
+    }
+
+    /// Provider `id` ready to call, with the key that counts now: one a client set, one typed in this run, the
+    /// saved one, then the environment's.
+    pub fn ready(&self, id: &str) -> Option<ProviderConfig> {
+        let p = self.providers.read().ok()?;
+        if let Some(c) = p.from_client.get(id).or_else(|| p.logged_in.get(id)) {
+            return Some(c.clone());
+        }
+        let entry = self.config.providers.iter().find(|e| e.id == id)?;
+        if p.logged_out.contains(id) {
+            entry.env.clone()
+        } else {
+            entry.ready().cloned()
+        }
+    }
+
+    /// Where provider `id`'s key comes from: `client`, `saved`, `env`, `none` (a configured provider that
+    /// needs none, or whose variable is unset), or `None` when it cannot be called.
+    pub fn key_source(&self, id: &str) -> Option<&'static str> {
+        let p = self.providers.read().ok()?;
+        if p.from_client.contains_key(id) {
+            return Some("client");
+        }
+        if p.logged_in.contains_key(id) {
+            return Some("saved");
+        }
+        let entry = self.config.providers.iter().find(|e| e.id == id)?;
+        if entry.saved.is_some() && !p.logged_out.contains(id) {
+            Some("saved")
+        } else if entry.env_has_key() {
+            Some("env")
+        } else if entry.env.is_some() {
+            Some("none")
+        } else {
+            None
+        }
+    }
+
+    /// Whether provider `id` counts as connected: it has a key, needs none, or is the one in use. One whose
+    /// variable is unset is still called when it is in use, as before, but not offered or asked for models.
+    pub fn connected(&self, id: &str) -> bool {
+        match self.key_source(id) {
+            Some("client" | "saved" | "env") => true,
+            Some(_) => {
+                let entry = self.config.providers.iter().find(|e| e.id == id);
+                entry.is_some_and(|e| e.api_key_env.is_none())
+                    || self.active_provider().as_deref() == Some(id)
+            }
+            None => false,
+        }
+    }
+
+    /// Uses `cfg`, with a key typed into a client, for its provider from now on.
+    pub fn log_in(&self, cfg: ProviderConfig, models: Option<Vec<ModelInfo>>) {
+        if let Ok(mut p) = self.providers.write() {
+            p.logged_out.remove(&cfg.id);
+            if let Some(m) = models {
+                p.listed.insert(cfg.id.clone(), m);
+            }
+            p.logged_in.insert(cfg.id.clone(), cfg);
+        }
+    }
+
+    /// Stops using the key saved for `id` in this run.
+    pub fn log_out(&self, id: &str) {
+        if let Ok(mut p) = self.providers.write() {
+            p.logged_in.remove(id);
+            p.logged_out.insert(id.to_string());
+            p.listed.remove(id);
+        }
+    }
+
+    pub fn listed(&self, id: &str) -> Option<Vec<ModelInfo>> {
+        self.providers.read().ok()?.listed.get(id).cloned()
+    }
+
+    pub fn set_listed(&self, id: &str, models: Vec<ModelInfo>) {
+        if let Ok(mut p) = self.providers.write() {
+            p.listed.insert(id.to_string(), models);
+        }
+    }
+
+    /// The models the config file lists for provider `id`.
+    pub fn configured_models(&self, id: &str) -> Vec<String> {
+        let entry = self.config.providers.iter().find(|e| e.id == id);
+        entry.map(|e| e.models.clone()).unwrap_or_default()
+    }
+
+    /// The models known for provider `id` without asking it: those of the config file, else those it listed.
+    pub fn known_models(&self, id: &str) -> Vec<String> {
+        let models = self.configured_models(id);
+        if !models.is_empty() {
+            return models;
+        }
+        self.listed(id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// Whether `value` names a model that can be used: one naming a provider that can be called, or a bare one
+    /// the config or the provider in use offers.
+    pub fn knows_model(&self, value: &str) -> bool {
+        if let Some((p, _)) = split_model(value) {
+            return self.ready(p).is_some();
+        }
+        self.config.models.iter().any(|m| m == value)
+            || self.config.model.as_deref() == Some(value)
+            || self
+                .active_provider()
+                .is_some_and(|id| self.known_models(&id).iter().any(|m| m == value))
+    }
+
+    /// Makes `value`'s provider the one in use and its model the default, now and at the next start.
+    pub fn remember_model(&self, value: &str) {
+        let value = match split_model(value) {
+            Some(_) => value.to_string(),
+            None => match self.active_provider() {
+                Some(id) => qualify(&id, value),
+                None => return,
+            },
+        };
+        let Some((id, model)) = split_model(&value) else {
+            return;
+        };
+        if let Ok(mut p) = self.providers.write() {
+            p.active = Some(id.to_string());
+            p.model = Some(model.to_string());
+        }
+        if let Err(e) = config::save_last_model(self.home(), &value) {
+            tracing::warn!("cannot remember the model: {e}");
+        }
     }
 
     /// Cancels every running turn; used when the client goes away.
@@ -189,5 +361,60 @@ impl Engine {
 
     pub fn home(&self) -> &Path {
         &self.config.home
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{FileConfig, Stored};
+
+    fn engine(home: &Path, json: &str, keys: &[(&str, &str)]) -> Arc<Engine> {
+        let env = |k: &str| (k == "GROQ_API_KEY").then(|| "env-key".to_string());
+        let file: FileConfig = serde_json::from_str(json).unwrap();
+        let stored = Stored {
+            keys: keys
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            last_model: None,
+        };
+        let config = Config::from_parts_with(home, file, &env, &stored).unwrap();
+        Engine::new(config, None).unwrap()
+    }
+
+    #[test]
+    fn a_model_naming_its_provider_goes_there_and_a_bare_one_to_the_provider_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            dir.path(),
+            r#"{"model":"kimi","provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}}"#,
+            &[("groq", "saved-key")],
+        );
+        assert_eq!(e.default_model().as_deref(), Some("go::kimi"));
+        let (_, m) = e.resolve(None).unwrap();
+        assert_eq!(m, "kimi");
+        let (_, m) = e.resolve(Some("groq::llama/x:free")).unwrap();
+        assert_eq!(m, "llama/x:free");
+        assert_eq!(e.key_source("groq"), Some("saved"));
+        assert!(e.resolve(Some("deepseek::chat")).is_err());
+        assert!(e.knows_model("groq::anything"));
+        assert!(!e.knows_model("deepseek::chat"));
+
+        // Picking a model moves the default there, also for the next start.
+        e.remember_model("groq::llama");
+        assert_eq!(e.default_model().as_deref(), Some("groq::llama"));
+        assert_eq!(
+            Stored::load(dir.path()).last_model.as_deref(),
+            Some("groq::llama")
+        );
+
+        // Without the saved key the environment's is used.
+        e.log_out("groq");
+        assert_eq!(e.key_source("groq"), Some("env"));
+        assert_eq!(
+            e.ready("groq").unwrap().headers["Authorization"],
+            "Bearer env-key"
+        );
     }
 }

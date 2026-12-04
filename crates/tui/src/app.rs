@@ -11,8 +11,8 @@ use codezal_protocol::{
     RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 use serde_json::{json, Value};
@@ -90,6 +90,29 @@ enum Done {
     /// Sessions for the picker: of every folder, or of this one.
     Listed(bool, Result<Value, RpcError>),
     Deleted(String, Result<Value, RpcError>),
+    /// Models of the connected providers, or of the one named.
+    Models(Option<String>, Result<Value, RpcError>),
+    Providers(Result<Value, RpcError>),
+    /// The answer to a key typed for a provider.
+    LoggedIn(String, Result<Value, RpcError>),
+    LoggedOut(String, Result<Value, RpcError>),
+}
+
+/// Codezal's own methods for connecting providers.
+mod connect {
+    pub const PROVIDERS: &str = "_codezal/providers";
+    pub const LOGIN: &str = "_codezal/providers/login";
+    pub const LOGOUT: &str = "_codezal/providers/logout";
+    pub const MODELS: &str = "_codezal/models";
+}
+
+/// The model of a model value, which may name its provider first (`provider::model`).
+pub fn model_label(value: &str) -> &str {
+    value.split_once("::").map_or(value, |(_, m)| m)
+}
+
+fn model_provider(value: &str) -> Option<&str> {
+    value.split_once("::").map(|(p, _)| p)
 }
 
 pub struct App {
@@ -140,8 +163,12 @@ pub struct App {
     pub copied: std::cell::RefCell<Option<String>>,
     /// A short note in the input's border, and when it goes away.
     pub flash: Option<(String, tokio::time::Instant)>,
-    /// Models the agent offers, from its `configOptions`.
-    pub models: Vec<String>,
+    /// Models the agent offers, from its `configOptions`: the value to send and the name to show.
+    pub models: Vec<(String, String)>,
+    /// The last list of providers the agent sent, for the names and variables the key field shows.
+    providers: Vec<Value>,
+    /// Where the agent keeps typed keys.
+    auth_file: Option<String>,
     /// Open pickers, the one on screen last.
     pub picker: Vec<crate::picker::Screen>,
     quit: bool,
@@ -152,7 +179,7 @@ pub struct App {
 
 pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
 wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output · drag to copy text\n\
-/ lists commands · /sessions  find a session · /model  choose a model · /new · /mode ask|full-access · /quit";
+/ lists commands · /sessions  find a session · /model  models and providers · /new · /mode ask|full-access · /quit";
 
 pub async fn run(opts: Options) -> Result<()> {
     let (client, mut events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
@@ -193,6 +220,8 @@ pub async fn run(opts: Options) -> Result<()> {
         flash: None,
         commands: Vec::new(),
         models: Vec::new(),
+        providers: Vec::new(),
+        auth_file: None,
         picker: Vec::new(),
         quit: false,
         agent_gone: false,
@@ -218,7 +247,10 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut terminal = ratatui::init();
     // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection, so the TUI
     // selects and copies what you drag over itself; most terminals still select with Shift (or Option) held.
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+    // A paste arrives whole, so its newlines do not send the message and a key pasted into the key field
+    // reaches only that field.
+    let _ =
+        ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
     // Frames are drawn at most every MIN_FRAME. A fast stream sends many small updates; all that arrive between
     // two frames are applied first and drawn once. Keys are drawn at once, so typing never waits for a frame.
     let mut last_draw: Option<tokio::time::Instant> = None;
@@ -278,7 +310,11 @@ pub async fn run(opts: Options) -> Result<()> {
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
     ratatui::restore();
     if let Some(s) = &app.session {
         if app.busy {
@@ -398,8 +434,15 @@ impl App {
                     if let Some(list) = o.get("options").and_then(Value::as_array) {
                         self.models = list
                             .iter()
-                            .filter_map(|m| m.get("value").and_then(Value::as_str))
-                            .map(str::to_string)
+                            .filter_map(|m| {
+                                let value = m.get("value")?.as_str()?.to_string();
+                                let name = m
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(model_label(&value))
+                                    .to_string();
+                                Some((value, name))
+                            })
                             .collect();
                     }
                 }
@@ -453,7 +496,7 @@ impl App {
         {
             Ok(v) => {
                 self.apply_state(&v);
-                self.info(format!("model: {}", self.model));
+                self.info(format!("model: {}", model_label(&self.model)));
             }
             Err(e) => self.error(error_text(&e)),
         }
@@ -578,9 +621,10 @@ impl App {
                     Err(e) => self.error(error_text(&e)),
                 }
             }
+            "/providers" | "/login" => self.open_providers(),
             "/model" => {
                 if arg.is_empty() {
-                    self.open_models();
+                    self.open_models(None);
                 } else {
                     self.set_model(arg).await;
                 }
@@ -602,25 +646,169 @@ impl App {
         }
     }
 
-    fn open_models(&mut self) {
-        let mut models = self.models.clone();
-        if !self.model.is_empty() && !models.contains(&self.model) {
-            models.insert(0, self.model.clone());
+    /// Opens the model picker: of every connected provider, or of `provider` alone. It shows what the session
+    /// already offers at once and fills in what the providers list when they answer.
+    fn open_models(&mut self, provider: Option<String>) {
+        use crate::picker::{Kind, Row, Screen};
+        let title = match &provider {
+            Some(id) => format!("Models · {}", self.provider_name(id)),
+            None => "Models".to_string(),
+        };
+        let mut screen = Screen::new(Kind::Model, title);
+        screen.provider = provider.clone();
+        let mut known = self.models.clone();
+        if !self.model.is_empty() && !known.iter().any(|(v, _)| *v == self.model) {
+            known.insert(
+                0,
+                (self.model.clone(), model_label(&self.model).to_string()),
+            );
         }
-        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Model, "Models");
-        screen.set_rows(
-            models
-                .into_iter()
-                .map(|m| crate::picker::Row {
-                    current: m == self.model,
-                    title: m.clone(),
-                    id: m,
-                    detail: String::new(),
-                    group: String::new(),
-                })
-                .collect(),
-        );
+        let rows: Vec<Row> = known
+            .into_iter()
+            .filter(|(v, _)| provider.is_none() || model_provider(v) == provider.as_deref())
+            .map(|(value, _)| Row {
+                current: value == self.model,
+                title: model_label(&value).to_string(),
+                group: model_provider(&value)
+                    .map(|p| self.provider_name(p))
+                    .unwrap_or_default(),
+                detail: String::new(),
+                deletable: false,
+                id: value,
+            })
+            .collect();
+        screen.set_rows(rows);
+        screen.loading = true;
+        screen.info = Some("asking the providers for their models…".into());
         self.picker.push(screen);
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        let params = match &provider {
+            Some(id) => json!({"providerId": id}),
+            None => json!({}),
+        };
+        tokio::spawn(async move {
+            let r = client.request(connect::MODELS, params).await;
+            let _ = tx.send(Done::Models(provider, r));
+        });
+    }
+
+    /// Rows for the model picker from a `_codezal/models` answer, and what went wrong asking each provider.
+    fn model_rows(&self, v: &Value) -> (Vec<crate::picker::Row>, Vec<String>) {
+        let mut rows = Vec::new();
+        let mut problems = Vec::new();
+        for p in v["providers"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let name = p["name"].as_str().unwrap_or_default().to_string();
+            if let Some(e) = p["error"].as_str() {
+                problems.push(format!("{name}: {e}"));
+            }
+            for m in p["models"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let Some(value) = m["value"].as_str() else {
+                    continue;
+                };
+                rows.push(crate::picker::Row {
+                    id: value.to_string(),
+                    title: m["id"].as_str().unwrap_or(model_label(value)).to_string(),
+                    detail: m["name"].as_str().unwrap_or_default().to_string(),
+                    group: name.clone(),
+                    current: value == self.model,
+                    deletable: false,
+                });
+            }
+        }
+        (rows, problems)
+    }
+
+    /// What the agent calls provider `id`.
+    fn provider_name(&self, id: &str) -> String {
+        self.providers
+            .iter()
+            .find(|p| p["providerId"] == id)
+            .and_then(|p| p["name"].as_str())
+            .unwrap_or(id)
+            .to_string()
+    }
+
+    fn open_providers(&mut self) {
+        self.picker.push(crate::picker::Screen::new(
+            crate::picker::Kind::Providers,
+            "Providers",
+        ));
+        self.list_providers();
+    }
+
+    fn list_providers(&self) {
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client.request(connect::PROVIDERS, json!({})).await;
+            let _ = tx.send(Done::Providers(r));
+        });
+    }
+
+    fn provider_rows(&self) -> Vec<crate::picker::Row> {
+        let mut rows: Vec<crate::picker::Row> = self
+            .providers
+            .iter()
+            .filter_map(|p| {
+                let id = p["providerId"].as_str()?.to_string();
+                let var = p["envVar"].as_str();
+                let (connected, detail) = match (p["key"].as_str(), var) {
+                    (Some("saved"), _) => (true, "✓ key saved".to_string()),
+                    (Some("env"), Some(var)) => (true, format!("✓ ${var}")),
+                    (Some("client"), _) => (true, "✓ set by the client".to_string()),
+                    (Some("none"), None) => (true, "✓ no key needed".to_string()),
+                    (Some("none"), Some(var)) => (false, format!("${var} is not set")),
+                    _ => (false, String::new()),
+                };
+                Some(crate::picker::Row {
+                    title: p["name"].as_str().unwrap_or(&id).to_string(),
+                    detail,
+                    group: if connected {
+                        "Connected"
+                    } else {
+                        "Not connected"
+                    }
+                    .to_string(),
+                    current: p["active"].as_bool().unwrap_or(false),
+                    deletable: p["key"] == "saved",
+                    id,
+                })
+            })
+            .collect();
+        // Connected ones first, each group in the agent's order.
+        rows.sort_by_key(|r| r.group != "Connected");
+        rows
+    }
+
+    /// Asks for provider `id`'s key.
+    fn open_key(&mut self, id: &str) {
+        let name = self.provider_name(id);
+        let file = self.auth_file.as_deref().unwrap_or("auth.json");
+        let mut prompt = vec![
+            format!("Paste or type the API key for {name}."),
+            format!("It is checked with {name} before it is kept,"),
+            format!(
+                "in {}, which only you can read.",
+                crate::view::home_relative(file)
+            ),
+        ];
+        if let Some(var) = self
+            .providers
+            .iter()
+            .find(|p| p["providerId"] == id)
+            .and_then(|p| p["envVar"].as_str())
+        {
+            prompt.push(format!("Or set ${var} in your shell instead."));
+        }
+        self.picker
+            .push(crate::picker::Screen::key_field(id, &name, prompt));
     }
 
     /// Opens the session picker, or switches the open one between this folder and all of them.
@@ -676,8 +864,10 @@ impl App {
                     .map(|t| (now.date_naive() - t.date_naive()).num_days())
                     .map(crate::picker::day_group)
                     .unwrap_or("Earlier");
+                let current = self.session.as_deref() == Some(id.as_str());
                 Some(crate::picker::Row {
-                    current: self.session.as_deref() == Some(id.as_str()),
+                    current,
+                    deletable: !current,
                     title: s["title"].as_str().unwrap_or("(untitled)").to_string(),
                     id,
                     detail,
@@ -709,6 +899,15 @@ impl App {
                     self.open_sessions(!all);
                 }
             }
+            Action::Delete(id) if kind == Kind::Providers => {
+                let (client, tx) = (self.client.clone(), self.done_tx.clone());
+                tokio::spawn(async move {
+                    let r = client
+                        .request(connect::LOGOUT, json!({"providerId": id}))
+                        .await;
+                    let _ = tx.send(Done::LoggedOut(id, r));
+                });
+            }
             Action::Delete(id) => {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
@@ -716,6 +915,39 @@ impl App {
                         .request(method::SESSION_DELETE, json!({"sessionId": id}))
                         .await;
                     let _ = tx.send(Done::Deleted(id, r));
+                });
+            }
+            Action::Providers => self.open_providers(),
+            Action::NewKey(id) => self.open_key(&id),
+            Action::Typed(model) => {
+                // A typed model goes to the provider of the list, else to the one in use.
+                let provider = top
+                    .provider
+                    .clone()
+                    .or_else(|| model_provider(&self.model).map(str::to_string));
+                let value = match provider {
+                    Some(p) if !model.contains("::") => format!("{p}::{model}"),
+                    _ => model,
+                };
+                self.picker.clear();
+                self.set_model(value).await;
+            }
+            Action::Submit(key) => {
+                let Some(id) = top.provider.clone() else {
+                    return;
+                };
+                top.loading = true;
+                top.note = None;
+                top.info = Some(format!(
+                    "checking the key with {}…",
+                    top.title.trim_end_matches(" key")
+                ));
+                let (client, tx) = (self.client.clone(), self.done_tx.clone());
+                tokio::spawn(async move {
+                    let r = client
+                        .request(connect::LOGIN, json!({"providerId": id, "apiKey": key}))
+                        .await;
+                    let _ = tx.send(Done::LoggedIn(id, r));
                 });
             }
             Action::Pick(id) => match kind {
@@ -731,6 +963,15 @@ impl App {
                         self.load(id);
                     }
                 }
+                Kind::Providers => {
+                    let connected = top.selected_row().is_some_and(|r| r.group == "Connected");
+                    if connected {
+                        self.open_models(Some(id));
+                    } else {
+                        self.open_key(&id);
+                    }
+                }
+                Kind::Key => {}
             },
         }
     }
@@ -780,6 +1021,19 @@ impl App {
         }
         if let TermEvent::Resize(..) = ev {
             self.selection = None;
+            return;
+        }
+        if let TermEvent::Paste(text) = &ev {
+            if self.permission.is_some() {
+                return;
+            }
+            if let Some(top) = self.picker.last_mut() {
+                top.paste(text);
+            } else {
+                for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
+                    self.insert(c);
+                }
+            }
             return;
         }
         let TermEvent::Key(key) = ev else { return };
@@ -1046,6 +1300,112 @@ impl App {
                     (Err(e), Some(top)) => top.note = Some(error_text(&e)),
                     (Err(e), None) => self.error(error_text(&e)),
                 }
+            }
+            Done::Models(provider, r) => {
+                let answer = r.as_ref().ok().map(|v| self.model_rows(v));
+                let Some(top) = self
+                    .picker
+                    .last_mut()
+                    .filter(|t| t.kind == crate::picker::Kind::Model && t.provider == provider)
+                else {
+                    return;
+                };
+                top.loading = false;
+                top.info = None;
+                match (answer, r) {
+                    (Some((rows, problems)), _) => {
+                        top.replace_rows(rows);
+                        if !problems.is_empty() {
+                            top.note = Some(problems.join(" · "));
+                        }
+                    }
+                    (None, Err(e)) => top.note = Some(error_text(&e)),
+                    (None, Ok(_)) => {}
+                }
+            }
+            Done::Providers(r) => match r {
+                Ok(v) => {
+                    self.providers = v["providers"].as_array().cloned().unwrap_or_default();
+                    if let Some(f) = v["authFile"].as_str() {
+                        self.auth_file = Some(f.to_string());
+                    }
+                    let rows = self.provider_rows();
+                    for s in self
+                        .picker
+                        .iter_mut()
+                        .filter(|s| s.kind == crate::picker::Kind::Providers)
+                    {
+                        if s.loading {
+                            s.set_rows(rows.clone());
+                        } else {
+                            s.replace_rows(rows.clone());
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Some(top) = self.picker.last_mut() {
+                        top.loading = false;
+                        top.note = Some(error_text(&e));
+                    }
+                }
+            },
+            Done::LoggedIn(id, r) => {
+                let at = self.picker.iter().rposition(|s| {
+                    s.kind == crate::picker::Kind::Key && s.provider.as_deref() == Some(id.as_str())
+                });
+                let Some(at) = at else {
+                    return;
+                };
+                match r {
+                    Err(e) => {
+                        let s = &mut self.picker[at];
+                        s.loading = false;
+                        s.info = None;
+                        // The agent's own words, without the protocol's name for the error.
+                        s.note = Some(
+                            e.data
+                                .as_ref()
+                                .and_then(|d| d["details"].as_str())
+                                .map_or_else(|| error_text(&e), str::to_string),
+                        );
+                    }
+                    Ok(v) => {
+                        // The key field goes, and the key with it; its provider's models take its place.
+                        self.picker.truncate(at);
+                        self.list_providers();
+                        let mut screen = crate::picker::Screen::new(
+                            crate::picker::Kind::Model,
+                            format!("Models · {}", self.provider_name(&id)),
+                        );
+                        screen.provider = Some(id.clone());
+                        let wrapped = json!({"providers": [{
+                            "name": self.provider_name(&id),
+                            "models": v["models"].clone(),
+                        }]});
+                        screen.set_rows(self.model_rows(&wrapped).0);
+                        screen.info = Some(match v["warning"].as_str() {
+                            Some(w) => format!("key kept, but {w}"),
+                            None => "key checked and saved · choose a model".to_string(),
+                        });
+                        self.picker.push(screen);
+                    }
+                }
+            }
+            Done::LoggedOut(id, r) => {
+                match r {
+                    Ok(_) => {
+                        let name = self.provider_name(&id);
+                        if let Some(top) = self.picker.last_mut() {
+                            top.info = Some(format!("forgot the key saved for {name}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(top) = self.picker.last_mut() {
+                            top.note = Some(error_text(&e));
+                        }
+                    }
+                }
+                self.list_providers();
             }
         }
     }

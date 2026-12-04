@@ -549,7 +549,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(read) = app.cache_read {
         left.push(cache_label(read, app.tokens.0));
     }
-    let right: Vec<&str> = [app.model.as_str(), app.mode.as_str()]
+    let right: Vec<&str> = [crate::app::model_label(&app.model), app.mode.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect();
@@ -695,7 +695,11 @@ fn draw_picker(
     let room = (area.height as usize * 7 / 10)
         .saturating_sub(chrome)
         .max(3);
-    let list_rows = lines.len().clamp(1, room);
+    let list_rows = if s.kind == Kind::Key {
+        s.prompt.len().max(1)
+    } else {
+        lines.len().clamp(1, room)
+    };
     rows_drawn.set(list_rows);
     let width = area.width.saturating_sub(4).min(84);
     let height = ((list_rows + chrome) as u16).min(area.height);
@@ -717,6 +721,10 @@ fn draw_picker(
     }
 
     let search = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
+    if s.kind == Kind::Key {
+        draw_key_field(f, inner, s);
+        return;
+    }
     if s.query.is_empty() {
         Paragraph::new(Line::styled("Type to search", dim)).render(search, f.buffer_mut());
     } else {
@@ -742,6 +750,8 @@ fn draw_picker(
             "nothing matches"
         } else if s.kind == (Kind::Sessions { all: false }) {
             "no sessions in this folder · Tab lists all folders"
+        } else if s.kind == Kind::Model {
+            "no models listed · type a model id and press Enter"
         } else {
             "nothing here yet"
         };
@@ -788,11 +798,23 @@ fn draw_picker(
 
     let last = Rect::new(inner.x + 1, inner.y + inner.height - 1, inner.width - 2, 1);
     let line = if let Some(note) = &s.note {
-        Line::styled(note.clone(), Style::default().fg(Color::Red))
-    } else if s.confirm.is_some() {
         Line::styled(
-            "Ctrl+D again deletes this session for good · any other key keeps it",
+            cut(note, last.width as usize),
             Style::default().fg(Color::Red),
+        )
+    } else if s.confirm.is_some() {
+        let what = match s.kind {
+            Kind::Providers => "forgets the saved key",
+            _ => "deletes this session for good",
+        };
+        Line::styled(
+            format!("Ctrl+D again {what} · any other key keeps it"),
+            Style::default().fg(Color::Red),
+        )
+    } else if let Some(info) = &s.info {
+        Line::styled(
+            cut(info, last.width as usize),
+            Style::default().fg(Color::Yellow),
         )
     } else {
         let mut hints = s.hints();
@@ -800,6 +822,60 @@ fn draw_picker(
             hints = format!("{}/{} · {hints}", s.selected + 1, shown.len());
         }
         Line::styled(hints, dim)
+    };
+    Paragraph::new(line).render(last, f.buffer_mut());
+}
+
+/// The key field: the key as dots, never as itself, so neither the screen nor a drag-copy of it holds the key.
+fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
+    let typed = s.secret.chars().count();
+    let label = "API key  ";
+    let count = if typed > 0 {
+        format!("  {typed} characters")
+    } else {
+        String::new()
+    };
+    let room = (field.width as usize).saturating_sub(label.len() + count.len() + 1);
+    let dots = "•".repeat(typed.min(room));
+    let mut spans = vec![Span::styled(label, dim)];
+    if typed == 0 {
+        spans.push(Span::styled("paste or type it here", dim));
+    } else {
+        spans.push(Span::raw(dots.clone()));
+        spans.push(Span::styled(count, dim));
+    }
+    Paragraph::new(Line::from(spans)).render(field, f.buffer_mut());
+    if !s.loading {
+        let at = (label.len() + dots.chars().count()) as u16;
+        f.set_cursor_position(Position::new(
+            field.x + at.min(field.width.saturating_sub(1)),
+            field.y,
+        ));
+    }
+    for (n, line) in s.prompt.iter().enumerate() {
+        let y = inner.y + 2 + n as u16;
+        if y >= inner.y + inner.height - 1 {
+            break;
+        }
+        let row = Rect::new(inner.x + 1, y, inner.width - 2, 1);
+        Paragraph::new(Line::styled(cut(line, row.width as usize), dim))
+            .render(row, f.buffer_mut());
+    }
+    let last = Rect::new(inner.x + 1, inner.y + inner.height - 1, inner.width - 2, 1);
+    let line = if let Some(note) = &s.note {
+        Line::styled(
+            cut(note, last.width as usize),
+            Style::default().fg(Color::Red),
+        )
+    } else if let Some(info) = &s.info {
+        Line::styled(
+            cut(info, last.width as usize),
+            Style::default().fg(Color::Yellow),
+        )
+    } else {
+        Line::styled(s.hints(), dim)
     };
     Paragraph::new(line).render(last, f.buffer_mut());
 }
@@ -881,6 +957,42 @@ fn permission_keys(always: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    fn render_picker(stack: &[crate::picker::Screen]) -> String {
+        let backend = ratatui::backend::TestBackend::new(90, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let rows = std::cell::Cell::new(0);
+        terminal
+            .draw(|f| draw_picker(f, f.area(), stack, &rows))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_key_field_shows_dots_and_never_the_key() {
+        use crate::picker::{Kind, Screen};
+        let providers = Screen::new(Kind::Providers, "Providers");
+        let mut key = Screen::key_field(
+            "deepseek",
+            "DeepSeek",
+            vec!["Paste or type the API key for DeepSeek.".into()],
+        );
+        key.paste("sk-secret-4242\n");
+        let screen = render_picker(&[providers, key]);
+        assert!(!screen.contains("secret"), "{screen}");
+        assert!(!screen.contains("4242"), "{screen}");
+        assert!(screen.contains("••••••••••••••  14 characters"), "{screen}");
+        assert!(screen.contains("Providers › DeepSeek key"), "{screen}");
+        assert!(screen.contains("Enter check and save"), "{screen}");
+    }
+
     #[test]
     fn the_command_list_sits_above_the_input_with_the_selection_marked() {
         let agent: Vec<(String, String)> = (0..10)
@@ -890,7 +1002,7 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 60, 20));
         let main = Rect::new(0, 0, 60, 16);
         let input = Rect::new(0, 16, 60, 3);
-        draw_menu(&mut buf, main, input, &items, 9, 2);
+        draw_menu(&mut buf, main, input, &items, 10, 3);
         let row = |y: u16| -> String {
             (0..60)
                 .map(|x| buf[(x, y)].symbol().to_string())
@@ -899,9 +1011,9 @@ mod tests {
                 .to_string()
         };
         // Eight rows and a count, ending on the row above the input.
-        assert_eq!(row(15), format!("   (10/{})", items.len()));
+        assert_eq!(row(15), format!("   (11/{})", items.len()));
         assert!(row(14).starts_with(" › /skill:s2"), "{}", row(14));
-        assert!(row(7).starts_with("   /load <id>"), "{}", row(7));
+        assert!(row(7).starts_with("   /model"), "{}", row(7));
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, palette().user);

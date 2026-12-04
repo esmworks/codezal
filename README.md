@@ -35,9 +35,10 @@ codezal acp                           # ACP on stdin/stdout, for editors and oth
 ```
 
 In the terminal UI, Enter sends a message. While the agent is working, Enter adds your message to the running turn
-(the agent stops its current answer and reads it) and Esc stops the turn. `/sessions` lists earlier sessions in this
-folder and `/load <n>` opens one; `/new`, `/mode`, `/model` and `/help` do what they say. Answers are drawn as
-Markdown.
+(the agent stops its current answer and reads it) and Esc stops the turn. A `/` lists the commands. `/sessions`
+finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
+(or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. Answers are
+drawn as Markdown.
 
 ## Models and providers
 
@@ -46,16 +47,26 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
 
 1. A provider an ACP client sets with `providers/set` (`apiType` `openai` for Chat Completions,
    `_openai-responses` for Responses, `anthropic` for Messages; `_meta.model` names the model).
-2. `provider` in `~/.codezal/config.json`.
-3. The first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `OPENROUTER_API_KEY` that is set.
+2. The model picked last in the terminal UI, while its provider still has a key.
+3. `provider` in `~/.codezal/config.json`.
+4. The first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `OPENROUTER_API_KEY` that is set.
 
-`CODEZAL_MODEL` overrides the model. A config file looks like this; the key is named, never written in it:
+Besides those, codezal knows Anthropic, OpenAI, OpenRouter, OpenCode Go, DeepSeek, Moonshot AI, Z.ai, xAI and Groq
+by their usual key variables, and `providers` in the config file adds any other. A key typed into the terminal UI
+is first checked by asking the provider for its models, then kept in `~/.codezal/auth.json`, a file only you can
+read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over the environment's.
+
+`CODEZAL_MODEL` overrides the model. A config file looks like this; a key is named in it, never written:
 
 ```json
 {
   "model": "my-model",
   "models": ["my-model", "my-other-model"],
   "provider": { "apiType": "openai", "baseUrl": "http://localhost:11434/v1", "apiKeyEnv": "MY_KEY" },
+  "providers": {
+    "work": { "name": "Work gateway", "apiType": "anthropic", "baseUrl": "https://llm.example.com",
+              "apiKeyEnv": "WORK_KEY", "models": ["claude-sonnet-5-5"] }
+  },
   "contextWindow": 128000,
   "defaultMode": "full-access",
   "thinking": "high"
@@ -102,7 +113,8 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
-  headers stay in memory. A session that stopped while a tool ran gets a placeholder result for that call when it
+  headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, which the agent's own
+  tools can read like any file of yours. A session that stopped while a tool ran gets a placeholder result for that call when it
   is opened again.
 - **Commands** run in their own process group with secrets removed from their environment (variables that look
   like keys, tokens or passwords). `GITHUB_TOKEN` and `GH_TOKEN` are among them, so a tool such as `gh` uses the
