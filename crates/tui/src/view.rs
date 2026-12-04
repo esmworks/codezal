@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Entry};
@@ -416,7 +416,10 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     let dim = Style::default().fg(Color::DarkGray);
-    let hint = if app.busy {
+    let menu = app.menu();
+    let hint = if !menu.is_empty() {
+        " ↑↓ choose · Tab complete · Enter run · Esc close "
+    } else if app.busy {
         " working · Enter adds to the turn · Esc stops "
     } else {
         " message "
@@ -444,6 +447,17 @@ pub fn draw(f: &mut Frame, app: &App) {
             inner.x + col.min(inner.width.saturating_sub(1)),
             inner.y + row.min(inner.height.saturating_sub(1)),
         ));
+    }
+
+    if !menu.is_empty() {
+        draw_menu(
+            f.buffer_mut(),
+            main,
+            input,
+            &menu,
+            app.menu_selected,
+            app.menu_first,
+        );
     }
 
     let [first_line, second_line] =
@@ -539,6 +553,74 @@ fn select(buf: &mut Buffer, area: Rect, a: Position, b: Position) -> String {
     rows.join("\n").trim_end().to_string()
 }
 
+/// The command list, on a panel just above the input: the name with what it takes, then what it does. The
+/// selected row is marked; a count shows when more rows than fit match.
+fn draw_menu(
+    buf: &mut Buffer,
+    main: Rect,
+    input: Rect,
+    items: &[crate::slash::Item],
+    selected: usize,
+    first: usize,
+) {
+    let selected = selected.min(items.len() - 1);
+    let first = crate::slash::window(first, selected, items.len());
+    let shown = crate::slash::VISIBLE.min(items.len());
+    let more = items.len() > shown;
+    let rows = (shown + usize::from(more)) as u16;
+    let height = rows.min(input.y.saturating_sub(main.y));
+    if height == 0 {
+        return;
+    }
+    let area = Rect::new(input.x, input.y - height, input.width, height);
+    let label = |i: &crate::slash::Item| match i.args {
+        Some(a) => format!("/{} {a}", i.name),
+        None => format!("/{}", i.name),
+    };
+    let column = items
+        .iter()
+        .map(|i| label(i).chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(12, 32);
+    let p = palette();
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut lines: Vec<Line<'static>> = items[first..first + shown]
+        .iter()
+        .enumerate()
+        .map(|(row, item)| {
+            let on = first + row == selected;
+            let bg = if on { p.user } else { p.running };
+            let name = Style::default().bg(bg);
+            let name = if on {
+                name.add_modifier(Modifier::BOLD)
+            } else {
+                name
+            };
+            Line::from(vec![
+                Span::styled(if on { " › " } else { "   " }, name),
+                Span::styled(format!("{:<column$}", cut(&label(item), column)), name),
+                Span::styled(format!("  {}", item.description), dim.bg(bg)),
+            ])
+        })
+        .collect();
+    if more {
+        lines.push(Line::styled(
+            format!("   ({}/{})", selected + 1, items.len()),
+            dim,
+        ));
+    }
+    let skip = lines.len().saturating_sub(height as usize);
+    Clear.render(area, buf);
+    // The panel and the selected row fill the full width, not just their text.
+    buf.set_style(area, Style::default().bg(p.running));
+    if let Some(y) = (selected - first).checked_sub(skip) {
+        let row = Rect::new(area.x, area.y + y as u16, area.width, 1);
+        buf.set_style(row, Style::default().bg(p.user));
+    }
+    Paragraph::new(lines.split_off(skip)).render(area, buf);
+}
+
 /// Context use as tokens and a share of the window. Tokens are shown because a short conversation stays under 1%
 /// of a large window for a while, and a bare "0%" reads as if nothing were counted.
 fn context_label(used: u64, size: u64) -> String {
@@ -615,6 +697,33 @@ fn permission_keys(always: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_list_sits_above_the_input_with_the_selection_marked() {
+        let agent: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("skill:s{i}"), format!("skill {i}")))
+            .collect();
+        let items = crate::slash::matches("/", &agent);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 20));
+        let main = Rect::new(0, 0, 60, 16);
+        let input = Rect::new(0, 16, 60, 3);
+        draw_menu(&mut buf, main, input, &items, 9, 2);
+        let row = |y: u16| -> String {
+            (0..60)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        // Eight rows and a count, ending on the row above the input.
+        assert_eq!(row(15), format!("   (10/{})", items.len()));
+        assert!(row(14).starts_with(" › /skill:s2"), "{}", row(14));
+        assert!(row(7).starts_with("   /load <n|id>"), "{}", row(7));
+        assert_eq!(row(6), "");
+        // The selected row's colour reaches the panel's right edge.
+        assert_eq!(buf[(59, 14)].bg, palette().user);
+        assert_eq!(buf[(59, 13)].bg, palette().running);
+    }
 
     #[test]
     fn permission_keys_say_what_always_allows() {

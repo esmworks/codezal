@@ -107,6 +107,11 @@ pub struct App {
     pub model: String,
     pub context: Option<(u64, u64)>,
     pub selection: Option<Selection>,
+    /// The command list's selected row and the first row it shows.
+    pub menu_selected: usize,
+    pub menu_first: usize,
+    /// Esc closed the command list; typing opens it again.
+    menu_hidden: bool,
     /// Where the transcript was last drawn, so a drag starts only on it.
     pub transcript: std::cell::Cell<Rect>,
     /// Text a frame took from the screen to put on the clipboard.
@@ -154,6 +159,9 @@ pub async fn run(opts: Options) -> Result<()> {
         model: opts.model.clone().unwrap_or_default(),
         context: None,
         selection: None,
+        menu_selected: 0,
+        menu_first: 0,
+        menu_hidden: false,
         transcript: Default::default(),
         copied: Default::default(),
         flash: None,
@@ -654,8 +662,63 @@ impl App {
         }
     }
 
+    /// The commands listed above the input: those that match the `/` word being typed, or none.
+    pub fn menu(&self) -> Vec<crate::slash::Item> {
+        if self.menu_hidden || self.input.contains('\n') {
+            return Vec::new();
+        }
+        crate::slash::matches(&self.input, &self.commands)
+    }
+
+    /// Keys the command list takes while it is open. Returns true when the key was used up; Enter on a command
+    /// that needs nothing more puts its full name in the input and lets the key run it.
+    fn on_menu_key(&mut self, key: &KeyEvent) -> bool {
+        let items = self.menu();
+        if items.is_empty() {
+            return false;
+        }
+        let selected = self.menu_selected.min(items.len() - 1);
+        let mut moved = |to: usize| {
+            self.menu_selected = to;
+            self.menu_first = crate::slash::window(self.menu_first, to, items.len());
+        };
+        match key.code {
+            KeyCode::Up => moved(selected.checked_sub(1).unwrap_or(items.len() - 1)),
+            KeyCode::Down => moved((selected + 1) % items.len()),
+            KeyCode::Tab => self.set_input(format!("/{} ", items[selected].name)),
+            KeyCode::Enter => {
+                let item = &items[selected];
+                if item.args.is_some() {
+                    self.set_input(format!("/{} ", item.name));
+                } else {
+                    self.set_input(format!("/{}", item.name));
+                    return false;
+                }
+            }
+            KeyCode::Esc => self.menu_hidden = true,
+            _ => return false,
+        }
+        true
+    }
+
+    fn set_input(&mut self, text: String) {
+        self.input = text;
+        self.cursor = self.input.chars().count();
+        self.edited();
+    }
+
+    /// The input changed: the command list opens again at its top.
+    fn edited(&mut self) {
+        self.menu_hidden = false;
+        self.menu_selected = 0;
+        self.menu_first = 0;
+    }
+
     async fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if !ctrl && self.on_menu_key(&key) {
+            return;
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => {
                 if self.busy {
@@ -703,12 +766,14 @@ impl App {
                     let at = self.byte_at(self.cursor - 1);
                     self.input.remove(at);
                     self.cursor -= 1;
+                    self.edited();
                 }
             }
             KeyCode::Delete => {
                 if self.cursor < self.input.chars().count() {
                     let at = self.byte_at(self.cursor);
                     self.input.remove(at);
+                    self.edited();
                 }
             }
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
@@ -737,6 +802,7 @@ impl App {
         let at = self.byte_at(self.cursor);
         self.input.insert(at, c);
         self.cursor += 1;
+        self.edited();
     }
 
     fn on_done(&mut self, d: Done) {
