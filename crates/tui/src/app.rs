@@ -90,7 +90,8 @@ enum Done {
     Prompt(Result<Value, RpcError>),
     /// The answer to adding a message to the running turn, with the message.
     Steer(String, Result<Value, RpcError>),
-    Loaded(String, Result<Value, RpcError>),
+    /// A session opened, with why it could not be put in the mode the one before was in.
+    Loaded(String, Result<Value, RpcError>, Option<String>),
     /// Sessions for the picker: of every folder, or of this one.
     Listed(bool, Result<Value, RpcError>),
     Deleted(String, Result<Value, RpcError>),
@@ -126,7 +127,8 @@ fn mode_to_keep<'a>(before: &'a str, now: &str) -> Option<&'a str> {
     (!before.is_empty() && before != now).then_some(before)
 }
 
-/// The session /clear closes: the one left, unless there was none or it is the one now open.
+/// The session to close after /clear or opening another: the one left, unless there was none or it is the one
+/// now open (opening the same session again).
 fn session_to_close(leaving: Option<String>, now: Option<&str>) -> Option<String> {
     leaving.filter(|id| Some(id.as_str()) != now)
 }
@@ -710,7 +712,12 @@ impl App {
         }
     }
 
+    /// Opens session `id` in the mode the one before was in, since the agent opens every session in the default
+    /// mode; then closes the one left, whose MCP servers would otherwise keep running. Both wait until it opened,
+    /// so a session that fails to open leaves the one before as it was.
     fn load(&mut self, id: String) {
+        let leaving = self.session.clone();
+        let mode = self.mode.clone();
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.session = Some(id.clone());
@@ -718,13 +725,37 @@ impl App {
         self.scroll_up.set(0);
         let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
         tokio::spawn(async move {
-            let r = client
+            let mut r = client
                 .request(
                     method::SESSION_LOAD,
                     json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
                 )
                 .await;
-            let _ = tx.send(Done::Loaded(id, r));
+            let mut mode_error = None;
+            if let Ok(v) = &mut r {
+                let now = v
+                    .pointer("/modes/currentModeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(mode) = mode_to_keep(&mode, now) {
+                    match client
+                        .request(
+                            method::SESSION_SET_MODE,
+                            json!({"sessionId": id, "modeId": mode}),
+                        )
+                        .await
+                    {
+                        Ok(_) => v["modes"]["currentModeId"] = json!(mode),
+                        Err(e) => mode_error = Some(format!("not {mode}: {}", error_text(&e))),
+                    }
+                }
+                if let Some(old) = session_to_close(leaving, Some(&id)) {
+                    let _ = client
+                        .request(method::SESSION_CLOSE, json!({"sessionId": old}))
+                        .await;
+                }
+            }
+            let _ = tx.send(Done::Loaded(id, r, mode_error));
         });
     }
 
@@ -1770,10 +1801,13 @@ impl App {
                     self.steer_failed(text, &e);
                 }
             }
-            Done::Loaded(id, r) => match r {
+            Done::Loaded(id, r, mode_error) => match r {
                 Ok(v) => {
                     self.apply_state(&v);
                     self.info(format!("session {id}"));
+                    if let Some(e) = mode_error {
+                        self.error(format!("this session is in mode {}, {e}", self.mode));
+                    }
                 }
                 Err(e) => {
                     self.session = None;
@@ -2229,7 +2263,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_closes_the_session_left_and_never_the_new_one() {
+    fn the_session_left_is_closed_and_never_the_one_opened() {
         assert_eq!(
             session_to_close(Some("old".into()), Some("new")),
             Some("old".into())
