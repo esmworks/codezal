@@ -120,6 +120,17 @@ impl DrawCache {
     }
 }
 
+/// The scroll offset from the bottom to draw with, and keep. While you read further up, text added below would
+/// push what you read up the screen, so the offset grows by the rows added and the screen stays put. It is then
+/// capped at the top and kept capped, so a wheel spun past the top owes nothing when it turns back.
+fn settle_scroll(up: usize, rows_before: usize, rows: usize, height: usize) -> usize {
+    let mut up = up;
+    if up > 0 && rows_before > 0 && rows > rows_before {
+        up = up.saturating_add(rows - rows_before);
+    }
+    up.min(rows.saturating_sub(height))
+}
+
 /// Which rows to draw: the entries from `first` on, skipping `skip` rows of the first.
 fn window(rows: &[usize], height: usize, up: usize) -> (usize, usize) {
     let total: usize = rows.iter().sum();
@@ -312,7 +323,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     let mut cache = app.draw_cache.borrow_mut();
     let rows = cache.update(&app.entries, main.width, app.expand_tools);
     let total: usize = rows.iter().sum();
-    let up = (app.scroll_up as usize).min(total.saturating_sub(main.height as usize));
+    let before = app.drawn_rows.replace(total);
+    let up = settle_scroll(app.scroll_up.get(), before, total, main.height as usize);
+    app.scroll_up.set(up);
     let (first, skip) = window(&rows, main.height as usize, up);
     draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
     drop(cache);
@@ -473,6 +486,19 @@ fn fit_path(path: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_stops_at_the_top_and_keeps_its_place() {
+        // 100 rows on a 20-row screen: at most 80 up, however far the wheel went.
+        assert_eq!(settle_scroll(500, 100, 100, 20), 80);
+        assert_eq!(settle_scroll(usize::MAX, 100, 100, 20), 80);
+        // Following the end, new rows keep it at the end.
+        assert_eq!(settle_scroll(0, 100, 130, 20), 0);
+        // Reading higher up, 30 new rows move the offset with them.
+        assert_eq!(settle_scroll(10, 100, 130, 20), 40);
+        // Fewer rows than the screen: nothing to scroll.
+        assert_eq!(settle_scroll(5, 0, 10, 20), 0);
+    }
 
     #[test]
     fn only_the_rows_on_screen_are_drawn() {

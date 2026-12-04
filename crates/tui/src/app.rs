@@ -83,7 +83,9 @@ pub struct App {
     pub busy: bool,
     pub permission: Option<Permission>,
     /// Lines scrolled up from the bottom of the transcript.
-    pub scroll_up: u16,
+    pub scroll_up: std::cell::Cell<usize>,
+    /// Rows in the transcript when it was last drawn, to keep your place when text arrives below it.
+    pub drawn_rows: std::cell::Cell<usize>,
     pub mode: String,
     pub model: String,
     pub context: Option<(u64, u64)>,
@@ -125,7 +127,8 @@ pub async fn run(opts: Options) -> Result<()> {
         cursor: 0,
         busy: false,
         permission: None,
-        scroll_up: 0,
+        scroll_up: Default::default(),
+        drawn_rows: Default::default(),
         mode: String::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
@@ -173,8 +176,14 @@ pub async fn run(opts: Options) -> Result<()> {
             let wake = due.unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 Some(ev) = keys.recv() => {
-                    app.on_term(ev).await;
-                    urgent = true;
+                    // A fast wheel sends dozens of events a second: all that are waiting are applied and drawn
+                    // once. Keys are drawn at once so typing never waits; wheel events wait for the next frame.
+                    let mut next = Some(ev);
+                    while let Some(ev) = next {
+                        urgent |= matches!(ev, TermEvent::Key(_));
+                        app.on_term(ev).await;
+                        next = keys.try_recv().ok();
+                    }
                 }
                 ev = events.recv() => match ev {
                     Some(ev) => {
@@ -363,7 +372,7 @@ impl App {
         self.pending = None;
         self.session = Some(id.clone());
         self.title = None;
-        self.scroll_up = 0;
+        self.scroll_up.set(0);
         let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
         tokio::spawn(async move {
             let r = client
@@ -383,7 +392,7 @@ impl App {
         };
         self.entries.push(Entry::User(text.clone()));
         self.busy = true;
-        self.scroll_up = 0;
+        self.scroll_up.set(0);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -401,7 +410,7 @@ impl App {
             return;
         };
         self.entries.push(Entry::User(text.clone()));
-        self.scroll_up = 0;
+        self.scroll_up.set(0);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -521,12 +530,8 @@ impl App {
     async fn on_term(&mut self, ev: TermEvent) {
         if let TermEvent::Mouse(m) = &ev {
             match m.kind {
-                MouseEventKind::ScrollUp => {
-                    self.scroll_up = self.scroll_up.saturating_add(wheel_lines())
-                }
-                MouseEventKind::ScrollDown => {
-                    self.scroll_up = self.scroll_up.saturating_sub(wheel_lines())
-                }
+                MouseEventKind::ScrollUp => self.scroll(wheel_lines() as isize),
+                MouseEventKind::ScrollDown => self.scroll(-(wheel_lines() as isize)),
                 _ => {}
             }
             return;
@@ -616,14 +621,14 @@ impl App {
             }
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
-            KeyCode::Home if ctrl => self.scroll_up = u16::MAX,
-            KeyCode::End if ctrl => self.scroll_up = 0,
+            KeyCode::Home if ctrl => self.scroll_up.set(usize::MAX),
+            KeyCode::End if ctrl => self.scroll_up.set(0),
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.input.chars().count(),
-            KeyCode::PageUp => self.scroll_up = self.scroll_up.saturating_add(10),
-            KeyCode::PageDown => self.scroll_up = self.scroll_up.saturating_sub(10),
-            KeyCode::Up => self.scroll_up = self.scroll_up.saturating_add(1),
-            KeyCode::Down => self.scroll_up = self.scroll_up.saturating_sub(1),
+            KeyCode::PageUp => self.scroll(10),
+            KeyCode::PageDown => self.scroll(-10),
+            KeyCode::Up => self.scroll(1),
+            KeyCode::Down => self.scroll(-1),
             _ => {}
         }
     }
@@ -711,6 +716,13 @@ impl App {
                 Err(e) => self.error(error_text(&e)),
             },
         }
+    }
+
+    /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
+    /// is not owed back before scrolling down moves anything.
+    fn scroll(&mut self, by: isize) {
+        let up = self.scroll_up.get();
+        self.scroll_up.set(up.saturating_add_signed(by));
     }
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut Entry> {
