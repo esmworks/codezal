@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 
 use crate::history::{Item, Part};
 use crate::{
-    post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig,
-    ProviderError,
+    post_for_json, post_json, search_prompt, sse, EventStream, FinishReason, ModelEvent,
+    ModelRequest, Provider, ProviderConfig, ProviderError, WebSearch, NO_WEB_SEARCH,
+    SEARCH_MAX_TOKENS,
 };
 
 pub const API_VERSION: &str = "2023-06-01";
@@ -380,13 +381,151 @@ impl AnthropicDecoder {
     }
 }
 
-#[async_trait::async_trait]
-impl Provider for AnthropicProvider {
-    async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
+/// The web search tool's versions, newest first. The newer one filters results before they reach the model; models
+/// and endpoints that do not know it refuse the request, and get the older one.
+const SEARCH_TOOLS: [&str; 2] = ["web_search_20260209", "web_search_20250305"];
+
+/// Searches one request may make.
+const SEARCH_USES: u32 = 5;
+
+/// Times a search the API paused is sent on: it pauses a long run of server tool calls and finishes it when the
+/// answer so far is sent back.
+const SEARCH_PAUSES: usize = 3;
+
+/// The body of a search request: the question, the conversation so far when the API paused, and the search tool.
+pub fn search_body(model: &str, tool: &str, messages: &[Value]) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": SEARCH_MAX_TOKENS,
+        "messages": messages,
+        "tools": [{"type": tool, "name": "web_search", "max_uses": SEARCH_USES}],
+    })
+}
+
+/// Adds a response's answer and the pages its searches found to `found`; returns the error codes of searches that
+/// failed. A failed search is a block in a successful response, not an HTTP error.
+pub fn read_search(content: &[Value], found: &mut WebSearch) -> Vec<String> {
+    let mut errors = Vec::new();
+    for block in content {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                    found.answer.push_str(t);
+                }
+            }
+            Some("web_search_tool_result") => match block.get("content") {
+                Some(Value::Array(results)) => {
+                    for r in results {
+                        found.add_source(
+                            r.get("url").and_then(Value::as_str).unwrap_or_default(),
+                            r.get("title").and_then(Value::as_str),
+                            r.get("page_age").and_then(Value::as_str),
+                        );
+                    }
+                }
+                Some(error) => errors.push(
+                    error
+                        .get("error_code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                ),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    errors
+}
+
+impl AnthropicProvider {
+    fn headers(&self) -> BTreeMap<String, String> {
         let mut headers = self.cfg.headers.clone();
         headers
             .entry("anthropic-version".into())
             .or_insert_with(|| API_VERSION.into());
+        headers
+    }
+
+    async fn search_with(
+        &self,
+        model: &str,
+        query: &str,
+        tool: &str,
+        session: Option<&str>,
+    ) -> Result<WebSearch, ProviderError> {
+        let url = messages_url(&self.cfg.base_url);
+        let headers = self.headers();
+        let mut messages = vec![json!({"role": "user", "content": search_prompt(query)})];
+        let mut found = WebSearch::default();
+        let mut errors = Vec::new();
+        for pause in 0..=SEARCH_PAUSES {
+            let v = post_for_json(
+                &self.http,
+                &url,
+                &headers,
+                session,
+                &search_body(model, tool, &messages),
+            )
+            .await?;
+            let content = v
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            errors.extend(read_search(&content, &mut found));
+            if v.get("stop_reason").and_then(Value::as_str) != Some("pause_turn")
+                || pause == SEARCH_PAUSES
+            {
+                break;
+            }
+            // Sent back exactly as it came, reasoning included, with nothing after it: the API goes on from there.
+            messages.push(json!({"role": "assistant", "content": content}));
+        }
+        found.answer = found.answer.trim().to_string();
+        if found.answer.is_empty() {
+            return Err(ProviderError::Protocol(if errors.is_empty() {
+                "the web search gave no answer".into()
+            } else {
+                format!("the web search failed: {}", errors.join(", "))
+            }));
+        }
+        Ok(found)
+    }
+}
+
+/// Whether a refused request names the search tool, as the API does when the model or endpoint lacks that version.
+fn refuses_search_tool(e: &ProviderError) -> bool {
+    matches!(e, ProviderError::Http { status: 400 | 404 | 422, message } if message.contains("web_search"))
+}
+
+#[async_trait::async_trait]
+impl Provider for AnthropicProvider {
+    fn searches_web(&self) -> bool {
+        true
+    }
+
+    async fn search_web(
+        &self,
+        model: &str,
+        query: &str,
+        session: Option<&str>,
+    ) -> Result<WebSearch, ProviderError> {
+        let mut refused = None;
+        for tool in SEARCH_TOOLS {
+            match self.search_with(model, query, tool, session).await {
+                Err(e) if refuses_search_tool(&e) => refused = Some(e),
+                other => return other,
+            }
+        }
+        Err(ProviderError::Protocol(match refused {
+            Some(e) => format!("{NO_WEB_SEARCH}, or not for this model ({e})"),
+            None => NO_WEB_SEARCH.into(),
+        }))
+    }
+
+    async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
+        let headers = self.headers();
         let resp = post_json(
             &self.http,
             &messages_url(&self.cfg.base_url),
@@ -437,6 +576,117 @@ impl Provider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::endpoint;
+
+    fn provider(base: &str) -> AnthropicProvider {
+        AnthropicProvider {
+            cfg: ProviderConfig::with_key("a", crate::ApiType::Anthropic, base, "k"),
+            http: crate::http_client(),
+        }
+    }
+
+    fn answer(stop: &str, content: Value) -> (u16, Value) {
+        (
+            200,
+            json!({"type": "message", "stop_reason": stop, "content": content}),
+        )
+    }
+
+    #[test]
+    fn a_search_gives_its_answer_its_pages_and_its_failures() {
+        let content = vec![
+            json!({"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "rust"}}),
+            json!({"type": "web_search_tool_result", "tool_use_id": "s1", "content": [
+                {"type": "web_search_result", "url": "https://blog.rust-lang.org/", "title": "Rust Blog",
+                 "page_age": "2 days ago", "encrypted_content": "x"},
+                {"type": "web_search_result", "url": "https://blog.rust-lang.org/", "title": "Again"},
+            ]}),
+            json!({"type": "web_search_tool_result", "tool_use_id": "s2",
+                   "content": {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"}}),
+            json!({"type": "text", "text": "Rust 1.99 is out", "citations": [{"type": "web_search_result_location"}]}),
+            json!({"type": "text", "text": "."}),
+        ];
+        let mut found = WebSearch::default();
+        let errors = read_search(&content, &mut found);
+        assert_eq!(found.answer, "Rust 1.99 is out.");
+        assert_eq!(found.sources.len(), 1);
+        assert_eq!(found.sources[0].title, "Rust Blog");
+        assert_eq!(found.sources[0].age.as_deref(), Some("2 days ago"));
+        assert_eq!(errors, ["max_uses_exceeded"]);
+    }
+
+    #[tokio::test]
+    async fn a_paused_search_is_sent_on_with_what_came_back() {
+        let paused = json!([
+            {"type": "thinking", "thinking": "look", "signature": "sig"},
+            {"type": "text", "text": "So far "},
+        ]);
+        let server = endpoint(vec![
+            answer("pause_turn", paused.clone()),
+            answer("end_turn", json!([{"type": "text", "text": "done."}])),
+        ])
+        .await;
+        let found = provider(&server.base)
+            .search_web("m", "q", Some("ses-1"))
+            .await
+            .unwrap();
+        assert_eq!(found.answer, "So far done.");
+        let heads = server.heads.lock().unwrap();
+        assert!(heads
+            .iter()
+            .all(|h| h.contains("x-session-affinity: ses-1")
+                && h.contains("accept: application/json")));
+        let bodies = server.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["tools"][0]["type"], SEARCH_TOOLS[0]);
+        assert_eq!(bodies[0]["tools"][0]["max_uses"], SEARCH_USES);
+        assert!(bodies[0].get("stream").is_none() && bodies[0].get("thinking").is_none());
+        let messages = bodies[1]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1], json!({"role": "assistant", "content": paused}));
+    }
+
+    #[tokio::test]
+    async fn the_older_search_tool_is_used_where_the_newer_is_refused() {
+        let refusal = json!({"type": "error", "error": {"type": "invalid_request_error",
+            "message": "tools.0: 'web_search_20260209' is not supported by this model"}});
+        let server = endpoint(vec![
+            (400, refusal.clone()),
+            answer("end_turn", json!([{"type": "text", "text": "ok"}])),
+        ])
+        .await;
+        let found = provider(&server.base)
+            .search_web("m", "q", Some("ses-1"))
+            .await
+            .unwrap();
+        assert_eq!(found.answer, "ok");
+        assert_eq!(
+            server.bodies.lock().unwrap()[1]["tools"][0]["type"],
+            SEARCH_TOOLS[1]
+        );
+
+        let server = endpoint(vec![(400, refusal.clone()), (400, refusal)]).await;
+        let e = provider(&server.base)
+            .search_web("m", "q", Some("ses-1"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(NO_WEB_SEARCH), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_search_that_only_failed_is_an_error() {
+        let server = endpoint(vec![answer(
+            "end_turn",
+            json!([{"type": "web_search_tool_result", "tool_use_id": "s",
+                    "content": {"type": "web_search_tool_result_error", "error_code": "too_many_requests"}}]),
+        )])
+        .await;
+        let e = provider(&server.base)
+            .search_web("m", "q", Some("ses-1"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("too_many_requests"), "{e}");
+    }
 
     #[test]
     fn alternates_roles_and_carries_tool_results_as_user() {

@@ -428,6 +428,7 @@ mod tests {
             env: Vec::new(),
             image_input: true,
             jobs: Default::default(),
+            model: None,
         }
     }
 

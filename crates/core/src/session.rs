@@ -19,10 +19,12 @@ use codezal_protocol::{
     RpcError, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolKind, Usage,
 };
-use codezal_providers::{FinishReason, Item, ModelEvent, ModelRequest, Part, ProviderError};
+use codezal_providers::{
+    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, ToolSpec,
+};
 use codezal_store::Record;
 use codezal_tools::command::{self, Rule};
-use codezal_tools::{parse_args, Approval, Registry, Tool, ToolContext, ToolOutput};
+use codezal_tools::{parse_args, Approval, Registry, SessionModel, Tool, ToolContext, ToolOutput};
 use futures::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -1005,7 +1007,7 @@ impl Session {
                 model: model.clone(),
                 system: self.system_prompt(eng, planning),
                 items: self.state.lock().await.items.clone(),
-                tools: registry.specs(),
+                tools: offered(&registry, provider.as_ref(), eng.config.web_search),
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
                 effort,
@@ -1475,6 +1477,16 @@ impl Session {
                 ..Default::default()
             }),
         );
+        // The model the turn asks, resolved as the turn resolved it.
+        let model_override = self.state.lock().await.model.clone();
+        let model = eng
+            .resolve(model_override.as_deref())
+            .ok()
+            .map(|(provider, model)| SessionModel {
+                provider,
+                model,
+                session: Some(self.id.clone()),
+            });
         let ctx = ToolContext {
             cwd: self.cwd.clone(),
             cancel: cancel.child_token(),
@@ -1482,6 +1494,7 @@ impl Session {
             env: eng.env.clone(),
             image_input: eng.config.image_input,
             jobs: self.jobs.clone(),
+            model,
         };
         let mut out = tool.run(args, &ctx).await;
         if c.name == "read" && !out.is_error {
@@ -1767,6 +1780,17 @@ impl Session {
 
 /// Why plan mode refuses a tool, or `None` when the tool may run there: nothing that changes files runs while
 /// planning, and the to-do list waits for the plan to be carried out.
+/// The tool definitions a request carries: all of the session's, but `web_search` only where the provider searches
+/// the web itself and the config leaves it on, since elsewhere every call of it would fail.
+fn offered(registry: &Registry, provider: &dyn Provider, web_search: bool) -> Vec<ToolSpec> {
+    let searches = web_search && provider.searches_web();
+    registry
+        .specs()
+        .into_iter()
+        .filter(|t| searches || t.name != codezal_tools::websearch::NAME)
+        .collect()
+}
+
 fn refused_in_plan(tool: &dyn Tool, name: &str) -> Option<String> {
     if tool.kind() == ToolKind::Edit {
         return Some(format!(
@@ -1859,6 +1883,33 @@ async fn collect_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_search_is_offered_only_where_the_provider_searches() {
+        use codezal_providers::{make_provider, ApiType, ProviderConfig};
+        let registry = Registry::builtin();
+        let offers = |api, on| {
+            let p = make_provider(
+                ProviderConfig::with_key("p", api, "http://127.0.0.1:1", "k"),
+                codezal_providers::http_client(),
+            );
+            offered(&registry, p.as_ref(), on)
+                .iter()
+                .any(|t| t.name == codezal_tools::websearch::NAME)
+        };
+        assert!(offers(ApiType::Anthropic, true));
+        assert!(offers(ApiType::Responses, true));
+        assert!(!offers(ApiType::Chat, true));
+        assert!(!offers(ApiType::Anthropic, false));
+        let p = make_provider(
+            ProviderConfig::with_key("p", ApiType::Chat, "http://127.0.0.1:1", "k"),
+            codezal_providers::http_client(),
+        );
+        assert_eq!(
+            offered(&registry, p.as_ref(), true).len() + 1,
+            registry.specs().len()
+        );
+    }
 
     #[tokio::test]
     async fn a_turn_that_panics_frees_the_session() {

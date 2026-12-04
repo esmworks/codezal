@@ -11,13 +11,14 @@ pub mod fetch;
 pub mod mcp;
 pub mod removal;
 pub mod search;
+pub mod websearch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use codezal_exec::Reaper;
 use codezal_protocol::acp::{PlanEntry, ToolCallLocation, ToolKind};
-use codezal_providers::ToolSpec;
+use codezal_providers::{Provider, ToolSpec};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +32,17 @@ pub struct ToolContext {
     pub image_input: bool,
     /// The session's background commands.
     pub jobs: Arc<codezal_exec::Jobs>,
+    /// The provider and model the session's turn uses, for tools that ask the provider themselves.
+    pub model: Option<SessionModel>,
+}
+
+/// A provider client with the model to ask it for.
+#[derive(Clone)]
+pub struct SessionModel {
+    pub provider: Arc<dyn Provider>,
+    pub model: String,
+    /// The session's id, which some gateways need on every request of a conversation.
+    pub session: Option<String>,
 }
 
 impl ToolContext {

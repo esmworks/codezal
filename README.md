@@ -227,6 +227,13 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   path of a file with the whole text. It is asked about in every mode but full access, since an address can carry
   what the model has read to another server, and "always allow" covers the site asked about (`docs.rs`, with or
   without `www.`), not every address.
+- **Web search.** `web_search` asks the model provider to search the web with its own search, in a request of its
+  own to the same model, and gives the model the answer with the pages it came from. Only Anthropic (`anthropic`)
+  and OpenAI Responses (`_openai-responses`) providers have one, so only their models are offered the tool; Chat
+  Completions providers (`openai`) are not. Each search is a model request and a search the provider charges for
+  (Anthropic: at most five searches a call), so it is asked about in every mode but full access, and "always
+  allow" covers later searches. The tokens it uses are not counted in the session's usage. An endpoint that relays
+  one of those APIs without its search gets a plain error; `"webSearch": false` in the config stops offering it.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the

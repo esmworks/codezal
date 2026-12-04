@@ -9,6 +9,8 @@ pub mod history;
 pub mod models;
 pub mod responses;
 pub mod sse;
+#[cfg(test)]
+mod testing;
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -233,9 +235,78 @@ impl ProviderError {
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ProviderError>> + Send>>;
 
+/// What a web search through the provider found: the model's answer and the pages it drew on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WebSearch {
+    pub answer: String,
+    pub sources: Vec<Source>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub title: String,
+    pub url: String,
+    /// How old the page is, as the provider puts it ("2 days ago", a date), when it says.
+    pub age: Option<String>,
+}
+
+impl WebSearch {
+    /// Adds a page unless it is already listed; a title or age the first mention lacked is filled in.
+    pub(crate) fn add_source(&mut self, url: &str, title: Option<&str>, age: Option<&str>) {
+        if url.is_empty() {
+            return;
+        }
+        let title = title.filter(|t| !t.trim().is_empty());
+        if let Some(s) = self.sources.iter_mut().find(|s| s.url == url) {
+            if s.title.is_empty() {
+                s.title = title.unwrap_or_default().into();
+            }
+            if s.age.is_none() {
+                s.age = age.map(str::to_string);
+            }
+            return;
+        }
+        self.sources.push(Source {
+            title: title.unwrap_or_default().into(),
+            url: url.into(),
+            age: age.map(str::to_string),
+        });
+    }
+}
+
+/// Said when a provider has no web search of its own.
+pub const NO_WEB_SEARCH: &str = "this model provider has no web search of its own";
+
+/// Most output a search answer may take. Some models think before answering, which counts against it.
+pub(crate) const SEARCH_MAX_TOKENS: u32 = 8192;
+
+/// What the model is asked in a search request.
+pub(crate) fn search_prompt(query: &str) -> String {
+    format!(
+        "Search the web for: {query}\n\nAnswer from what the search finds, briefly, keeping the facts that matter \
+         (names, versions, dates, numbers). Say so when the results do not answer it."
+    )
+}
+
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync {
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError>;
+
+    /// Whether the provider can search the web itself, for [`Provider::search_web`].
+    fn searches_web(&self) -> bool {
+        false
+    }
+
+    /// Has `model` search the web for `query` with the provider's own search and answer from it, in a request
+    /// of its own outside the conversation; `session` names the conversation as [`ModelRequest::cache_key`] does.
+    async fn search_web(
+        &self,
+        _model: &str,
+        _query: &str,
+        _session: Option<&str>,
+    ) -> Result<WebSearch, ProviderError> {
+        Err(ProviderError::Protocol(NO_WEB_SEARCH.into()))
+    }
 }
 
 /// Builds the client for `cfg`.
@@ -289,13 +360,42 @@ pub(crate) async fn post_json(
     session: Option<&str>,
     body: &Value,
 ) -> Result<reqwest::Response, ProviderError> {
+    post(http, url, headers, session, body, "text/event-stream").await
+}
+
+/// [`post_json`] for a request answered with one JSON body rather than a stream.
+pub(crate) async fn post_for_json(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    session: Option<&str>,
+    body: &Value,
+) -> Result<Value, ProviderError> {
+    let resp = post(http, url, headers, session, body, "application/json").await?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ProviderError::Network(e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| {
+        ProviderError::Protocol(format!(
+            "{e}: {}",
+            text.chars().take(500).collect::<String>()
+        ))
+    })
+}
+
+async fn post(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    session: Option<&str>,
+    body: &Value,
+    accept: &str,
+) -> Result<reqwest::Response, ProviderError> {
     let headers = request_headers(headers, session);
     let mut attempt = 0;
     loop {
-        let mut req = http
-            .post(url)
-            .json(body)
-            .header("accept", "text/event-stream");
+        let mut req = http.post(url).json(body).header("accept", accept);
         for (k, v) in &headers {
             req = req.header(k.as_str(), v.as_str());
         }

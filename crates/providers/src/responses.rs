@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 
 use crate::history::{Item, Part};
 use crate::{
-    post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig,
-    ProviderError,
+    post_for_json, post_json, search_prompt, sse, EventStream, FinishReason, ModelEvent,
+    ModelRequest, Provider, ProviderConfig, ProviderError, WebSearch, NO_WEB_SEARCH,
+    SEARCH_MAX_TOKENS,
 };
 
 pub struct ResponsesProvider {
@@ -79,6 +80,102 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
         );
     }
     b
+}
+
+/// The web search tool's names, current first; endpoints that predate it know the second.
+const SEARCH_TOOLS: [&str; 2] = ["web_search", "web_search_preview"];
+
+/// The body of a search request. The pages each search went through are asked for as well, for when the answer
+/// cites none of them.
+pub fn search_body(model: &str, query: &str, tool: &str) -> Value {
+    let mut b = json!({
+        "model": model,
+        "input": search_prompt(query),
+        "tools": [{"type": tool}],
+        "store": false,
+        "max_output_tokens": SEARCH_MAX_TOKENS,
+    });
+    if tool == "web_search" {
+        b["include"] = json!(["web_search_call.action.sources"]);
+    }
+    b
+}
+
+/// The answer of a search response and the pages behind it: those its text cites first, then the others the
+/// searches went through.
+pub fn read_search(v: &Value) -> Result<WebSearch, ProviderError> {
+    if let Some(message) = v.pointer("/error/message").and_then(Value::as_str) {
+        return Err(ProviderError::Protocol(format!(
+            "the web search failed: {message}"
+        )));
+    }
+    let output = v
+        .get("output")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut found = WebSearch::default();
+    let mut seen = Vec::new();
+    for item in &output {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                for part in item
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if part.get("type").and_then(Value::as_str) != Some("output_text") {
+                        continue;
+                    }
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        found.answer.push_str(t);
+                    }
+                    for a in part
+                        .get("annotations")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if a.get("type").and_then(Value::as_str) == Some("url_citation") {
+                            found.add_source(
+                                a.get("url").and_then(Value::as_str).unwrap_or_default(),
+                                a.get("title").and_then(Value::as_str),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            Some("web_search_call") => {
+                for s in item
+                    .pointer("/action/sources")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    seen.push((
+                        s.get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        s.get("title").and_then(Value::as_str).map(str::to_string),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (url, title) in &seen {
+        found.add_source(url, title.as_deref(), None);
+    }
+    found.answer = found.answer.trim().to_string();
+    if found.answer.is_empty() {
+        return Err(ProviderError::Protocol(
+            "the web search gave no answer".into(),
+        ));
+    }
+    Ok(found)
 }
 
 #[derive(Default)]
@@ -191,6 +288,37 @@ impl ResponsesDecoder {
 
 #[async_trait::async_trait]
 impl Provider for ResponsesProvider {
+    fn searches_web(&self) -> bool {
+        true
+    }
+
+    async fn search_web(
+        &self,
+        model: &str,
+        query: &str,
+        session: Option<&str>,
+    ) -> Result<WebSearch, ProviderError> {
+        let url = crate::join(&self.cfg.base_url, "responses");
+        let mut refused = None;
+        for tool in SEARCH_TOOLS {
+            let body = search_body(model, query, tool);
+            match post_for_json(&self.http, &url, &self.cfg.headers, session, &body).await {
+                Err(
+                    e @ ProviderError::Http {
+                        status: 400 | 404 | 422,
+                        ..
+                    },
+                ) => refused = Some(e),
+                Err(e) => return Err(e),
+                Ok(v) => return read_search(&v),
+            }
+        }
+        Err(ProviderError::Protocol(match refused {
+            Some(e) => format!("{NO_WEB_SEARCH}, or not for this model ({e})"),
+            None => NO_WEB_SEARCH.into(),
+        }))
+    }
+
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
         let url = crate::join(&self.cfg.base_url, "responses");
         let resp = post_json(
@@ -243,6 +371,46 @@ impl Provider for ResponsesProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::endpoint;
+
+    #[test]
+    fn a_search_lists_the_cited_pages_then_the_others_it_went_through() {
+        let v = json!({"output": [
+            {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "rust",
+             "sources": [{"type": "url", "url": "https://a.example/"}, {"type": "url", "url": "https://b.example/"}]}},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Rust 1.99. ",
+             "annotations": [{"type": "url_citation", "url": "https://b.example/", "title": "B",
+                              "start_index": 0, "end_index": 4}]}]},
+        ]});
+        let found = read_search(&v).unwrap();
+        assert_eq!(found.answer, "Rust 1.99.");
+        let urls: Vec<&str> = found.sources.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(urls, ["https://b.example/", "https://a.example/"]);
+        assert_eq!(found.sources[0].title, "B");
+        assert!(read_search(&json!({"error": {"message": "boom"}})).is_err());
+        assert!(read_search(&json!({"output": []})).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_without_the_current_search_tool_gets_the_older_one() {
+        let server = endpoint(vec![
+            (400, json!({"error": {"message": "Unsupported tool type: web_search"}})),
+            (200, json!({"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]})),
+        ])
+        .await;
+        let p = ResponsesProvider {
+            cfg: ProviderConfig::with_key("o", crate::ApiType::Responses, &server.base, "k"),
+            http: crate::http_client(),
+        };
+        assert!(p.searches_web());
+        assert_eq!(p.search_web("m", "q", None).await.unwrap().answer, "ok");
+        let bodies = server.bodies.lock().unwrap();
+        assert_eq!(bodies[0]["tools"][0]["type"], "web_search");
+        assert_eq!(bodies[0]["include"][0], "web_search_call.action.sources");
+        assert_eq!(bodies[1]["tools"][0]["type"], "web_search_preview");
+        assert!(bodies[1].get("include").is_none());
+        assert_eq!(bodies[1]["store"], false);
+    }
 
     #[test]
     fn maps_history_to_input_items() {

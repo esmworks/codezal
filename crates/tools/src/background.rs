@@ -180,6 +180,7 @@ mod tests {
             env: codezal_exec::scrubbed_env(),
             image_input: false,
             jobs: Default::default(),
+            model: None,
         }
     }
 

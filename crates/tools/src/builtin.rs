@@ -28,6 +28,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(crate::background::BashOutputTool),
         Arc::new(crate::background::BashKillTool),
         Arc::new(crate::fetch::WebFetchTool),
+        Arc::new(crate::websearch::WebSearchTool),
     ]
 }
 
@@ -783,6 +784,7 @@ mod tests {
             env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
             image_input: true,
             jobs: Default::default(),
+            model: None,
         }
     }
 
