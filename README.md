@@ -81,7 +81,9 @@ finds, opens or deletes an earlier session; `/model` chooses a model from every 
 (or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say; Shift+Tab
 goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
-Markdown.
+Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it;
+reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them,
+and Ctrl+O shows every call with its whole output.
 
 ## Models and providers
 

@@ -1,5 +1,6 @@
 //! Drawing.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use codezal_protocol::{ToolCallStatus, ToolKind};
@@ -11,6 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Entry, Page, Top};
+use crate::groups::{self, Item};
 use crate::markdown::{clean, plain, render_cached, Blocks};
 
 /// Output lines shown under a tool call until the output is expanded.
@@ -45,9 +47,11 @@ fn palette() -> &'static Palette {
     })
 }
 
-/// An entry as last drawn: its lines, the panel behind them if any, and its height at `width`.
+/// An item of the transcript as last drawn: its lines, the panel behind them if any, and its height at `width`.
 struct Drawn {
-    entry: Entry,
+    item: Item,
+    /// The entries it draws, as they were.
+    entries: Vec<Entry>,
     width: u16,
     expanded: bool,
     lines: Vec<Line<'static>>,
@@ -60,6 +64,17 @@ struct Drawn {
     blocks: Blocks,
     /// Where a subagent's row sits among the subagents called together.
     place: Option<Place>,
+    /// The key of the group a click on it opens or closes.
+    toggle: Option<String>,
+}
+
+/// What a click on a row of the transcript does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// Opens the work of the subagent this call started.
+    Subagent(String),
+    /// Opens or closes the group of this key.
+    Toggle(String),
 }
 
 /// A subagent's row among the subagents called one after another, drawn as one list: the first row carries the
@@ -131,13 +146,31 @@ pub struct DrawCache {
 }
 
 impl DrawCache {
-    /// Brings the cache up to date with `entries` and returns each entry's height in rows.
-    fn update(&mut self, entries: &[Entry], width: u16, expanded: bool) -> Vec<usize> {
-        self.drawn.truncate(entries.len());
+    /// Brings the cache up to date with `entries` and returns each item's height in rows. Groups whose key is in
+    /// `open` show what they hold; `expanded` shows every entry on its own, with all of its output.
+    fn update(
+        &mut self,
+        entries: &[Entry],
+        width: u16,
+        expanded: bool,
+        open: &HashSet<String>,
+    ) -> Vec<usize> {
+        let items = groups::items(entries, open, expanded);
+        self.drawn.truncate(items.len());
         let places = places(entries);
-        for (i, (e, place)) in entries.iter().zip(places).enumerate() {
+        for (i, item) in items.into_iter().enumerate() {
+            let range = item.range();
+            let place = match item {
+                Item::One(j) => places[j].clone(),
+                _ => None,
+            };
             if let Some(d) = self.drawn.get(i) {
-                if d.width == width && d.expanded == expanded && d.entry == *e && d.place == place {
+                if d.width == width
+                    && d.expanded == expanded
+                    && same_shape(&d.item, &item)
+                    && d.entries[..] == entries[range.clone()]
+                    && d.place == place
+                {
                     continue;
                 }
             }
@@ -146,9 +179,16 @@ impl DrawCache {
                 .get_mut(i)
                 .map(|d| std::mem::take(&mut d.blocks))
                 .unwrap_or_default();
-            let (lines, panel) = match &place {
-                Some(p) => (subagent_row(e, p, expanded, width), None),
-                None => entry_lines(e, &mut blocks, expanded, width),
+            let (lines, panel) = match (&item, &place) {
+                (Item::One(j), Some(p)) => (subagent_row(&entries[*j], p, expanded, width), None),
+                (Item::One(j), None) => entry_lines(&entries[*j], &mut blocks, expanded, width),
+                (Item::Explored { open, .. }, _) => {
+                    (explored_lines(&entries[range.clone()], *open), None)
+                }
+            };
+            let toggle = match &item {
+                Item::Explored { range, .. } => groups::key(entries, range),
+                Item::One(_) => None,
             };
             let pad = usize::from(panel.is_some());
             let gap = place.as_ref().map_or(1, |p| usize::from(p.last));
@@ -157,7 +197,8 @@ impl DrawCache {
                 .wrap(Wrap { trim: false })
                 .line_count(inner);
             let d = Drawn {
-                entry: e.clone(),
+                item,
+                entries: entries[range].to_vec(),
                 width,
                 expanded,
                 lines,
@@ -166,6 +207,7 @@ impl DrawCache {
                 rows: content + 2 * pad + gap,
                 blocks,
                 place,
+                toggle,
             };
             match self.drawn.get_mut(i) {
                 Some(slot) => *slot = d,
@@ -175,9 +217,10 @@ impl DrawCache {
         self.drawn.iter().map(|d| d.rows).collect()
     }
 
-    /// For each of `height` screen rows drawn from entry `first` on, skipping `skip` rows of it: the call of the
-    /// subagent whose row it is, so a click there opens its work. The list's heading and the gap open nothing.
-    fn targets(&self, first: usize, skip: usize, height: usize) -> Vec<Option<String>> {
+    /// For each of `height` screen rows drawn from item `first` on, skipping `skip` rows of it: what a click there
+    /// does. A subagent's row opens its work and a group's rows open or close it; a list's heading and the gaps do
+    /// nothing.
+    fn targets(&self, first: usize, skip: usize, height: usize) -> Vec<Option<Target>> {
         let mut out = Vec::with_capacity(height);
         for (i, d) in self.drawn.iter().enumerate().skip(first) {
             let from = if i == first { skip } else { 0 };
@@ -186,9 +229,10 @@ impl DrawCache {
                     return out;
                 }
                 let heading = d.place.as_ref().is_some_and(|p| p.head.is_some()) && r == 0;
-                out.push(match (&d.entry, &d.place) {
-                    (Entry::Tool { id, .. }, Some(_)) if !heading && r < d.content => {
-                        Some(id.clone())
+                out.push(match (&d.entries[0], &d.place, &d.toggle) {
+                    (_, _, Some(key)) if r < d.content => Some(Target::Toggle(key.clone())),
+                    (Entry::Tool { id, .. }, Some(_), _) if !heading && r < d.content => {
+                        Some(Target::Subagent(id.clone()))
                     }
                     _ => None,
                 });
@@ -197,6 +241,48 @@ impl DrawCache {
         out.resize(height, None);
         out
     }
+
+    /// The first row of the group of `key`, counted from the top of the transcript.
+    fn row_of(&self, key: &str) -> Option<usize> {
+        let i = self
+            .drawn
+            .iter()
+            .position(|d| d.toggle.as_deref() == Some(key))?;
+        Some(self.drawn[..i].iter().map(|d| d.rows).sum())
+    }
+}
+
+/// Whether two items draw the same way given the same entries: where they start does not matter.
+fn same_shape(a: &Item, b: &Item) -> bool {
+    match (a, b) {
+        (Item::One(_), Item::One(_)) => true,
+        (
+            Item::Explored {
+                range: r1,
+                open: o1,
+            },
+            Item::Explored {
+                range: r2,
+                open: o2,
+            },
+        ) => r1.len() == r2.len() && o1 == o2,
+        _ => false,
+    }
+}
+
+/// The group a click just opened or closed, taken once: its first row in the transcript and the screen row the
+/// click was on.
+fn held(app: &App, cache: &DrawCache) -> Option<(usize, usize)> {
+    let (key, row) = app.hold.borrow_mut().take()?;
+    Some((cache.row_of(&key)?, row))
+}
+
+/// The scroll offset that keeps a group's first row where it was clicked, `row` rows below the screen's top, now
+/// that it opened or closed: opening it would otherwise push it up as the rows under it grow from the bottom.
+fn hold(total: usize, at: usize, row: usize, height: usize) -> usize {
+    (total + row)
+        .saturating_sub(height + at)
+        .min(total.saturating_sub(height))
 }
 
 /// The scroll offset from the bottom to draw with, and keep. While you read further up, text added below would
@@ -473,6 +559,97 @@ fn took_label(t: std::time::Duration) -> String {
     } else {
         format!("{:.1}s", t.as_secs_f64())
     }
+}
+
+/// Calls that only looked around, on one line: what they looked at, counted. While one runs it shows under the
+/// line; opened, each call and the thoughts between them do.
+fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let running = |e: &Entry| {
+        matches!(
+            e,
+            Entry::Tool {
+                status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
+                ..
+            }
+        )
+    };
+    let busy = entries.iter().any(running);
+    let mut head = vec![
+        if busy {
+            Span::styled("◐ ", Style::default().fg(Color::Yellow))
+        } else {
+            Span::styled(
+                if open { "▾ " } else { "▸ " },
+                Style::default().fg(Color::Green),
+            )
+        },
+        Span::styled(if busy { "Exploring" } else { "Explored" }, bold),
+        Span::raw(format!(" {}", groups::exploring_counts(entries))),
+    ];
+    let took: Option<std::time::Duration> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Tool { took, .. } => Some(*took),
+            _ => None,
+        })
+        .sum();
+    if let (false, Some(t)) = (busy, took) {
+        head.push(Span::styled(format!(" · {}", took_label(t)), dim));
+    }
+    let mut lines = vec![Line::from(head)];
+    let shown: Vec<&Entry> = if open {
+        entries.iter().collect()
+    } else {
+        entries.iter().filter(|e| running(e)).take(1).collect()
+    };
+    let mut first = true;
+    let mut prefix = || {
+        let p = if first { "  └ " } else { "    " };
+        first = false;
+        Span::styled(p, dim)
+    };
+    for e in shown {
+        match e {
+            Entry::Tool {
+                title,
+                kind,
+                status,
+                output,
+                took,
+                ..
+            } => {
+                let mut spans = vec![prefix()];
+                let head = tool_head(title, *kind, *status);
+                // A finished call needs no mark of its own: the group's says how it went.
+                let skip = usize::from(*status == ToolCallStatus::Completed);
+                spans.extend(head.into_iter().skip(skip));
+                let n = clean(output).lines().count();
+                let mut note = Vec::new();
+                if n > 0 {
+                    note.push(format!("{n} {}", if n == 1 { "line" } else { "lines" }));
+                }
+                if let Some(t) = took {
+                    note.push(took_label(*t));
+                }
+                if !note.is_empty() {
+                    spans.push(Span::styled(format!(" · {}", note.join(" · ")), dim));
+                }
+                lines.push(Line::from(spans));
+            }
+            Entry::Thought(t) => {
+                for l in clean(t).lines().filter(|l| !l.trim().is_empty()) {
+                    lines.push(Line::from(vec![
+                        prefix(),
+                        Span::styled(l.to_string(), dim.add_modifier(Modifier::ITALIC)),
+                    ]));
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
 }
 
 /// Most of a running subagent's calls shown under its title; the earlier ones are counted.
@@ -769,10 +946,14 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         Page::Transcript => {
             let mut cache = app.draw_cache.borrow_mut();
-            let rows = cache.update(&app.entries, main.width, app.expand_tools);
+            let rows = cache.update(&app.entries, main.width, app.expand_tools, &app.open);
             let total: usize = rows.iter().sum();
             let before = app.drawn_rows.replace(total);
-            let up = settle_scroll(app.scroll_up.get(), before, total, main.height as usize);
+            let height = main.height as usize;
+            let up = match held(app, &cache) {
+                Some((at, row)) => hold(total, at, row, height),
+                None => settle_scroll(app.scroll_up.get(), before, total, height),
+            };
             app.scroll_up.set(up);
             let (first, skip) = window(&rows, main.height as usize, up);
             draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
@@ -974,13 +1155,22 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
         return 0;
     }
     let mut cache = app.sub_cache.borrow_mut();
-    let rows = cache.update(&v.entries, body.width, app.expand_tools);
+    let rows = cache.update(&v.entries, body.width, app.expand_tools, &app.open);
     let total: usize = rows.iter().sum();
     let before = app.sub_rows.replace(total);
-    let up = settle_scroll(app.sub_scroll.get(), before, total, body.height as usize);
+    let height = body.height as usize;
+    // A click is placed by its row in the whole area, which starts with the heading.
+    let heading = (body.y - area.y) as usize;
+    let up = match held(app, &cache) {
+        Some((at, row)) => hold(total, at, row.saturating_sub(heading), height),
+        None => settle_scroll(app.sub_scroll.get(), before, total, height),
+    };
     app.sub_scroll.set(up);
-    let (first, skip) = window(&rows, body.height as usize, up);
+    let (first, skip) = window(&rows, height, up);
     draw_transcript(buf, body, &cache.drawn, first, skip);
+    let mut targets = vec![None; heading];
+    targets.extend(cache.targets(first, skip, height));
+    *app.targets.borrow_mut() = targets;
     up
 }
 
@@ -1644,15 +1834,15 @@ mod tests {
         let mut cache = DrawCache::default();
         let mut entries = vec![Entry::Info("a".into()), Entry::Agent("one".into())];
         // One content row and a gap each.
-        assert_eq!(cache.update(&entries, 40, false), [2, 2]);
+        assert_eq!(cache.update(&entries, 40, false, &HashSet::new()), [2, 2]);
         let first = cache.drawn[0].lines.as_ptr();
         entries[1] = Entry::Agent("one\n\ntwo".into());
-        assert_eq!(cache.update(&entries, 40, false), [2, 4]);
+        assert_eq!(cache.update(&entries, 40, false, &HashSet::new()), [2, 4]);
         assert_eq!(cache.drawn[0].lines.as_ptr(), first);
         // "one" and "two" wrap at width 2.
-        assert_eq!(cache.update(&entries, 2, false), [2, 6]);
+        assert_eq!(cache.update(&entries, 2, false, &HashSet::new()), [2, 6]);
         entries.pop();
-        assert_eq!(cache.update(&entries, 2, false), [2]);
+        assert_eq!(cache.update(&entries, 2, false, &HashSet::new()), [2]);
     }
 
     #[test]
@@ -1660,8 +1850,8 @@ mod tests {
         let mut cache = DrawCache::default();
         // A padding row above and below, a gap, and the text wrapped to width - 2.
         let entries = vec![Entry::User("abcdef".into())];
-        assert_eq!(cache.update(&entries, 8, false), [4]);
-        assert_eq!(cache.update(&entries, 5, false), [5]);
+        assert_eq!(cache.update(&entries, 8, false, &HashSet::new()), [4]);
+        assert_eq!(cache.update(&entries, 5, false, &HashSet::new()), [5]);
     }
 
     fn tool(kind: ToolKind, title: &str, output: &str, status: ToolCallStatus) -> Entry {
@@ -1716,7 +1906,10 @@ mod tests {
         ];
         let mut cache = DrawCache::default();
         // The heading and the first row; the last row and the gap after the list; the answer and its gap.
-        assert_eq!(cache.update(&entries, 60, false), [2, 2, 2]);
+        assert_eq!(
+            cache.update(&entries, 60, false, &HashSet::new()),
+            [2, 2, 2]
+        );
         let a = texts(&cache.drawn[0].lines);
         assert_eq!(a[0], "2 subagents · 1 working · click one to see its work");
         assert!(a[1].starts_with("  ├ ◐ explore find a"), "{}", a[1]);
@@ -1731,7 +1924,10 @@ mod tests {
         // A third subagent joins the list: the row that was last no longer ends it.
         let mut more = entries.clone();
         more.insert(2, subagent("c", 0, ToolCallStatus::InProgress));
-        assert_eq!(cache.update(&more, 60, false), [2, 1, 2, 2]);
+        assert_eq!(
+            cache.update(&more, 60, false, &HashSet::new()),
+            [2, 1, 2, 2]
+        );
         assert!(texts(&cache.drawn[1].lines)[0].starts_with("  ├ ✓"));
         assert!(texts(&cache.drawn[2].lines)[0].ends_with("starting"));
 
@@ -1746,7 +1942,7 @@ mod tests {
             *took = None;
         }
         let mut c = DrawCache::default();
-        c.update(&[works, waits], 70, false);
+        c.update(&[works, waits], 70, false, &HashSet::new());
         let head = texts(&c.drawn[0].lines);
         assert_eq!(
             head[0],
@@ -1765,7 +1961,10 @@ mod tests {
 
         // A narrow screen cuts the rows rather than wrapping them.
         for width in [24, 12] {
-            assert_eq!(cache.update(&entries, width, false), [2, 2, 2]);
+            assert_eq!(
+                cache.update(&entries, width, false, &HashSet::new()),
+                [2, 2, 2]
+            );
             for d in &cache.drawn[..2] {
                 for l in texts(&d.lines) {
                     assert!(l.chars().count() <= width as usize, "{l:?} at {width}");
@@ -1774,7 +1973,7 @@ mod tests {
         }
 
         // Ctrl+O lists each one's calls under its row.
-        let rows = cache.update(&entries, 60, true);
+        let rows = cache.update(&entries, 60, true, &HashSet::new());
         assert_eq!(rows, [4, 5, 2]);
         assert_eq!(texts(&cache.drawn[0].lines)[2], "  │     ⎿ ✓ Read f1");
     }
@@ -1787,10 +1986,10 @@ mod tests {
             subagent("b", 1, ToolCallStatus::Completed),
         ];
         let mut cache = DrawCache::default();
-        let rows = cache.update(&entries, 40, false);
+        let rows = cache.update(&entries, 40, false, &HashSet::new());
         assert_eq!(rows, [2, 2, 2]);
-        let a = Some("a".to_string());
-        let b = Some("b".to_string());
+        let a = Some(Target::Subagent("a".into()));
+        let b = Some(Target::Subagent("b".into()));
         // The text and its gap, the heading, the two rows, the gap after the list, and the screen below it.
         assert_eq!(
             cache.targets(0, 0, 7),
@@ -1847,7 +2046,7 @@ mod tests {
         assert_eq!(shown[4], "    … 12 more lines");
         // Nothing of it sits on a panel.
         let mut cache = DrawCache::default();
-        assert_eq!(cache.update(&[e], 40, false), [6]);
+        assert_eq!(cache.update(&[e], 40, false, &HashSet::new()), [6]);
         assert_eq!(cache.drawn[0].panel, None);
     }
 
@@ -1885,6 +2084,73 @@ mod tests {
             texts(&tool_lines(&failed, false)),
             ["✗ Read x · 1.2s", "  └ no such file"]
         );
+    }
+
+    #[test]
+    fn looking_calls_in_a_row_are_one_line_until_clicked() {
+        use crate::groups::tests::{call, read};
+        let mut entries = vec![
+            Entry::Agent("look".into()),
+            read("a"),
+            Entry::Thought("then the tests".into()),
+            call(
+                "b",
+                ToolKind::Search,
+                "Grep fn main",
+                ToolCallStatus::InProgress,
+            ),
+        ];
+        let mut cache = DrawCache::default();
+        let none = HashSet::new();
+        // While one runs, it shows under the line.
+        assert_eq!(cache.update(&entries, 60, false, &none), [2, 3]);
+        assert_eq!(
+            texts(&cache.drawn[1].lines),
+            [
+                "◐ Exploring 1 file, 1 search",
+                "  └ ◐ Grep fn main · 1 line · 500ms"
+            ]
+        );
+        // Done: one line, which a click opens and closes.
+        if let Entry::Tool { status, .. } = &mut entries[3] {
+            *status = ToolCallStatus::Completed;
+        }
+        assert_eq!(cache.update(&entries, 60, false, &none), [2, 2]);
+        assert_eq!(
+            texts(&cache.drawn[1].lines),
+            ["▸ Explored 1 file, 1 search · 1.0s"]
+        );
+        let key = Target::Toggle("explored:a".into());
+        assert_eq!(
+            cache.targets(0, 0, 5),
+            [None, None, Some(key.clone()), None, None]
+        );
+        let open = HashSet::from(["explored:a".to_string()]);
+        assert_eq!(cache.update(&entries, 60, false, &open), [2, 5]);
+        assert_eq!(
+            texts(&cache.drawn[1].lines),
+            [
+                "▾ Explored 1 file, 1 search · 1.0s",
+                "  └ Read a.rs · 1 line · 500ms",
+                "    then the tests",
+                "    Grep fn main · 1 line · 500ms"
+            ]
+        );
+        assert_eq!(cache.row_of("explored:a"), Some(2));
+        // Ctrl+O shows each call on its own, with its output.
+        assert_eq!(cache.update(&entries, 60, true, &none).len(), 4);
+    }
+
+    #[test]
+    fn a_group_clicked_open_keeps_its_first_row_where_it_was() {
+        // 100 rows on a 20-row screen; the group starts at row 70 and was clicked on screen row 5.
+        assert_eq!(hold(100, 70, 5, 20), 15);
+        // It grew by 30 rows below it: the offset grows with them.
+        assert_eq!(hold(130, 70, 5, 20), 45);
+        // Near the top, it cannot be pushed below where the transcript starts.
+        assert_eq!(hold(100, 2, 10, 20), 80);
+        // Shorter than the screen: nothing to scroll.
+        assert_eq!(hold(10, 3, 3, 20), 0);
     }
 
     #[test]

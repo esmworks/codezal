@@ -110,20 +110,31 @@ impl App {
                     self.selection = None;
                     self.scroll(-(wheel_lines() as isize));
                 }
-                // A click without a drag on a subagent's row opens its work.
+                // A click without a drag on a subagent's row opens its work; on a group, opens or closes it.
                 MouseEventKind::Up(MouseButton::Left)
-                    if self.top() == Top::Transcript
+                    if matches!(self.top(), Top::Transcript | Top::Subagent)
                         && self.selection.is_some_and(|s| s.head == s.anchor) =>
                 {
                     self.selection = None;
                     let area = self.transcript.get();
-                    let call = area
+                    let row = at.y.saturating_sub(area.y) as usize;
+                    let target = area
                         .contains(at)
-                        .then(|| self.targets.borrow().get((at.y - area.y) as usize).cloned())
+                        .then(|| self.targets.borrow().get(row).cloned())
                         .flatten()
                         .flatten();
-                    if let Some(call) = call {
-                        self.open_subagent(call);
+                    match target {
+                        Some(Target::Subagent(call)) => self.open_subagent(call),
+                        Some(Target::Toggle(key)) => {
+                            if !self.open.remove(&key) {
+                                self.open.insert(key.clone());
+                            }
+                            // The group's first row on screen stays where it is.
+                            let want = Some(Target::Toggle(key.clone()));
+                            let top = self.targets.borrow().iter().position(|t| *t == want);
+                            *self.hold.borrow_mut() = Some((key, top.unwrap_or(row)));
+                        }
+                        None => {}
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {

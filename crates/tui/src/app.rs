@@ -1,6 +1,6 @@
 //! State and input handling.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::stream::{Pending, FRAME};
+use crate::view::Target;
 
 /// Shortest time between two frames: about 60 a second.
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
@@ -151,8 +152,12 @@ pub struct App {
     jobs_asked: bool,
     /// Seconds counted while something is watched, to list the commands every other one.
     ticks: u64,
-    /// For each row of the transcript on screen, the subagent call a click there opens.
-    pub targets: std::cell::RefCell<Vec<Option<String>>>,
+    /// For each row of the transcript on screen, what a click there does.
+    pub targets: std::cell::RefCell<Vec<Option<crate::view::Target>>>,
+    /// The groups opened with a click, by key.
+    pub open: HashSet<String>,
+    /// A group just opened or closed and the screen row it was clicked on, which the next frame keeps it on.
+    pub hold: std::cell::RefCell<Option<(String, usize)>>,
     /// Tool output shown whole instead of its first or last lines (Ctrl+O).
     pub expand_tools: bool,
     /// When each running tool call started.
@@ -253,6 +258,8 @@ pub async fn run(opts: Options) -> Result<()> {
         sub_scroll: Default::default(),
         sub_rows: Default::default(),
         targets: Default::default(),
+        open: HashSet::new(),
+        hold: Default::default(),
         expand_tools: false,
         tool_started: HashMap::new(),
         tokens: (0, 0),

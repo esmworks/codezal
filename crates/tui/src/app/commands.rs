@@ -22,8 +22,9 @@ pub(super) const KEYS: &[(&str, &str)] = &[
     ("Ctrl+D", "quit when the input is empty"),
     ("wheel, PgUp/PgDn", "scroll"),
     ("Ctrl+Home, Ctrl+End", "oldest, latest"),
-    ("Ctrl+O", "show whole tool output"),
+    ("Ctrl+O", "show every call and its whole output"),
     ("drag", "copy text"),
+    ("click a group", "open or close it"),
     ("click a subagent", "see its work; or /agents"),
     (
         "in its work",
