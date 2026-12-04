@@ -24,7 +24,7 @@ use crate::stream::{Pending, FRAME};
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 use crate::Options;
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     User(String),
     Agent(String),
@@ -39,8 +39,12 @@ pub enum Entry {
         output: String,
         /// How long the call ran, when it ran in this TUI (not for a replayed session).
         took: Option<Duration>,
-        /// A subagent's own tool calls, shown inside its call rather than as calls of their own.
+        /// A subagent's own tool calls, counted on its row rather than shown as calls of their own.
         children: Vec<SubCall>,
+        /// A call of the `subagent` tool, drawn as a row of its own rather than as a tool's output.
+        subagent: bool,
+        /// The subagent's session, where its work can be read, once the agent names it.
+        sub_session: Option<String>,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript.
@@ -53,7 +57,7 @@ pub enum Entry {
 }
 
 /// One tool call of a subagent.
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubCall {
     pub id: String,
     pub title: String,
@@ -66,6 +70,121 @@ fn parent_call(meta: Option<&Value>) -> Option<String> {
         .pointer("/codezal/parentToolCallId")?
         .as_str()
         .map(str::to_string)
+}
+
+impl Entry {
+    pub fn is_subagent(&self) -> bool {
+        matches!(self, Entry::Tool { subagent: true, .. })
+    }
+}
+
+/// Whether the agent marks a call as one of the `subagent` tool, and the session it names for it.
+fn subagent_meta(meta: Option<&Value>) -> (bool, Option<String>) {
+    let Some(m) = meta.and_then(|m| m.get("codezal")) else {
+        return (false, None);
+    };
+    let session = m
+        .get("subagentSessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (
+        m.get("subagent").and_then(Value::as_bool) == Some(true),
+        session,
+    )
+}
+
+/// The text a tool call update carries, for the call's output: its text, and the files it changed.
+fn update_text(u: &codezal_protocol::ToolCallUpdate) -> Option<String> {
+    u.content.as_ref().map(|c| {
+        c.iter()
+            .filter_map(|c| match c {
+                ToolCallContent::Content {
+                    content: ContentBlock::Text { text },
+                } => Some(text.clone()),
+                ToolCallContent::Diff { path, .. } => Some(format!("changed {path}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// A subagent's history, from the updates that replay it, as the entries of its own transcript.
+pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for update in updates {
+        match update {
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::User(s)) => {
+                    s.push('\n');
+                    s.push_str(&text);
+                }
+                _ => entries.push(Entry::User(text)),
+            },
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::Agent(s)) => s.push_str(&text),
+                _ => entries.push(Entry::Agent(text)),
+            },
+            SessionUpdate::AgentThoughtChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::Thought(s)) => s.push_str(&text),
+                _ => entries.push(Entry::Thought(text)),
+            },
+            SessionUpdate::ToolCall(t) => entries.push(Entry::Tool {
+                id: t.tool_call_id,
+                detail: tool_detail(t.kind, t.raw_input.as_ref()),
+                kind: t.kind,
+                title: t.title,
+                status: t.status.unwrap_or(ToolCallStatus::Pending),
+                output: String::new(),
+                took: None,
+                children: Vec::new(),
+                subagent: false,
+                sub_session: None,
+            }),
+            SessionUpdate::ToolCallUpdate(u) => {
+                let text = update_text(&u);
+                let found = entries
+                    .iter_mut()
+                    .rev()
+                    .find(|e| matches!(e, Entry::Tool { id, .. } if *id == u.tool_call_id));
+                if let Some(Entry::Tool { status, output, .. }) = found {
+                    if let Some(s) = u.status {
+                        *status = s;
+                    }
+                    if let Some(t) = text {
+                        *output = t;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+/// A subagent's work as its own transcript. It is read again from the agent as the subagent goes on, since only
+/// its calls, not its text, reach the session's updates.
+pub struct SubView {
+    /// The `subagent` call in the transcript whose work this is.
+    pub call: String,
+    /// The session it was opened in: opening another closes the view.
+    session: Option<String>,
+    pub title: String,
+    pub entries: Vec<Entry>,
+    /// Shown while there is nothing to show: that it is being read, or why it could not be.
+    pub note: Option<String>,
+    /// A read is on its way; `again` asks for one more once it comes, as the subagent went on meanwhile.
+    fetching: bool,
+    again: bool,
 }
 
 /// Text being selected with the mouse, in screen cells: where the drag started and where it is now.
@@ -110,6 +229,8 @@ enum Done {
     LoggedOut(String, Result<Value, RpcError>),
     /// The messages of the session that can be gone back to.
     Checkpoints(Result<Value, RpcError>),
+    /// A subagent's work so far, for the call it was asked for.
+    History(String, Result<Value, RpcError>),
     /// The answer to going back (`true`) or to redoing (`false`).
     Rewound(bool, Result<Value, RpcError>),
 }
@@ -188,6 +309,45 @@ fn mode_rows(modes: &[(String, String, String)], current: &str) -> Vec<crate::pi
         .collect()
 }
 
+/// The rows of the subagent list: each subagent's name and task, and how it stands, the latest first.
+fn agent_rows(entries: &[Entry]) -> Vec<crate::picker::Row> {
+    entries
+        .iter()
+        .rev()
+        .filter_map(|e| match e {
+            Entry::Tool {
+                id,
+                title,
+                status,
+                children,
+                subagent: true,
+                ..
+            } => {
+                let state = match status {
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress => "working",
+                    ToolCallStatus::Completed => "done",
+                    ToolCallStatus::Failed => "failed",
+                };
+                let n = children.len();
+                let detail = match n {
+                    0 => state.to_string(),
+                    1 => format!("{state} · 1 call"),
+                    _ => format!("{state} · {n} calls"),
+                };
+                Some(crate::picker::Row {
+                    id: id.clone(),
+                    title: title.clone(),
+                    detail,
+                    group: String::new(),
+                    current: false,
+                    deletable: false,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn rewind_choice(id: &str, title: &str, detail: &str) -> crate::picker::Row {
     crate::picker::Row {
         id: id.into(),
@@ -246,6 +406,14 @@ pub struct App {
     /// Answer text received during a turn and not drawn yet.
     pending: Option<Pending>,
     pub draw_cache: std::cell::RefCell<crate::view::DrawCache>,
+    /// A subagent's work, shown in place of the transcript until Esc.
+    pub sub_view: Option<SubView>,
+    pub sub_cache: std::cell::RefCell<crate::view::DrawCache>,
+    /// Lines scrolled up from the bottom of the subagent's work, and its rows when last drawn.
+    pub sub_scroll: std::cell::Cell<usize>,
+    pub sub_rows: std::cell::Cell<usize>,
+    /// For each row of the transcript on screen, the subagent call a click there opens.
+    pub targets: std::cell::RefCell<Vec<Option<String>>>,
     /// Tool output shown whole instead of its first or last lines (Ctrl+O).
     pub expand_tools: bool,
     /// When each running tool call started.
@@ -325,6 +493,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+Home, Ctrl+End", "oldest, latest"),
     ("Ctrl+O", "show whole tool output"),
     ("drag", "copy text"),
+    ("click a subagent", "see its work; or /agents"),
 ];
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
@@ -378,6 +547,11 @@ pub async fn run(opts: Options) -> Result<()> {
         entries: vec![Entry::Banner],
         pending: None,
         draw_cache: Default::default(),
+        sub_view: None,
+        sub_cache: Default::default(),
+        sub_scroll: Default::default(),
+        sub_rows: Default::default(),
+        targets: Default::default(),
         expand_tools: false,
         tool_started: HashMap::new(),
         tokens: (0, 0),
@@ -503,6 +677,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 }
             }
             dirty = true;
+            app.tidy_view();
             if app.quit || app.agent_gone {
                 break;
             }
@@ -941,7 +1116,7 @@ impl App {
             }
             return;
         }
-        if self.busy && !matches!(cmd, "/help" | "/quit" | "/exit") {
+        if self.busy && !matches!(cmd, "/help" | "/agents" | "/quit" | "/exit") {
             self.error("a turn is running; stop it with Esc first");
             return;
         }
@@ -978,6 +1153,7 @@ impl App {
                 self.load(arg);
             }
             "/mode" if arg.is_empty() => self.open_modes(),
+            "/agents" => self.open_agents(),
             "/mode" => self.set_mode(arg).await,
             "/providers" | "/login" => self.open_providers(),
             "/model" => {
@@ -1169,7 +1345,6 @@ impl App {
             .push(crate::picker::Screen::key_field(id, &name, prompt));
     }
 
-    /// Opens the list of the session's messages to go back to.
     /// The list of the agent's modes, the one on marked and chosen.
     fn open_modes(&mut self) {
         if self.modes.is_empty() {
@@ -1204,6 +1379,19 @@ impl App {
         Ok(())
     }
 
+    /// The subagents of this session, the latest first, to open one's work.
+    fn open_agents(&mut self) {
+        let rows = agent_rows(&self.entries);
+        if rows.is_empty() {
+            self.error("no subagent has run in this session");
+            return;
+        }
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Agents, "Subagents");
+        screen.set_rows(rows);
+        self.picker.push(screen);
+    }
+
+    /// Opens the list of the session's messages to go back to.
     fn open_rewind(&mut self) {
         let Some(sid) = self.session.clone() else {
             self.error("no session to go back in");
@@ -1496,6 +1684,10 @@ impl App {
                         self.set_mode(id).await;
                     }
                 }
+                Kind::Agents => {
+                    self.picker.clear();
+                    self.open_subagent(id);
+                }
                 Kind::Sessions { .. } => {
                     self.picker.clear();
                     if self.session.as_deref() != Some(id.as_str()) {
@@ -1554,6 +1746,23 @@ impl App {
                 MouseEventKind::ScrollDown => {
                     self.selection = None;
                     self.scroll(-(wheel_lines() as isize));
+                }
+                // A click without a drag on a subagent's row opens its work.
+                MouseEventKind::Up(MouseButton::Left)
+                    if self.sub_view.is_none()
+                        && self.permission.is_none()
+                        && self.selection.is_some_and(|s| s.head == s.anchor) =>
+                {
+                    self.selection = None;
+                    let area = self.transcript.get();
+                    let call = area
+                        .contains(at)
+                        .then(|| self.targets.borrow().get((at.y - area.y) as usize).cloned())
+                        .flatten()
+                        .flatten();
+                    if let Some(call) = call {
+                        self.open_subagent(call);
+                    }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.selection = self.transcript.get().contains(at).then_some(Selection {
@@ -1692,6 +1901,10 @@ impl App {
     async fn on_key(&mut self, key: KeyEvent) {
         if !self.picker.is_empty() {
             self.on_picker_key(key).await;
+            return;
+        }
+        if self.sub_view.is_some() {
+            self.on_view_key(key);
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1880,6 +2093,7 @@ impl App {
                     }
                 }
             }
+            Done::History(call, r) => self.history_read(call, r),
             Done::Rewound(back, r) => {
                 self.going_back = false;
                 self.rewound(back, r);
@@ -2049,8 +2263,142 @@ impl App {
     /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
     /// is not owed back before scrolling down moves anything.
     fn scroll(&mut self, by: isize) {
-        let up = self.scroll_up.get();
-        self.scroll_up.set(up.saturating_add_signed(by));
+        let at = if self.sub_view.is_some() {
+            &self.sub_scroll
+        } else {
+            &self.scroll_up
+        };
+        at.set(at.get().saturating_add_signed(by));
+    }
+
+    /// Keys while a subagent's work is open: they read it, and Esc goes back. Ctrl+C goes back too rather than
+    /// stopping the turn, which a press meant for this view should not do.
+    fn on_view_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.sub_view = None,
+            KeyCode::Char('c') if ctrl => self.sub_view = None,
+            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Up => self.scroll(1),
+            KeyCode::Down => self.scroll(-1),
+            KeyCode::PageUp => self.scroll(10),
+            KeyCode::PageDown => self.scroll(-10),
+            KeyCode::Home => self.sub_scroll.set(usize::MAX),
+            KeyCode::End => self.sub_scroll.set(0),
+            _ => {}
+        }
+    }
+
+    /// Opens the work of the subagent that `call` ran, in place of the transcript.
+    fn open_subagent(&mut self, call: String) {
+        let Some(Entry::Tool { title, .. }) = self
+            .entries
+            .iter()
+            .find(|e| e.is_subagent() && matches!(e, Entry::Tool { id, .. } if *id == call))
+        else {
+            return;
+        };
+        self.sub_view = Some(SubView {
+            call,
+            session: self.session.clone(),
+            title: title.clone(),
+            entries: Vec::new(),
+            note: Some("reading its work…".into()),
+            fetching: false,
+            again: false,
+        });
+        *self.sub_cache.borrow_mut() = Default::default();
+        self.sub_scroll.set(0);
+        self.sub_rows.set(0);
+        self.fetch_subagent();
+    }
+
+    /// Reads the open subagent's work from the agent; while a read is on its way, one more is asked for after it.
+    fn fetch_subagent(&mut self) {
+        let Some(v) = &self.sub_view else { return };
+        let (child, finished) = self
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Tool {
+                    id,
+                    sub_session,
+                    status,
+                    ..
+                } if *id == v.call => Some((
+                    sub_session.clone(),
+                    matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed),
+                )),
+                _ => None,
+            })
+            .unwrap_or((None, true));
+        let session = self.session.clone();
+        let Some(v) = &mut self.sub_view else { return };
+        if v.fetching {
+            v.again = true;
+            return;
+        }
+        let (Some(child), Some(session)) = (child, session) else {
+            // The agent names the subagent's session as it starts it; one that ended unnamed, as when it could not
+            // start, left nothing to read.
+            if v.entries.is_empty() {
+                v.note = Some(if finished {
+                    "it kept no record of its work".into()
+                } else {
+                    "starting…".into()
+                });
+            }
+            return;
+        };
+        v.fetching = true;
+        let (client, tx, call) = (self.client.clone(), self.done_tx.clone(), v.call.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_HISTORY,
+                    json!({"sessionId": session, "subagentId": child}),
+                )
+                .await;
+            let _ = tx.send(Done::History(call, r));
+        });
+    }
+
+    /// Reads the open subagent's work again if it is `call`'s, which just went on.
+    fn subagent_went_on(&mut self, call: &str) {
+        if self.sub_view.as_ref().is_some_and(|v| v.call == call) {
+            self.fetch_subagent();
+        }
+    }
+
+    /// Closes the subagent's work once its call is gone from the transcript, as after /new, /clear, opening
+    /// another session or going back.
+    fn tidy_view(&mut self) {
+        let Some(v) = &self.sub_view else { return };
+        let there = self
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Tool { id, .. } if *id == v.call));
+        if v.session != self.session || !there {
+            self.sub_view = None;
+        }
+    }
+
+    fn history_read(&mut self, call: String, r: Result<Value, RpcError>) {
+        let Some(v) = self.sub_view.as_mut().filter(|v| v.call == call) else {
+            return;
+        };
+        v.fetching = false;
+        match r.map(|mut v| serde_json::from_value::<Vec<SessionUpdate>>(v["updates"].take())) {
+            Ok(Ok(updates)) => {
+                v.entries = entries_from(updates);
+                v.note = v.entries.is_empty().then(|| "nothing yet".into());
+            }
+            Ok(Err(e)) => v.note = Some(format!("cannot read its work: {e}")),
+            Err(e) => v.note = Some(format!("cannot read its work: {}", error_text(&e))),
+        }
+        if std::mem::take(&mut v.again) {
+            self.fetch_subagent();
+        }
     }
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut Entry> {
@@ -2158,6 +2506,7 @@ impl App {
                                 status: t.status.unwrap_or(ToolCallStatus::Pending),
                             });
                         }
+                        self.subagent_went_on(&parent);
                     }
                     SessionUpdate::ToolCallUpdate(u) if parent_call(u.meta.as_ref()).is_some() => {
                         let parent = parent_call(u.meta.as_ref()).unwrap_or_default();
@@ -2171,12 +2520,14 @@ impl App {
                                 }
                             }
                         }
+                        self.subagent_went_on(&parent);
                     }
                     SessionUpdate::ToolCall(t) => {
                         if self.busy {
                             self.tool_started
                                 .insert(t.tool_call_id.clone(), Instant::now());
                         }
+                        let (subagent, sub_session) = subagent_meta(t.meta.as_ref());
                         self.entries.push(Entry::Tool {
                             id: t.tool_call_id,
                             detail: tool_detail(t.kind, t.raw_input.as_ref()),
@@ -2186,23 +2537,13 @@ impl App {
                             output: String::new(),
                             took: None,
                             children: Vec::new(),
+                            subagent,
+                            sub_session,
                         })
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
-                        let text: Option<String> = u.content.as_ref().map(|c| {
-                            c.iter()
-                                .filter_map(|c| match c {
-                                    ToolCallContent::Content {
-                                        content: ContentBlock::Text { text },
-                                    } => Some(text.clone()),
-                                    ToolCallContent::Diff { path, .. } => {
-                                        Some(format!("changed {path}"))
-                                    }
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        });
+                        let text = update_text(&u);
+                        let (_, named) = subagent_meta(u.meta.as_ref());
                         let finished = matches!(
                             u.status,
                             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
@@ -2217,9 +2558,13 @@ impl App {
                             status,
                             output,
                             took,
+                            sub_session,
                             ..
                         }) = self.tool_mut(&u.tool_call_id)
                         {
+                            if named.is_some() {
+                                *sub_session = named;
+                            }
                             if let Some(s) = u.status {
                                 *status = s;
                             }
@@ -2233,6 +2578,7 @@ impl App {
                                 *output = t;
                             }
                         }
+                        self.subagent_went_on(&u.tool_call_id);
                     }
                     SessionUpdate::Plan { entries } => {
                         if let Some(Entry::Plan(p)) = self.entries.last_mut() {
@@ -2320,6 +2666,96 @@ mod tests {
         );
         assert_eq!(session_left(None, Some("new")), None);
         assert_eq!(session_left(Some("same".into()), Some("same")), None);
+    }
+
+    #[test]
+    fn a_subagents_work_reads_as_a_transcript_of_its_own() {
+        let updates: Vec<SessionUpdate> = serde_json::from_value(json!([
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "find it"}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "where"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Looking"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " now."}},
+            {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute",
+             "status": "pending", "rawInput": {"command": "ls"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+             "content": [{"type": "content", "content": {"type": "text", "text": "a\nb"}}]},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Found."}}
+        ]))
+        .unwrap();
+        let entries = entries_from(updates);
+        assert_eq!(entries.len(), 5, "{entries:?}");
+        assert_eq!(entries[0], Entry::User("find it".into()));
+        assert_eq!(entries[1], Entry::Thought("where".into()));
+        assert_eq!(entries[2], Entry::Agent("Looking now.".into()));
+        assert!(matches!(
+            &entries[3],
+            Entry::Tool { title, status: ToolCallStatus::Completed, output, subagent: false, .. }
+                if title == "ls" && output == "a\nb"
+        ));
+        assert_eq!(entries[4], Entry::Agent("Found.".into()));
+    }
+
+    #[test]
+    fn the_agent_marks_a_subagents_call_and_names_its_session() {
+        assert_eq!(subagent_meta(None), (false, None));
+        assert_eq!(
+            subagent_meta(Some(&json!({"codezal": {"parentToolCallId": "p"}}))),
+            (false, None)
+        );
+        assert_eq!(
+            subagent_meta(Some(&json!({"codezal": {"subagent": true}}))),
+            (true, None)
+        );
+        assert_eq!(
+            subagent_meta(Some(
+                &json!({"codezal": {"subagent": true, "subagentSessionId": "kid"}})
+            )),
+            (true, Some("kid".into()))
+        );
+    }
+
+    #[test]
+    fn the_subagent_list_holds_subagents_only_the_latest_first() {
+        let sub = |id: &str, status, calls: usize| Entry::Tool {
+            id: id.into(),
+            title: format!("explore · {id}"),
+            kind: None,
+            detail: String::new(),
+            status,
+            output: String::new(),
+            took: None,
+            children: (0..calls)
+                .map(|i| SubCall {
+                    id: format!("{id}{i}"),
+                    title: "Read".into(),
+                    status: ToolCallStatus::Completed,
+                })
+                .collect(),
+            subagent: true,
+            sub_session: None,
+        };
+        let mut plain = sub("bash", ToolCallStatus::Completed, 0);
+        if let Entry::Tool { subagent, .. } = &mut plain {
+            *subagent = false;
+        }
+        let entries = vec![
+            sub("a", ToolCallStatus::Completed, 1),
+            plain,
+            sub("b", ToolCallStatus::InProgress, 3),
+            sub("c", ToolCallStatus::Failed, 0),
+        ];
+        let rows: Vec<_> = agent_rows(&entries)
+            .into_iter()
+            .map(|r| (r.id, r.detail))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("c".to_string(), "failed".to_string()),
+                ("b".to_string(), "working · 3 calls".to_string()),
+                ("a".to_string(), "done · 1 call".to_string()),
+            ]
+        );
     }
 
     #[test]

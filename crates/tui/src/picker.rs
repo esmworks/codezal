@@ -12,6 +12,8 @@ pub enum Kind {
     Model,
     /// The agent's modes: whether tools ask before they run.
     Mode,
+    /// The session's subagents, to open one's work.
+    Agents,
     /// Sessions of this folder, or of every folder.
     Sessions {
         all: bool,
@@ -337,6 +339,7 @@ impl Screen {
         match self.kind {
             Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
             Kind::Mode => "↑↓ choose · Enter use · Esc back".into(),
+            Kind::Agents => "↑↓ choose · Enter see its work · Esc back".into(),
             Kind::Providers => {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }

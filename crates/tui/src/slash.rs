@@ -19,6 +19,7 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("model", None, "choose the model; or /model <name>"),
     ("providers", None, "connect a provider or forget its key"),
     ("mode", None, "ask before tools run, or not; or /mode <id>"),
+    ("agents", None, "see the work of a subagent of this session"),
     ("rewind", None, "go back to an earlier message, files too"),
     ("redo", None, "undo the last /rewind"),
     ("help", None, "keys and commands"),

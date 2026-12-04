@@ -64,6 +64,52 @@ struct Drawn {
     rows: usize,
     /// The answer's Markdown blocks, so a growing answer redraws only its last block.
     blocks: Blocks,
+    /// Where a subagent's row sits among the subagents called together.
+    place: Option<Place>,
+}
+
+/// A subagent's row among the subagents called one after another, drawn as one list: the first row carries the
+/// list's heading, the others sit right under it, and only the last leaves a gap.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    /// On the first row: how many subagents the list holds, and how many of them still work.
+    head: Option<(usize, usize)>,
+    last: bool,
+}
+
+/// The place of each subagent's row, `None` for every other entry.
+fn places(entries: &[Entry]) -> Vec<Option<Place>> {
+    let mut out = vec![None; entries.len()];
+    let mut i = 0;
+    while i < entries.len() {
+        if !entries[i].is_subagent() {
+            i += 1;
+            continue;
+        }
+        let end = (i..entries.len())
+            .find(|&j| !entries[j].is_subagent())
+            .unwrap_or(entries.len());
+        let working = entries[i..end]
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Entry::Tool {
+                        status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
+                        ..
+                    }
+                )
+            })
+            .count();
+        for (j, slot) in out.iter_mut().enumerate().take(end).skip(i) {
+            *slot = Some(Place {
+                head: (j == i).then_some((end - i, working)),
+                last: j + 1 == end,
+            });
+        }
+        i = end;
+    }
+    out
 }
 
 impl Drawn {
@@ -84,9 +130,10 @@ impl DrawCache {
     /// Brings the cache up to date with `entries` and returns each entry's height in rows.
     fn update(&mut self, entries: &[Entry], width: u16, expanded: bool) -> Vec<usize> {
         self.drawn.truncate(entries.len());
-        for (i, e) in entries.iter().enumerate() {
+        let places = places(entries);
+        for (i, (e, place)) in entries.iter().zip(places).enumerate() {
             if let Some(d) = self.drawn.get(i) {
-                if d.width == width && d.expanded == expanded && d.entry == *e {
+                if d.width == width && d.expanded == expanded && d.entry == *e && d.place == place {
                     continue;
                 }
             }
@@ -95,8 +142,12 @@ impl DrawCache {
                 .get_mut(i)
                 .map(|d| std::mem::take(&mut d.blocks))
                 .unwrap_or_default();
-            let (lines, panel) = entry_lines(e, &mut blocks, expanded, width);
+            let (lines, panel) = match &place {
+                Some(p) => (subagent_row(e, p, expanded, width), None),
+                None => entry_lines(e, &mut blocks, expanded, width),
+            };
             let pad = usize::from(panel.is_some());
+            let gap = place.as_ref().map_or(1, |p| usize::from(p.last));
             let inner = width.saturating_sub(2 * pad as u16).max(1);
             let content = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
@@ -108,8 +159,9 @@ impl DrawCache {
                 lines,
                 panel,
                 content,
-                rows: content + 2 * pad + 1,
+                rows: content + 2 * pad + gap,
                 blocks,
+                place,
             };
             match self.drawn.get_mut(i) {
                 Some(slot) => *slot = d,
@@ -117,6 +169,29 @@ impl DrawCache {
             }
         }
         self.drawn.iter().map(|d| d.rows).collect()
+    }
+
+    /// For each of `height` screen rows drawn from entry `first` on, skipping `skip` rows of it: the call of the
+    /// subagent whose row it is, so a click there opens its work. The list's heading and the gap open nothing.
+    fn targets(&self, first: usize, skip: usize, height: usize) -> Vec<Option<String>> {
+        let mut out = Vec::with_capacity(height);
+        for (i, d) in self.drawn.iter().enumerate().skip(first) {
+            let from = if i == first { skip } else { 0 };
+            for r in from..d.rows {
+                if out.len() == height {
+                    return out;
+                }
+                let heading = d.place.as_ref().is_some_and(|p| p.head.is_some()) && r == 0;
+                out.push(match (&d.entry, &d.place) {
+                    (Entry::Tool { id, .. }, Some(_)) if !heading && r < d.content => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                });
+            }
+        }
+        out.resize(height, None);
+        out
     }
 }
 
@@ -409,6 +484,127 @@ fn subagent_lines(
     lines
 }
 
+/// A subagent on one row: its mark, its name and task, and on the right how far it got. The first row of a list
+/// heads it with how many there are; Ctrl+O lists each one's calls under its row. Its whole work opens with a
+/// click or `/agents`.
+fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Line<'static>> {
+    let Entry::Tool {
+        title,
+        status,
+        took,
+        children,
+        ..
+    } = e
+    else {
+        return Vec::new();
+    };
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let width = width as usize;
+    let mut lines = Vec::new();
+    if let Some((n, working)) = place.head {
+        let mut head = vec![Span::styled(
+            if n == 1 {
+                "1 subagent".to_string()
+            } else {
+                format!("{n} subagents")
+            },
+            bold,
+        )];
+        let mut note = String::new();
+        if working > 0 {
+            note.push_str(&format!(" · {working} working"));
+        }
+        note.push_str(" · click one to see its work");
+        head.push(Span::styled(note, dim));
+        lines.push(cut_line(head, width));
+    }
+    let running = matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+    let mark = match status {
+        _ if running => Span::styled("◐ ", Style::default().fg(Color::Yellow)),
+        ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
+        _ => Span::styled("✓ ", Style::default().fg(Color::Green)),
+    };
+    let branch = if place.last { "└ " } else { "├ " };
+
+    let mut right = Vec::new();
+    let n = children.len();
+    if n > 0 {
+        right.push(format!("{n} {}", if n == 1 { "call" } else { "calls" }));
+    }
+    if running {
+        match children.last() {
+            Some(c) => right.push(clean(&c.title)),
+            None => right.push("starting".into()),
+        }
+    } else if let Some(t) = took {
+        right.push(if t.as_millis() < 1000 {
+            format!("{}ms", t.as_millis())
+        } else {
+            format!("{:.1}s", t.as_secs_f64())
+        });
+    }
+    let title = clean(title);
+    let (name, task) = match title.split_once(" · ") {
+        Some((n, t)) => (n.to_string(), t.to_string()),
+        None => (title.clone(), String::new()),
+    };
+    // The right side takes at most half the row; the name and then the task are cut to what is left.
+    let lead = 2 + 2 + 2;
+    let right = cut(&right.join(" · "), width / 2);
+    let room_left = width.saturating_sub(lead + right.chars().count() + 2);
+    let name = cut(&name, room_left);
+    let task = cut(&task, room_left.saturating_sub(name.chars().count() + 1));
+    let used = lead
+        + name.chars().count()
+        + if task.is_empty() {
+            0
+        } else {
+            1 + task.chars().count()
+        };
+    let fill = width.saturating_sub(used + right.chars().count()).max(1);
+    let mut row = vec![
+        Span::styled(format!("  {branch}"), dim),
+        mark,
+        Span::styled(name, bold),
+    ];
+    if !task.is_empty() {
+        row.push(Span::raw(format!(" {task}")));
+    }
+    if !right.is_empty() {
+        row.push(Span::raw(" ".repeat(fill)));
+        row.push(Span::styled(right, dim));
+    }
+    lines.push(Line::from(row));
+
+    if expanded {
+        let under = if place.last { "      " } else { "  │   " };
+        for l in subagent_lines(children, *status, true) {
+            let mut spans = vec![Span::styled(under, dim)];
+            spans.extend(l.spans);
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
+}
+
+/// `spans` in at most `width` columns: the span that crosses the edge is cut and the rest are left out.
+fn cut_line(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let mut out = Vec::new();
+    let mut room = width;
+    for s in spans {
+        let n = s.content.chars().count();
+        if n <= room {
+            room -= n;
+            out.push(s);
+        } else {
+            out.push(Span::styled(cut(&s.content, room), s.style));
+            break;
+        }
+    }
+    Line::from(out)
+}
+
 /// The messages waiting for the turn to end, one line each, the oldest first; at most three, then how many more.
 fn queued_lines(queued: &[String]) -> Vec<Line<'static>> {
     const SHOWN: usize = 3;
@@ -450,15 +646,24 @@ pub fn draw(f: &mut Frame, app: &App) {
     .areas(area);
 
     // Only the entries that reach the screen are drawn.
-    let mut cache = app.draw_cache.borrow_mut();
-    let rows = cache.update(&app.entries, main.width, app.expand_tools);
-    let total: usize = rows.iter().sum();
-    let before = app.drawn_rows.replace(total);
-    let up = settle_scroll(app.scroll_up.get(), before, total, main.height as usize);
-    app.scroll_up.set(up);
-    let (first, skip) = window(&rows, main.height as usize, up);
-    draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
-    drop(cache);
+    let up = match &app.sub_view {
+        Some(v) => {
+            app.targets.borrow_mut().clear();
+            draw_subagent(f.buffer_mut(), main, app, v)
+        }
+        None => {
+            let mut cache = app.draw_cache.borrow_mut();
+            let rows = cache.update(&app.entries, main.width, app.expand_tools);
+            let total: usize = rows.iter().sum();
+            let before = app.drawn_rows.replace(total);
+            let up = settle_scroll(app.scroll_up.get(), before, total, main.height as usize);
+            app.scroll_up.set(up);
+            let (first, skip) = window(&rows, main.height as usize, up);
+            draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
+            *app.targets.borrow_mut() = cache.targets(first, skip, main.height as usize);
+            up
+        }
+    };
     app.transcript.set(main);
     if let Some(sel) = app.selection {
         let text = select(f.buffer_mut(), main, sel.anchor, sel.head);
@@ -470,7 +675,11 @@ pub fn draw(f: &mut Frame, app: &App) {
         let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
         f.render_widget(
             Paragraph::new(Line::styled(
-                " ↓ Jump to latest · Ctrl+End ",
+                if app.sub_view.is_some() {
+                    " ↓ Jump to latest · End "
+                } else {
+                    " ↓ Jump to latest · Ctrl+End "
+                },
                 Style::default().add_modifier(Modifier::REVERSED),
             ))
             .alignment(Alignment::Center),
@@ -501,7 +710,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     let dim = Style::default().fg(Color::DarkGray);
     f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
-    let hint = if !menu.is_empty() {
+    let hint = if app.sub_view.is_some() {
+        " subagent · ↑↓ PgUp PgDn scroll · Ctrl+O whole output · Esc back "
+    } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy {
         " working · Enter adds to the turn · Tab sends after it · Esc stops "
@@ -597,6 +808,39 @@ pub fn draw(f: &mut Frame, app: &App) {
         Paragraph::new(Line::styled(right.join(" · "), dim)).alignment(Alignment::Right),
         second_line,
     );
+}
+
+/// A subagent's work in `area`: a heading row with its name and task, then its transcript, scrolled as the main
+/// one is. Returns the rows scrolled up from the bottom.
+fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubView) -> usize {
+    let dim = Style::default().fg(Color::DarkGray);
+    let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
+    let title = clean(&v.title);
+    let mut spans = vec![Span::styled(
+        title,
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
+    spans.push(Span::styled(" · Esc back", dim));
+    if let Some(n) = &v.note {
+        if !v.entries.is_empty() {
+            spans.push(Span::styled(format!(" · {n}"), dim));
+        }
+    }
+    Paragraph::new(cut_line(spans, head.width as usize)).render(head, buf);
+    if v.entries.is_empty() {
+        let note = v.note.as_deref().unwrap_or_default();
+        Paragraph::new(Line::styled(note.to_string(), dim)).render(body, buf);
+        return 0;
+    }
+    let mut cache = app.sub_cache.borrow_mut();
+    let rows = cache.update(&v.entries, body.width, app.expand_tools);
+    let total: usize = rows.iter().sum();
+    let before = app.sub_rows.replace(total);
+    let up = settle_scroll(app.sub_scroll.get(), before, total, body.height as usize);
+    app.sub_scroll.set(up);
+    let (first, skip) = window(&rows, body.height as usize, up);
+    draw_transcript(buf, body, &cache.drawn, first, skip);
+    up
 }
 
 /// `s` in at most `room` columns, ending in an ellipsis when it was cut. Counts chars, which is the width of
@@ -1068,7 +1312,8 @@ mod tests {
         // Eight rows and a count, ending on the row above the input.
         assert_eq!(row(15), format!("   ({}/{})", first_skill + 1, items.len()));
         assert!(row(14).starts_with(" › /skill:s0"), "{}", row(14));
-        assert!(row(7).starts_with("   /model"), "{}", row(7));
+        let top = format!("   /{}", crate::slash::BUILT_IN[first_skill - 7].0);
+        assert!(row(7).starts_with(&top), "{}", row(7));
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, palette().user);
@@ -1205,50 +1450,90 @@ mod tests {
             output: output.into(),
             took: Some(std::time::Duration::from_millis(1234)),
             children: Vec::new(),
+            subagent: false,
+            sub_session: None,
+        }
+    }
+
+    fn subagent(id: &str, calls: usize, status: ToolCallStatus) -> Entry {
+        let mut children: Vec<_> = (1..=calls)
+            .map(|i| crate::app::SubCall {
+                id: format!("{id}/{i}"),
+                title: format!("Read f{i}"),
+                status: ToolCallStatus::Completed,
+            })
+            .collect();
+        let running = matches!(status, ToolCallStatus::InProgress);
+        if let (true, Some(last)) = (running, children.last_mut()) {
+            last.status = ToolCallStatus::InProgress;
+        }
+        Entry::Tool {
+            id: id.into(),
+            title: format!("explore · find {id}"),
+            kind: Some(ToolKind::Other),
+            detail: String::new(),
+            status,
+            output: "the answer\nin lines".into(),
+            took: (!running).then(|| std::time::Duration::from_millis(12_300)),
+            children,
+            subagent: true,
+            sub_session: Some(format!("kid-{id}")),
         }
     }
 
     #[test]
-    fn a_subagent_shows_its_latest_calls_while_it_works_and_a_count_after() {
-        let call = |i: usize, status| crate::app::SubCall {
-            id: format!("p/{i}"),
-            title: format!("Read f{i}"),
-            status,
-        };
-        let mut children: Vec<_> = (1..=4)
-            .map(|i| call(i, ToolCallStatus::Completed))
-            .collect();
-        children.push(call(5, ToolCallStatus::InProgress));
-        let mut e = tool(
-            ToolKind::Other,
-            "explore · find it",
-            "",
-            ToolCallStatus::InProgress,
-        );
-        if let Entry::Tool { children: c, .. } = &mut e {
-            *c = children;
-        }
-        let t = texts(&tool_lines(&e, false));
-        assert_eq!(t[1], "  ⎿ … 2 earlier");
-        assert_eq!(
-            &t[2..5],
-            ["  ⎿ ✓ Read f3", "  ⎿ ✓ Read f4", "  ⎿ ◐ Read f5"]
-        );
+    fn subagents_called_together_are_one_list_of_one_row_each() {
+        let entries = vec![
+            subagent("a", 2, ToolCallStatus::InProgress),
+            subagent("b", 3, ToolCallStatus::Completed),
+            Entry::Agent("done".into()),
+        ];
+        let mut cache = DrawCache::default();
+        // The heading and the first row; the last row and the gap after the list; the answer and its gap.
+        assert_eq!(cache.update(&entries, 60, false), [2, 2, 2]);
+        let a = texts(&cache.drawn[0].lines);
+        assert_eq!(a[0], "2 subagents · 1 working · click one to see its work");
+        assert!(a[1].starts_with("  ├ ◐ explore find a"), "{}", a[1]);
+        assert!(a[1].ends_with("2 calls · Read f2"), "{}", a[1]);
+        assert_eq!(a[1].chars().count(), 60);
+        let b = texts(&cache.drawn[1].lines);
+        assert!(b[0].starts_with("  └ ✓ explore find b"), "{}", b[0]);
+        assert!(b[0].ends_with("3 calls · 12.3s"), "{}", b[0]);
+        // The answer the subagent gave is in its own view, not under its row.
+        assert!(!b.iter().any(|l| l.contains("the answer")));
 
-        if let Entry::Tool { status, output, .. } = &mut e {
-            *status = ToolCallStatus::Completed;
-            *output = "found".into();
-        }
-        let t = texts(&tool_lines(&e, false));
-        assert_eq!(t[1], "  ⎿ 5 tool calls");
-        assert!(t.contains(&"found".to_string()));
+        // A third subagent joins the list: the row that was last no longer ends it.
+        let mut more = entries.clone();
+        more.insert(2, subagent("c", 0, ToolCallStatus::InProgress));
+        assert_eq!(cache.update(&more, 60, false), [2, 1, 2, 2]);
+        assert!(texts(&cache.drawn[1].lines)[0].starts_with("  ├ ✓"));
+        assert!(texts(&cache.drawn[2].lines)[0].ends_with("starting"));
+
+        // Ctrl+O lists each one's calls under its row.
+        let rows = cache.update(&entries, 60, true);
+        assert_eq!(rows, [4, 5, 2]);
+        assert_eq!(texts(&cache.drawn[0].lines)[2], "  │     ⎿ ✓ Read f1");
+    }
+
+    #[test]
+    fn a_click_on_a_subagents_row_names_its_call_and_nothing_else_does() {
+        let entries = vec![
+            Entry::Agent("look".into()),
+            subagent("a", 1, ToolCallStatus::Completed),
+            subagent("b", 1, ToolCallStatus::Completed),
+        ];
+        let mut cache = DrawCache::default();
+        let rows = cache.update(&entries, 40, false);
+        assert_eq!(rows, [2, 2, 2]);
+        let a = Some("a".to_string());
+        let b = Some("b".to_string());
+        // The text and its gap, the heading, the two rows, the gap after the list, and the screen below it.
         assert_eq!(
-            texts(&tool_lines(&e, true))
-                .iter()
-                .filter(|l| l.contains("Read f"))
-                .count(),
-            5
+            cache.targets(0, 0, 7),
+            [None, None, None, a.clone(), b.clone(), None, None]
         );
+        // Scrolled so the screen starts at the first subagent's row.
+        assert_eq!(cache.targets(1, 1, 2), [a, b]);
     }
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {
