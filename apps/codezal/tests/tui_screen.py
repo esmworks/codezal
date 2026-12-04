@@ -12,6 +12,7 @@ its size. Quitting turns off every mode the program turned on and leaves the alt
 import os
 import sys
 
+sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tuiterm import Provider, Tui, check, setup  # noqa: E402
 

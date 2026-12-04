@@ -11,6 +11,7 @@ that says only 256 colours (TERM, as macOS Terminal and tmux do) gets the neares
 import os
 import sys
 
+sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tuiterm import Provider, Tui, check, setup  # noqa: E402
 
