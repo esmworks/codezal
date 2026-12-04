@@ -61,14 +61,20 @@ fn root_location(args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
 }
 
 /// A path as the model sees it: relative to the working directory when inside it, so it can be passed straight
-/// to read or edit.
+/// to read or edit. On Windows with `/` between folders, as the bash it runs commands in writes them.
 fn shown(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd)
+    let shown = path
+        .strip_prefix(cwd)
         .ok()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(path)
         .display()
-        .to_string()
+        .to_string();
+    if cfg!(windows) {
+        shown.replace('\\', "/")
+    } else {
+        shown
+    }
 }
 
 /// A walk below `root` that skips what git ignores (also outside a repository) and `.git` itself, and keeps
