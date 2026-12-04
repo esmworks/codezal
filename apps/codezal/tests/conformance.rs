@@ -88,7 +88,11 @@ fn run_scenarios(fake_api: Option<&str>) {
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&cmp.stdout);
-    assert!(cmp.status.success(), "{report}");
+    assert!(
+        cmp.status.success(),
+        "{report}\n{}",
+        agent_errors(out.path())
+    );
     for s in [
         "basic",
         "permission-reject",
@@ -103,6 +107,36 @@ fn run_scenarios(fake_api: Option<&str>) {
             "{s} missing from:\n{report}"
         );
     }
+}
+
+/// What the agent said went wrong in each scenario: its error responses and the end of its stderr. A failure on
+/// a CI machine can then be read from the test output, though the recordings are gone with the run.
+fn agent_errors(out: &Path) -> String {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(out)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    let mut report = String::new();
+    for path in paths {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if name.ends_with(".jsonl") {
+            for line in text.lines().filter(|l| l.contains("\"error\"")).take(5) {
+                let line: String = line.chars().take(600).collect();
+                report.push_str(&format!("{name}: {line}\n"));
+            }
+        } else if name.ends_with(".stderr.txt") && !text.trim().is_empty() {
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(15)..].join("\n");
+            report.push_str(&format!("{name}:\n{tail}\n"));
+        }
+    }
+    report
 }
 
 fn processes_matching(needle: &str) -> Vec<String> {
