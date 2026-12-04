@@ -30,7 +30,11 @@ pub mod method {
 // ---------- content ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ContentBlock {
     Text {
         text: String,
@@ -100,7 +104,11 @@ pub enum ToolKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ToolCallContent {
     Content {
         content: ContentBlock,
@@ -181,7 +189,11 @@ fn default_priority() -> String {
 // ---------- session updates ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "sessionUpdate", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "sessionUpdate",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum SessionUpdate {
     UserMessageChunk {
         content: ContentBlock,
@@ -400,7 +412,11 @@ pub struct RequestPermissionRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum PermissionOutcome {
     Cancelled,
     Selected { option_id: String },
@@ -432,7 +448,10 @@ mod tests {
 
     #[test]
     fn session_update_shapes_match_the_wire() {
-        let u = SessionUpdate::AgentMessageChunk { content: ContentBlock::text("hi"), message_id: None };
+        let u = SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text("hi"),
+            message_id: None,
+        };
         assert_eq!(
             serde_json::to_value(&u).unwrap(),
             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}})
@@ -465,7 +484,13 @@ mod tests {
     #[test]
     fn permission_outcome_shape() {
         let r: RequestPermissionResponse =
-            serde_json::from_value(json!({"outcome":{"outcome":"selected","optionId":"once"}})).unwrap();
-        assert_eq!(r.outcome, PermissionOutcome::Selected { option_id: "once".into() });
+            serde_json::from_value(json!({"outcome":{"outcome":"selected","optionId":"once"}}))
+                .unwrap();
+        assert_eq!(
+            r.outcome,
+            PermissionOutcome::Selected {
+                option_id: "once".into()
+            }
+        );
     }
 }

@@ -17,15 +17,20 @@ answer briefly with what you changed and anything left open.";
 const MAX_AGENTS_BYTES: usize = 32 * 1024;
 
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    cwd.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// Directories searched for AGENTS.md, outermost first.
 fn agents_dirs(cwd: &Path) -> Vec<PathBuf> {
     match git_root(cwd) {
         Some(root) => {
-            let mut dirs: Vec<PathBuf> =
-                cwd.ancestors().take_while(|d| d.starts_with(&root)).map(Path::to_path_buf).collect();
+            let mut dirs: Vec<PathBuf> = cwd
+                .ancestors()
+                .take_while(|d| d.starts_with(&root))
+                .map(Path::to_path_buf)
+                .collect();
             dirs.reverse();
             dirs
         }
@@ -74,16 +79,24 @@ fn parse_skill(path: &Path) -> Option<Skill> {
         }
     }
     let fallback = path.parent()?.file_name()?.to_string_lossy().into_owned();
-    Some(Skill { name: name.unwrap_or(fallback), description: description.unwrap_or_default(), path: path.into() })
+    Some(Skill {
+        name: name.unwrap_or(fallback),
+        description: description.unwrap_or_default(),
+        path: path.into(),
+    })
 }
 
 pub fn skills(cwd: &Path, home: &Path) -> Vec<Skill> {
     let project = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let mut out: Vec<Skill> = Vec::new();
     for base in [project.join(".agents").join("skills"), home.join("skills")] {
-        let Ok(entries) = std::fs::read_dir(&base) else { continue };
-        let mut found: Vec<Skill> =
-            entries.flatten().filter_map(|e| parse_skill(&e.path().join("SKILL.md"))).collect();
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        let mut found: Vec<Skill> = entries
+            .flatten()
+            .filter_map(|e| parse_skill(&e.path().join("SKILL.md")))
+            .collect();
         found.sort_by(|a, b| a.name.cmp(&b.name));
         for s in found {
             if !out.iter().any(|o| o.name == s.name) {
@@ -110,14 +123,25 @@ pub fn system_prompt(cwd: &Path, home: &Path) -> String {
     files.extend(agents_dirs(cwd).into_iter().map(|d| d.join("AGENTS.md")));
     for f in files {
         if let Some(text) = read_capped(&f) {
-            p.push_str(&format!("\n# Instructions from {}\n{}\n", f.display(), text.trim_end()));
+            p.push_str(&format!(
+                "\n# Instructions from {}\n{}\n",
+                f.display(),
+                text.trim_end()
+            ));
         }
     }
     let skills = skills(cwd, home);
     if !skills.is_empty() {
-        p.push_str("\n# Skills\nRead a skill's file with read_file before doing a task it covers.\n");
+        p.push_str(
+            "\n# Skills\nRead a skill's file with read_file before doing a task it covers.\n",
+        );
         for s in skills {
-            p.push_str(&format!("- {}: {} ({})\n", s.name, s.description, s.path.display()));
+            p.push_str(&format!(
+                "- {}: {} ({})\n",
+                s.name,
+                s.description,
+                s.path.display()
+            ));
         }
     }
     p
@@ -140,7 +164,11 @@ mod tests {
         std::fs::write(sub.join("AGENTS.md"), "SUB").unwrap();
         let skill = repo.join(".agents/skills/deploy");
         std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "---\nname: deploy\ndescription: Ship it\n---\nbody").unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: deploy\ndescription: Ship it\n---\nbody",
+        )
+        .unwrap();
         let home = tmp.path().join("home");
         let p = system_prompt(&sub, &home);
         assert!(!p.contains("OUTSIDE"));

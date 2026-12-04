@@ -21,14 +21,24 @@ fn transcript(app: &App) -> Text<'static> {
                 for (i, l) in t.lines().enumerate() {
                     let prefix = if i == 0 { "› " } else { "  " };
                     lines.push(Line::from(vec![
-                        Span::styled(prefix, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            prefix,
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled(l.to_string(), Style::default().add_modifier(Modifier::BOLD)),
                     ]));
                 }
             }
             Entry::Agent(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
             Entry::Thought(t) => lines.extend(t.lines().map(|l| Line::styled(l.to_string(), dim))),
-            Entry::Tool { title, status, output, .. } => {
+            Entry::Tool {
+                title,
+                status,
+                output,
+                ..
+            } => {
                 let (mark, color) = match status {
                     ToolCallStatus::Pending => ("○", Color::Yellow),
                     ToolCallStatus::InProgress => ("◐", Color::Yellow),
@@ -44,7 +54,10 @@ fn transcript(app: &App) -> Text<'static> {
                     lines.push(Line::styled(format!("  {l}"), dim));
                 }
                 if out.len() > TOOL_PREVIEW_LINES {
-                    lines.push(Line::styled(format!("  … {} more lines", out.len() - TOOL_PREVIEW_LINES), dim));
+                    lines.push(Line::styled(
+                        format!("  … {} more lines", out.len() - TOOL_PREVIEW_LINES),
+                        dim,
+                    ));
                 }
             }
             Entry::Plan(entries) => {
@@ -58,7 +71,10 @@ fn transcript(app: &App) -> Text<'static> {
                 }
             }
             Entry::Info(t) => lines.extend(t.lines().map(|l| Line::styled(l.to_string(), dim))),
-            Entry::Error(t) => lines.extend(t.lines().map(|l| Line::styled(l.to_string(), Style::default().fg(Color::Red)))),
+            Entry::Error(t) => lines.extend(
+                t.lines()
+                    .map(|l| Line::styled(l.to_string(), Style::default().fg(Color::Red))),
+            ),
         }
         lines.push(Line::default());
     }
@@ -87,23 +103,43 @@ pub fn draw(f: &mut Frame, app: &App) {
         let text = Line::from(vec![
             Span::styled("Allow ", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(p.title()),
-            Span::styled("?  y yes · a always · n no", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "?  y yes · a always · n no",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]);
         f.render_widget(
-            Paragraph::new(text).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Yellow))),
+            Paragraph::new(text).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Yellow)),
+            ),
             perm,
         );
     }
 
-    let hint = if app.busy { " working · Enter adds to the turn · Esc stops " } else { " message " };
-    let block = Block::default().borders(Borders::ALL).title(Span::styled(hint, Style::default().fg(Color::DarkGray)));
+    let hint = if app.busy {
+        " working · Enter adds to the turn · Esc stops "
+    } else {
+        " message "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(hint, Style::default().fg(Color::DarkGray)));
     let inner = block.inner(input);
     f.render_widget(Paragraph::new(app.input.clone()).block(block), input);
     if app.permission.is_none() {
         let before: String = app.input.chars().take(app.cursor).collect();
         let row = before.matches('\n').count() as u16;
-        let col = before.rsplit('\n').next().map(|l| l.chars().count()).unwrap_or(0) as u16;
-        f.set_cursor_position(Position::new(inner.x + col.min(inner.width.saturating_sub(1)), inner.y + row.min(inner.height.saturating_sub(1))));
+        let col = before
+            .rsplit('\n')
+            .next()
+            .map(|l| l.chars().count())
+            .unwrap_or(0) as u16;
+        f.set_cursor_position(Position::new(
+            inner.x + col.min(inner.width.saturating_sub(1)),
+            inner.y + row.min(inner.height.saturating_sub(1)),
+        ));
     }
 
     let mut parts = vec!["codezal".to_string()];
@@ -117,10 +153,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         parts.push(app.model.clone());
     }
     if let Some((used, size)) = app.context {
-        if size > 0 {
-            parts.push(format!("context {}%", used * 100 / size));
+        if let Some(pct) = (used * 100).checked_div(size) {
+            parts.push(format!("context {pct}%"));
         }
     }
     parts.push(app.cwd.clone());
-    f.render_widget(Paragraph::new(Line::styled(parts.join(" · "), Style::default().fg(Color::DarkGray))), status);
+    f.render_widget(
+        Paragraph::new(Line::styled(
+            parts.join(" · "),
+            Style::default().fg(Color::DarkGray),
+        )),
+        status,
+    );
 }

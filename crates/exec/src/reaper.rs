@@ -24,7 +24,10 @@ impl Reaper {
     pub fn start(exe: &Path, args: &[&str]) -> std::io::Result<Reaper> {
         use std::os::unix::process::CommandExt;
         let mut cmd = Command::new(exe);
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         // SAFETY: setsid is async-signal-safe and touches only the child.
         unsafe {
             cmd.pre_exec(|| {
@@ -34,13 +37,20 @@ impl Reaper {
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();
-        Ok(Reaper { stdin: Mutex::new(stdin), child: Mutex::new(Some(child)) })
+        Ok(Reaper {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(Some(child)),
+        })
     }
 
     fn send(&self, line: String) {
         if let Ok(mut guard) = self.stdin.lock() {
             if let Some(stdin) = guard.as_mut() {
-                if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+                if stdin
+                    .write_all(line.as_bytes())
+                    .and_then(|_| stdin.flush())
+                    .is_err()
+                {
                     tracing::warn!("reaper is gone; commands may outlive codezal");
                     *guard = None;
                 }

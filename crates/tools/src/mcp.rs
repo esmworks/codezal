@@ -43,7 +43,7 @@ struct HttpConn {
 }
 
 enum Transport {
-    Stdio(StdioConn),
+    Stdio(Box<StdioConn>),
     Http(HttpConn),
 }
 
@@ -70,7 +70,9 @@ impl Connection {
         http: reqwest::Client,
     ) -> Result<Arc<Connection>> {
         let transport = match server {
-            McpServer::Stdio { command, args, env, .. } => {
+            McpServer::Stdio {
+                command, args, env, ..
+            } => {
                 let mut cmd = Command::new(command);
                 cmd.args(args)
                     .current_dir(cwd)
@@ -89,7 +91,9 @@ impl Connection {
                         Ok(())
                     });
                 }
-                let mut child = cmd.spawn().with_context(|| format!("starting MCP server `{command}`"))?;
+                let mut child = cmd
+                    .spawn()
+                    .with_context(|| format!("starting MCP server `{command}`"))?;
                 let pgid = child.id().map(|p| p as i32).unwrap_or(0);
                 if let Some(r) = &reaper {
                     r.register(pgid);
@@ -97,23 +101,38 @@ impl Connection {
                 let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
                 let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
                 let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
-                let conn = StdioConn { stdin: Mutex::new(stdin), child: Mutex::new(Some(child)), pgid, pending: pending.clone() };
+                let conn = StdioConn {
+                    stdin: Mutex::new(stdin),
+                    child: Mutex::new(Some(child)),
+                    pgid,
+                    pending: pending.clone(),
+                };
                 spawn_reader(stdout, pending);
-                Transport::Stdio(conn)
+                Transport::Stdio(Box::new(conn))
             }
-            McpServer::Http { url, headers, kind, .. } => {
+            McpServer::Http {
+                url, headers, kind, ..
+            } => {
                 if kind != "http" {
                     bail!("MCP transport `{kind}` is not supported; use http or stdio");
                 }
                 Transport::Http(HttpConn {
                     http,
                     url: url.clone(),
-                    headers: headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
+                    headers: headers
+                        .iter()
+                        .map(|h| (h.name.clone(), h.value.clone()))
+                        .collect(),
                     session_id: StdMutex::new(None),
                 })
             }
         };
-        let conn = Arc::new(Connection { name: server.name().to_string(), transport, next_id: AtomicI64::new(1), reaper });
+        let conn = Arc::new(Connection {
+            name: server.name().to_string(),
+            transport,
+            next_id: AtomicI64::new(1),
+            reaper,
+        });
         let init = conn
             .request(
                 "initialize",
@@ -154,7 +173,10 @@ impl Connection {
         match &self.transport {
             Transport::Stdio(c) => {
                 let (tx, rx) = oneshot::channel();
-                c.pending.lock().map_err(|_| anyhow!("lock poisoned"))?.insert(id, tx);
+                c.pending
+                    .lock()
+                    .map_err(|_| anyhow!("lock poisoned"))?
+                    .insert(id, tx);
                 if let Err(e) = write_line(&c.stdin, &msg).await {
                     c.pending.lock().ok().map(|mut p| p.remove(&id));
                     return Err(e);
@@ -170,7 +192,9 @@ impl Connection {
             }
             Transport::Http(c) => tokio::time::timeout(timeout, c.request(id, &msg))
                 .await
-                .map_err(|_| anyhow!("MCP server `{}` did not answer {method} in time", self.name))?,
+                .map_err(|_| {
+                    anyhow!("MCP server `{}` did not answer {method} in time", self.name)
+                })?,
         }
     }
 
@@ -183,15 +207,32 @@ impl Connection {
                 None => json!({}),
             };
             let r = self.request("tools/list", params, REQUEST_TIMEOUT).await?;
-            for t in r.get("tools").and_then(Value::as_array).cloned().unwrap_or_default() {
-                let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
+            for t in r
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                let Some(name) = t.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
                 out.push(McpToolDef {
                     name: name.into(),
-                    description: t.get("description").and_then(Value::as_str).unwrap_or_default().into(),
-                    input_schema: t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"})),
+                    description: t
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into(),
+                    input_schema: t
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type": "object"})),
                 });
             }
-            cursor = r.get("nextCursor").and_then(Value::as_str).map(str::to_string);
+            cursor = r
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             if cursor.is_none() {
                 break;
             }
@@ -200,18 +241,36 @@ impl Connection {
     }
 
     pub async fn call_tool(&self, name: &str, args: Value) -> ToolOutput {
-        match self.request("tools/call", json!({"name": name, "arguments": args}), CALL_TIMEOUT).await {
+        match self
+            .request(
+                "tools/call",
+                json!({"name": name, "arguments": args}),
+                CALL_TIMEOUT,
+            )
+            .await
+        {
             Err(e) => ToolOutput::error(format!("{e:#}")),
             Ok(r) => {
                 let mut text = String::new();
-                for c in r.get("content").and_then(Value::as_array).cloned().unwrap_or_default() {
+                for c in r
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                {
                     match c.get("type").and_then(Value::as_str) {
-                        Some("text") => text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default()),
+                        Some("text") => {
+                            text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default())
+                        }
                         Some("resource") => {
                             let res = &c["resource"];
-                            text.push_str(res.get("text").and_then(Value::as_str).unwrap_or_else(|| {
-                                res.get("uri").and_then(Value::as_str).unwrap_or("[resource]")
-                            }))
+                            text.push_str(res.get("text").and_then(Value::as_str).unwrap_or_else(
+                                || {
+                                    res.get("uri")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("[resource]")
+                                },
+                            ))
                         }
                         Some(other) => text.push_str(&format!("[{other} content]")),
                         None => {}
@@ -224,7 +283,11 @@ impl Connection {
                     }
                 }
                 let is_error = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
-                ToolOutput { text: text.trim_end().to_string(), is_error, ..Default::default() }
+                ToolOutput {
+                    text: text.trim_end().to_string(),
+                    is_error,
+                    ..Default::default()
+                }
             }
         }
     }
@@ -235,7 +298,10 @@ impl Connection {
             Transport::Stdio(c) => {
                 if let Some(mut child) = c.child.lock().await.take() {
                     codezal_exec::kill_group(c.pgid, libc::SIGTERM);
-                    if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                    if tokio::time::timeout(Duration::from_secs(2), child.wait())
+                        .await
+                        .is_err()
+                    {
                         codezal_exec::kill_group(c.pgid, libc::SIGKILL);
                         let _ = child.wait().await;
                     }
@@ -271,12 +337,16 @@ fn spawn_reader(stdout: tokio::process::ChildStdout, pending: Pending) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
             // Requests from the server (ping, roots) are not answered; servers treat that as unsupported.
             if v.get("method").is_some() {
                 continue;
             }
-            let Some(id) = v.get("id").and_then(Value::as_i64) else { continue };
+            let Some(id) = v.get("id").and_then(Value::as_i64) else {
+                continue;
+            };
             let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
             if let Some(tx) = tx {
                 let _ = tx.send(rpc_result(&v));
@@ -291,7 +361,11 @@ fn spawn_reader(stdout: tokio::process::ChildStdout, pending: Pending) {
 
 fn rpc_result(v: &Value) -> Result<Value> {
     if let Some(e) = v.get("error") {
-        bail!("MCP error {}: {}", e.get("code").and_then(Value::as_i64).unwrap_or(0), e.get("message").and_then(Value::as_str).unwrap_or(""));
+        bail!(
+            "MCP error {}: {}",
+            e.get("code").and_then(Value::as_i64).unwrap_or(0),
+            e.get("message").and_then(Value::as_str).unwrap_or("")
+        );
     }
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -311,7 +385,11 @@ impl HttpConn {
             req = req.header("Mcp-Session-Id", sid);
         }
         let resp = req.send().await.context("MCP request failed")?;
-        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        if let Some(sid) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
             if let Ok(mut s) = self.session_id.lock() {
                 *s = Some(sid.to_string());
             }
@@ -340,7 +418,8 @@ impl HttpConn {
             let chunk = chunk.context("MCP stream failed")?;
             for ev in parser.push(&chunk) {
                 if let Ok(v) = serde_json::from_str::<Value>(&ev.data) {
-                    if v.get("id").and_then(Value::as_i64) == Some(id) && v.get("method").is_none() {
+                    if v.get("id").and_then(Value::as_i64) == Some(id) && v.get("method").is_none()
+                    {
                         return rpc_result(&v);
                     }
                 }
@@ -353,7 +432,15 @@ impl HttpConn {
 /// Model-facing tool name: `mcp__<server>__<tool>`, limited to the characters and length providers accept.
 pub fn tool_name(server: &str, tool: &str) -> String {
     let clean = |s: &str| -> String {
-        s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
     };
     let mut n = format!("mcp__{}__{}", clean(server), clean(tool));
     n.truncate(64);
@@ -376,7 +463,11 @@ impl McpTool {
 #[async_trait::async_trait]
 impl Tool for McpTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec { name: self.name.clone(), description: self.def.description.clone(), parameters: self.def.input_schema.clone() }
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.def.description.clone(),
+            parameters: self.def.input_schema.clone(),
+        }
     }
     fn kind(&self) -> ToolKind {
         ToolKind::Other
@@ -433,8 +524,13 @@ for line in sys.stdin:
             args: vec!["-I".into(), script.display().to_string()],
             env: vec![],
         };
-        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
-        let conn = Connection::connect(&server, tmp.path(), &env, None, reqwest::Client::new()).await.unwrap();
+        let env = vec![(
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_default(),
+        )];
+        let conn = Connection::connect(&server, tmp.path(), &env, None, reqwest::Client::new())
+            .await
+            .unwrap();
         let tools = conn.list_tools().await.unwrap();
         assert_eq!(tools[0].name, "echo");
         let out = conn.call_tool("echo", json!({"a": 1})).await;
@@ -489,14 +585,22 @@ srv.serve_forever()
             .spawn()
             .unwrap();
         let mut port = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut port).await.unwrap();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut port)
+            .await
+            .unwrap();
         let server = McpServer::Http {
             kind: "http".into(),
             name: "h".into(),
             url: format!("http://127.0.0.1:{}/mcp", port.trim()),
-            headers: vec![codezal_protocol::acp::HttpHeader { name: "Authorization".into(), value: "Bearer secret".into() }],
+            headers: vec![codezal_protocol::acp::HttpHeader {
+                name: "Authorization".into(),
+                value: "Bearer secret".into(),
+            }],
         };
-        let conn = Connection::connect(&server, tmp.path(), &[], None, reqwest::Client::new()).await.unwrap();
+        let conn = Connection::connect(&server, tmp.path(), &[], None, reqwest::Client::new())
+            .await
+            .unwrap();
         assert_eq!(conn.list_tools().await.unwrap()[0].name, "add");
         let out = conn.call_tool("add", json!({"a": 1, "b": 2})).await;
         assert_eq!(out.text, "sum 3");

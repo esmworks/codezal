@@ -4,7 +4,10 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::history::{Item, Part};
-use crate::{post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig, ProviderError};
+use crate::{
+    post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig,
+    ProviderError,
+};
 
 pub struct ResponsesProvider {
     pub(crate) cfg: ProviderConfig,
@@ -68,12 +71,22 @@ pub struct ResponsesDecoder {
 }
 
 impl ResponsesDecoder {
-    pub fn feed(&mut self, event: Option<&str>, data: &str) -> Result<Vec<ModelEvent>, ProviderError> {
+    pub fn feed(
+        &mut self,
+        event: Option<&str>,
+        data: &str,
+    ) -> Result<Vec<ModelEvent>, ProviderError> {
         if data.trim() == "[DONE]" {
             return Ok(self.end(None));
         }
-        let v: Value = serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("{e}: {data}")))?;
-        let kind = v.get("type").and_then(Value::as_str).or(event).unwrap_or_default().to_string();
+        let v: Value = serde_json::from_str(data)
+            .map_err(|e| ProviderError::Protocol(format!("{e}: {data}")))?;
+        let kind = v
+            .get("type")
+            .and_then(Value::as_str)
+            .or(event)
+            .unwrap_or_default()
+            .to_string();
         let mut out = Vec::new();
         match kind.as_str() {
             "response.output_text.delta" => {
@@ -91,9 +104,21 @@ impl ResponsesDecoder {
                 if item.get("type").and_then(Value::as_str) == Some("function_call") {
                     self.saw_call = true;
                     out.push(ModelEvent::ToolCall {
-                        call_id: item.get("call_id").and_then(Value::as_str).unwrap_or_default().into(),
-                        name: item.get("name").and_then(Value::as_str).unwrap_or_default().into(),
-                        arguments: item.get("arguments").and_then(Value::as_str).unwrap_or("{}").into(),
+                        call_id: item
+                            .get("call_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        name: item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        arguments: item
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}")
+                            .into(),
                     });
                 }
             }
@@ -106,7 +131,10 @@ impl ResponsesDecoder {
                     });
                 }
                 let incomplete = kind == "response.incomplete"
-                    && resp.pointer("/incomplete_details/reason").and_then(Value::as_str) == Some("max_output_tokens");
+                    && resp
+                        .pointer("/incomplete_details/reason")
+                        .and_then(Value::as_str)
+                        == Some("max_output_tokens");
                 out.extend(self.end(incomplete.then_some(FinishReason::Length)));
             }
             "response.failed" | "error" => {
@@ -117,7 +145,10 @@ impl ResponsesDecoder {
                     .and_then(Value::as_str)
                     .unwrap_or("the response failed");
                 self.done = true;
-                return Err(ProviderError::Http { status: 500, message: msg.into() });
+                return Err(ProviderError::Http {
+                    status: 500,
+                    message: msg.into(),
+                });
             }
             _ => {}
         }
@@ -129,7 +160,11 @@ impl ResponsesDecoder {
             return Vec::new();
         }
         self.done = true;
-        let r = reason.unwrap_or(if self.saw_call { FinishReason::ToolCalls } else { FinishReason::Stop });
+        let r = reason.unwrap_or(if self.saw_call {
+            FinishReason::ToolCalls
+        } else {
+            FinishReason::Stop
+        });
         vec![ModelEvent::Finished(r)]
     }
 }
@@ -141,7 +176,11 @@ impl Provider for ResponsesProvider {
         let resp = post_json(&self.http, &url, &self.cfg.headers, &body(req)).await?;
         let events = sse::events(Box::pin(resp.bytes_stream()));
         let stream = futures::stream::unfold(
-            (Box::pin(events), ResponsesDecoder::default(), std::collections::VecDeque::new()),
+            (
+                Box::pin(events),
+                ResponsesDecoder::default(),
+                std::collections::VecDeque::new(),
+            ),
             |(mut events, mut dec, mut queue)| async move {
                 loop {
                     if let Some(ev) = queue.pop_front() {
@@ -160,7 +199,10 @@ impl Provider for ResponsesProvider {
                         },
                         Some(Err(e)) => {
                             dec.done = true;
-                            return Some((Err(ProviderError::Network(e.to_string())), (events, dec, queue)));
+                            return Some((
+                                Err(ProviderError::Network(e.to_string())),
+                                (events, dec, queue),
+                            ));
                         }
                         None => queue.extend(dec.end(None)),
                     }
@@ -183,8 +225,16 @@ mod tests {
             items: vec![
                 Item::user_text("hi"),
                 Item::Assistant { text: "".into() },
-                Item::ToolCall { call_id: "c".into(), name: "shell".into(), arguments: "{}".into() },
-                Item::ToolResult { call_id: "c".into(), output: "o".into(), is_error: false },
+                Item::ToolCall {
+                    call_id: "c".into(),
+                    name: "shell".into(),
+                    arguments: "{}".into(),
+                },
+                Item::ToolResult {
+                    call_id: "c".into(),
+                    output: "o".into(),
+                    is_error: false,
+                },
             ],
             tools: vec![],
             max_tokens: 10,
@@ -200,12 +250,26 @@ mod tests {
     fn decodes_text_call_and_completion() {
         let mut d = ResponsesDecoder::default();
         let mut evs = vec![];
-        evs.extend(d.feed(None, r#"{"type":"response.output_text.delta","delta":"Hi"}"#).unwrap());
+        evs.extend(
+            d.feed(
+                None,
+                r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
+            )
+            .unwrap(),
+        );
         evs.extend(d.feed(None, r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"shell","arguments":"{\"command\":\"ls\"}"}}"#).unwrap());
         evs.extend(d.feed(None, r#"{"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":2}}}"#).unwrap());
         assert_eq!(evs[0], ModelEvent::TextDelta("Hi".into()));
         assert!(matches!(&evs[1], ModelEvent::ToolCall { name, .. } if name == "shell"));
-        assert_eq!(evs.last(), Some(&ModelEvent::Finished(FinishReason::ToolCalls)));
-        assert!(d.feed(None, r#"{"type":"response.failed","response":{"error":{"message":"boom"}}}"#).is_err());
+        assert_eq!(
+            evs.last(),
+            Some(&ModelEvent::Finished(FinishReason::ToolCalls))
+        );
+        assert!(d
+            .feed(
+                None,
+                r#"{"type":"response.failed","response":{"error":{"message":"boom"}}}"#
+            )
+            .is_err());
     }
 }

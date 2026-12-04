@@ -56,10 +56,17 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> Self {
-        ToolOutput { text: text.into(), ..Default::default() }
+        ToolOutput {
+            text: text.into(),
+            ..Default::default()
+        }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        ToolOutput { text: text.into(), is_error: true, ..Default::default() }
+        ToolOutput {
+            text: text.into(),
+            is_error: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -84,7 +91,9 @@ pub struct Registry {
 
 impl Registry {
     pub fn builtin() -> Registry {
-        Registry { tools: builtin::all() }
+        Registry {
+            tools: builtin::all(),
+        }
     }
 
     pub fn add(&mut self, tool: Arc<dyn Tool>) {

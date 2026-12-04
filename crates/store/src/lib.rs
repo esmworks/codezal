@@ -65,12 +65,18 @@ pub fn default_home() -> PathBuf {
     if let Some(h) = std::env::var_os("CODEZAL_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(h);
     }
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".codezal")
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".codezal")
 }
 
 /// Session ids become file names, so only a safe alphabet is accepted.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn private_dir(dir: &Path) -> Result<()> {
@@ -132,7 +138,9 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut f = opts.open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let mut f = opts
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
         let mut buf = Vec::new();
         for r in records {
             serde_json::to_writer(&mut buf, r)?;
@@ -143,7 +151,11 @@ impl Store {
     }
 
     pub fn append_items(&self, id: &str, items: &[Item]) -> Result<()> {
-        let records: Vec<Record> = items.iter().cloned().map(|item| Record::Item { item }).collect();
+        let records: Vec<Record> = items
+            .iter()
+            .cloned()
+            .map(|item| Record::Item { item })
+            .collect();
         self.append(id, &records)
     }
 
@@ -154,16 +166,27 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
         };
-        let updated_at = file.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-        let mut data =
-            SessionData { id: id.into(), cwd: PathBuf::new(), created_at: String::new(), title: None, items: vec![], updated_at };
+        let updated_at = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut data = SessionData {
+            id: id.into(),
+            cwd: PathBuf::new(),
+            created_at: String::new(),
+            title: None,
+            items: vec![],
+            updated_at,
+        };
         for (n, line) in BufReader::new(file).lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
             match serde_json::from_str::<Record>(&line) {
-                Ok(Record::Meta { cwd, created_at, .. }) => {
+                Ok(Record::Meta {
+                    cwd, created_at, ..
+                }) => {
                     data.cwd = cwd;
                     data.created_at = created_at;
                 }
@@ -183,7 +206,9 @@ impl Store {
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".jsonl") else { continue };
+            let Some(id) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
             if !valid_id(id) {
                 continue;
             }
@@ -200,8 +225,13 @@ impl Store {
     /// Reads only the meta and title records, not the whole history.
     fn summary(&self, id: &str) -> Result<Option<SessionSummary>> {
         let path = self.path(id)?;
-        let Ok(file) = File::open(&path) else { return Ok(None) };
-        let updated_at = file.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let Ok(file) = File::open(&path) else {
+            return Ok(None);
+        };
+        let updated_at = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         let mut cwd = None;
         let mut title = None;
         for line in BufReader::new(file).lines() {
@@ -215,7 +245,12 @@ impl Store {
                 _ => {}
             }
         }
-        Ok(cwd.map(|cwd| SessionSummary { id: id.into(), cwd, title, updated_at }))
+        Ok(cwd.map(|cwd| SessionSummary {
+            id: id.into(),
+            cwd,
+            title,
+            updated_at,
+        }))
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -237,13 +272,27 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
         store.create("s1", Path::new("/w")).unwrap();
-        store.append_items("s1", &[Item::user_text("a"), Item::Assistant { text: "b".into() }]).unwrap();
-        store.append("s1", &[Record::Title { title: "T".into() }]).unwrap();
+        store
+            .append_items(
+                "s1",
+                &[Item::user_text("a"), Item::Assistant { text: "b".into() }],
+            )
+            .unwrap();
+        store
+            .append("s1", &[Record::Title { title: "T".into() }])
+            .unwrap();
         let d = store.load("s1").unwrap().unwrap();
         assert_eq!(d.items.len(), 2);
         assert_eq!(d.title.as_deref(), Some("T"));
         assert_eq!(d.cwd, PathBuf::from("/w"));
-        store.append("s1", &[Record::Replace { items: vec![Item::Summary { text: "s".into() }] }]).unwrap();
+        store
+            .append(
+                "s1",
+                &[Record::Replace {
+                    items: vec![Item::Summary { text: "s".into() }],
+                }],
+            )
+            .unwrap();
         store.append_items("s1", &[Item::user_text("c")]).unwrap();
         assert_eq!(store.load("s1").unwrap().unwrap().items.len(), 2);
     }
@@ -254,7 +303,10 @@ mod tests {
         let store = Store::open(tmp.path()).unwrap();
         store.create("s2", Path::new("/w")).unwrap();
         store.append_items("s2", &[Item::user_text("a")]).unwrap();
-        let mut f = OpenOptions::new().append(true).open(store.dir().join("s2.jsonl")).unwrap();
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(store.dir().join("s2.jsonl"))
+            .unwrap();
         f.write_all(b"{\"type\":\"item\",\"item\":{\"ty").unwrap();
         assert_eq!(store.load("s2").unwrap().unwrap().items.len(), 1);
     }

@@ -82,7 +82,10 @@ impl Engine {
     }
 
     pub fn all_sessions(&self) -> Vec<Arc<Session>> {
-        self.sessions.lock().map(|m| m.values().cloned().collect()).unwrap_or_default()
+        self.sessions
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Stores a provider from `providers/set` and makes it the active one.
@@ -97,7 +100,9 @@ impl Engine {
     }
 
     pub fn disable_provider(&self, id: &str) -> bool {
-        let Ok(mut p) = self.providers.write() else { return false };
+        let Ok(mut p) = self.providers.write() else {
+            return false;
+        };
         let removed = p.from_client.remove(id).is_some();
         if p.active.as_deref() == Some(id) {
             p.active = p.from_client.keys().next_back().cloned();
@@ -108,11 +113,20 @@ impl Engine {
 
     /// Providers for `providers/list`, without their headers.
     pub fn list_providers(&self) -> Vec<(String, ApiType, String, bool)> {
-        let Ok(p) = self.providers.read() else { return vec![] };
+        let Ok(p) = self.providers.read() else {
+            return vec![];
+        };
         let mut out: Vec<_> = p
             .from_client
             .values()
-            .map(|c| (c.id.clone(), c.api, c.base_url.clone(), p.active.as_deref() == Some(c.id.as_str())))
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    c.api,
+                    c.base_url.clone(),
+                    p.active.as_deref() == Some(c.id.as_str()),
+                )
+            })
             .collect();
         if out.is_empty() {
             if let Some(c) = &self.config.provider {
@@ -123,9 +137,15 @@ impl Engine {
     }
 
     /// The provider client and model for a call; `session_model` is the session's own choice, if any.
-    pub fn resolve(&self, session_model: Option<&str>) -> Result<(Arc<dyn Provider>, String), RpcError> {
+    pub fn resolve(
+        &self,
+        session_model: Option<&str>,
+    ) -> Result<(Arc<dyn Provider>, String), RpcError> {
         let (cfg, client_model) = {
-            let p = self.providers.read().map_err(|_| RpcError::internal("provider lock poisoned"))?;
+            let p = self
+                .providers
+                .read()
+                .map_err(|_| RpcError::internal("provider lock poisoned"))?;
             match p.active.as_ref().and_then(|id| p.from_client.get(id)) {
                 Some(c) => (Some(c.clone()), p.model.clone()),
                 None => (self.config.provider.clone(), None),
@@ -142,7 +162,11 @@ impl Engine {
             .map(str::to_string)
             .or(client_model)
             .or_else(|| self.config.model.clone())
-            .ok_or_else(|| RpcError::invalid_request("no model is selected: set CODEZAL_MODEL or the model option"))?;
+            .ok_or_else(|| {
+                RpcError::invalid_request(
+                    "no model is selected: set CODEZAL_MODEL or the model option",
+                )
+            })?;
         Ok((make_provider(cfg, self.http.clone()), model))
     }
 

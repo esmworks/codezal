@@ -5,10 +5,12 @@ use std::sync::Arc;
 use anyhow::Result;
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
-    method, ContentBlock, PermissionOutcome, PlanEntry, RequestPermissionRequest, RequestPermissionResponse,
-    RpcError, SessionUpdate, ToolCallContent, ToolCallStatus,
+    method, ContentBlock, PermissionOutcome, PlanEntry, RequestPermissionRequest,
+    RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus,
 };
-use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -18,7 +20,12 @@ pub enum Entry {
     User(String),
     Agent(String),
     Thought(String),
-    Tool { id: String, title: String, status: ToolCallStatus, output: String },
+    Tool {
+        id: String,
+        title: String,
+        status: ToolCallStatus,
+        output: String,
+    },
     Plan(Vec<PlanEntry>),
     Info(String),
     Error(String),
@@ -63,14 +70,21 @@ const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to
 
 pub async fn run(opts: Options) -> Result<()> {
     let (client, mut events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
-    client.initialize().await.map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+    client
+        .initialize()
+        .await
+        .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
     let mut app = App {
         client: client.clone(),
         cwd: opts.cwd.display().to_string(),
         session: None,
         title: None,
-        entries: vec![Entry::Info(format!("codezal {} · {}", env!("CARGO_PKG_VERSION"), HELP))],
+        entries: vec![Entry::Info(format!(
+            "codezal {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            HELP
+        ))],
         input: String::new(),
         cursor: 0,
         busy: false,
@@ -90,14 +104,11 @@ pub async fn run(opts: Options) -> Result<()> {
 
     let (key_tx, mut keys) = mpsc::unbounded_channel();
     // crossterm's reads block; they run on their own thread for the life of the process.
-    std::thread::spawn(move || loop {
-        match event::read() {
-            Ok(ev) => {
-                if key_tx.send(ev).is_err() {
-                    break;
-                }
+    std::thread::spawn(move || {
+        while let Ok(ev) = event::read() {
+            if key_tx.send(ev).is_err() {
+                break;
             }
-            Err(_) => break,
         }
     });
 
@@ -131,7 +142,12 @@ pub async fn run(opts: Options) -> Result<()> {
 }
 
 fn error_text(e: &RpcError) -> String {
-    match e.data.as_ref().and_then(|d| d.get("details")).and_then(Value::as_str) {
+    match e
+        .data
+        .as_ref()
+        .and_then(|d| d.get("details"))
+        .and_then(Value::as_str)
+    {
         Some(d) => format!("{}: {d}", e.message),
         None => e.message.clone(),
     }
@@ -162,7 +178,14 @@ impl App {
     }
 
     async fn new_session(&mut self) {
-        match self.client.request(method::SESSION_NEW, json!({"cwd": self.cwd, "mcpServers": []})).await {
+        match self
+            .client
+            .request(
+                method::SESSION_NEW,
+                json!({"cwd": self.cwd, "mcpServers": []}),
+            )
+            .await
+        {
             Ok(v) => {
                 self.session = v["sessionId"].as_str().map(str::to_string);
                 self.title = None;
@@ -178,10 +201,15 @@ impl App {
     }
 
     async fn set_model(&mut self, model: String) {
-        let Some(sid) = self.session.clone() else { return };
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
         match self
             .client
-            .request(method::SESSION_SET_CONFIG_OPTION, json!({"sessionId": sid, "configId": "model", "value": model}))
+            .request(
+                method::SESSION_SET_CONFIG_OPTION,
+                json!({"sessionId": sid, "configId": "model", "value": model}),
+            )
             .await
         {
             Ok(v) => {
@@ -199,7 +227,12 @@ impl App {
         self.scroll_up = 0;
         let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
         tokio::spawn(async move {
-            let r = client.request(method::SESSION_LOAD, json!({"sessionId": id, "cwd": cwd, "mcpServers": []})).await;
+            let r = client
+                .request(
+                    method::SESSION_LOAD,
+                    json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                )
+                .await;
             let _ = tx.send(Done::Loaded(id, r));
         });
     }
@@ -214,18 +247,30 @@ impl App {
         self.scroll_up = 0;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let r = client.request(method::SESSION_PROMPT, json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]})).await;
+            let r = client
+                .request(
+                    method::SESSION_PROMPT,
+                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]}),
+                )
+                .await;
             let _ = tx.send(Done::Prompt(r));
         });
     }
 
     fn steer(&mut self, text: String) {
-        let Some(sid) = self.session.clone() else { return };
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
         self.entries.push(Entry::User(text.clone()));
         self.scroll_up = 0;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let r = client.request(method::SESSION_STEERING, json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]})).await;
+            let r = client
+                .request(
+                    method::SESSION_STEERING,
+                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]}),
+                )
+                .await;
             let _ = tx.send(Done::Steer(r));
         });
     }
@@ -247,9 +292,12 @@ impl App {
                 self.info("new session");
             }
             "/sessions" => {
-                let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
+                let (client, tx, cwd) =
+                    (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
                 tokio::spawn(async move {
-                    let r = client.request(method::SESSION_LIST, json!({"cwd": cwd})).await;
+                    let r = client
+                        .request(method::SESSION_LIST, json!({"cwd": cwd}))
+                        .await;
                     let _ = tx.send(Done::Listed(r));
                 });
             }
@@ -265,8 +313,17 @@ impl App {
                 self.load(id);
             }
             "/mode" => {
-                let Some(sid) = self.session.clone() else { return };
-                match self.client.request(method::SESSION_SET_MODE, json!({"sessionId": sid, "modeId": arg})).await {
+                let Some(sid) = self.session.clone() else {
+                    return;
+                };
+                match self
+                    .client
+                    .request(
+                        method::SESSION_SET_MODE,
+                        json!({"sessionId": sid, "modeId": arg}),
+                    )
+                    .await
+                {
                     Ok(_) => {
                         self.mode = arg;
                         self.info(format!("mode: {}", self.mode));
@@ -286,8 +343,15 @@ impl App {
     }
 
     fn answer_permission(&mut self, kind: &str) {
-        let Some(p) = self.permission.take() else { return };
-        let option = p.request.options.iter().find(|o| o.kind == kind).map(|o| o.option_id.clone());
+        let Some(p) = self.permission.take() else {
+            return;
+        };
+        let option = p
+            .request
+            .options
+            .iter()
+            .find(|o| o.kind == kind)
+            .map(|o| o.option_id.clone());
         let outcome = match option {
             Some(option_id) => PermissionOutcome::Selected { option_id },
             None => PermissionOutcome::Cancelled,
@@ -391,7 +455,11 @@ impl App {
     }
 
     fn byte_at(&self, chars: usize) -> usize {
-        self.input.char_indices().nth(chars).map(|(i, _)| i).unwrap_or(self.input.len())
+        self.input
+            .char_indices()
+            .nth(chars)
+            .map(|(i, _)| i)
+            .unwrap_or(self.input.len())
     }
 
     fn insert(&mut self, c: char) {
@@ -434,11 +502,24 @@ impl App {
             Done::Listed(r) => match r {
                 Ok(v) => {
                     self.listed.clear();
-                    let mut lines = vec!["sessions in this folder (open with /load <n>):".to_string()];
-                    for (i, s) in v["sessions"].as_array().cloned().unwrap_or_default().iter().take(30).enumerate() {
+                    let mut lines =
+                        vec!["sessions in this folder (open with /load <n>):".to_string()];
+                    for (i, s) in v["sessions"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .take(30)
+                        .enumerate()
+                    {
                         let id = s["sessionId"].as_str().unwrap_or_default().to_string();
                         let title = s["title"].as_str().unwrap_or("(untitled)");
-                        let when = s["updatedAt"].as_str().unwrap_or_default().get(..16).unwrap_or_default().replace('T', " ");
+                        let when = s["updatedAt"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .get(..16)
+                            .unwrap_or_default()
+                            .replace('T', " ");
                         lines.push(format!("{:>3}. {when}  {title}", i + 1));
                         self.listed.push(id);
                     }
@@ -453,7 +534,10 @@ impl App {
     }
 
     fn tool_mut(&mut self, id: &str) -> Option<&mut Entry> {
-        self.entries.iter_mut().rev().find(|e| matches!(e, Entry::Tool { id: i, .. } if i == id))
+        self.entries
+            .iter_mut()
+            .rev()
+            .find(|e| matches!(e, Entry::Tool { id: i, .. } if i == id))
     }
 
     fn on_agent(&mut self, ev: Event) {
@@ -474,21 +558,30 @@ impl App {
                     return;
                 }
                 match n.update {
-                    SessionUpdate::AgentMessageChunk { content: ContentBlock::Text { text }, .. } => {
+                    SessionUpdate::AgentMessageChunk {
+                        content: ContentBlock::Text { text },
+                        ..
+                    } => {
                         if let Some(Entry::Agent(s)) = self.entries.last_mut() {
                             s.push_str(&text);
                         } else {
                             self.entries.push(Entry::Agent(text));
                         }
                     }
-                    SessionUpdate::AgentThoughtChunk { content: ContentBlock::Text { text }, .. } => {
+                    SessionUpdate::AgentThoughtChunk {
+                        content: ContentBlock::Text { text },
+                        ..
+                    } => {
                         if let Some(Entry::Thought(s)) = self.entries.last_mut() {
                             s.push_str(&text);
                         } else {
                             self.entries.push(Entry::Thought(text));
                         }
                     }
-                    SessionUpdate::UserMessageChunk { content: ContentBlock::Text { text }, .. } => {
+                    SessionUpdate::UserMessageChunk {
+                        content: ContentBlock::Text { text },
+                        ..
+                    } => {
                         self.entries.push(Entry::User(text));
                     }
                     SessionUpdate::ToolCall(t) => self.entries.push(Entry::Tool {
@@ -501,14 +594,24 @@ impl App {
                         let text: Option<String> = u.content.as_ref().map(|c| {
                             c.iter()
                                 .filter_map(|c| match c {
-                                    ToolCallContent::Content { content: ContentBlock::Text { text } } => Some(text.clone()),
-                                    ToolCallContent::Diff { path, .. } => Some(format!("changed {path}")),
+                                    ToolCallContent::Content {
+                                        content: ContentBlock::Text { text },
+                                    } => Some(text.clone()),
+                                    ToolCallContent::Diff { path, .. } => {
+                                        Some(format!("changed {path}"))
+                                    }
                                     _ => None,
                                 })
                                 .collect::<Vec<_>>()
                                 .join("\n")
                         });
-                        if let Some(Entry::Tool { title, status, output, .. }) = self.tool_mut(&u.tool_call_id) {
+                        if let Some(Entry::Tool {
+                            title,
+                            status,
+                            output,
+                            ..
+                        }) = self.tool_mut(&u.tool_call_id)
+                        {
                             if let Some(s) = u.status {
                                 *status = s;
                             }
@@ -527,7 +630,9 @@ impl App {
                             self.entries.push(Entry::Plan(entries));
                         }
                     }
-                    SessionUpdate::CurrentModeUpdate { current_mode_id } => self.mode = current_mode_id,
+                    SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                        self.mode = current_mode_id
+                    }
                     SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t),
                     SessionUpdate::UsageUpdate { used, size } => self.context = Some((used, size)),
                     _ => {}
@@ -540,6 +645,10 @@ impl App {
 /// Exposed for the view.
 impl Permission {
     pub fn title(&self) -> String {
-        self.request.tool_call.title.clone().unwrap_or_else(|| self.request.tool_call.tool_call_id.clone())
+        self.request
+            .tool_call
+            .title
+            .clone()
+            .unwrap_or_else(|| self.request.tool_call.tool_call_id.clone())
     }
 }

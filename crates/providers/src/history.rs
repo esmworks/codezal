@@ -39,13 +39,16 @@ pub enum Item {
 
 impl Item {
     pub fn user_text(text: impl Into<String>) -> Item {
-        Item::User { content: vec![Part::Text { text: text.into() }] }
+        Item::User {
+            content: vec![Part::Text { text: text.into() }],
+        }
     }
 }
 
 /// Result text written for a tool call that never got a result, for example because Codezal stopped while
 /// it ran. Providers reject a history with an unanswered call.
-pub const INTERRUPTED_RESULT: &str = "The tool call was interrupted before it finished; its result is unknown.";
+pub const INTERRUPTED_RESULT: &str =
+    "The tool call was interrupted before it finished; its result is unknown.";
 
 /// Gives every tool call that has no result one, placed right after the run of calls and results it belongs
 /// to: providers reject a history where a call is followed by anything but results. Returns the ids that got
@@ -63,7 +66,11 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
     let mut pending: Vec<String> = Vec::new();
     let flush = |out: &mut Vec<Item>, pending: &mut Vec<String>| {
         for id in pending.drain(..) {
-            out.push(Item::ToolResult { call_id: id, output: INTERRUPTED_RESULT.into(), is_error: true });
+            out.push(Item::ToolResult {
+                call_id: id,
+                output: INTERRUPTED_RESULT.into(),
+                is_error: true,
+            });
         }
     };
     for item in items.drain(..) {
@@ -104,19 +111,37 @@ mod tests {
     fn closes_only_unanswered_calls() {
         let mut items = vec![
             Item::user_text("hi"),
-            Item::ToolCall { call_id: "a".into(), name: "shell".into(), arguments: "{}".into() },
-            Item::ToolResult { call_id: "a".into(), output: "ok".into(), is_error: false },
-            Item::ToolCall { call_id: "b".into(), name: "shell".into(), arguments: "{}".into() },
+            Item::ToolCall {
+                call_id: "a".into(),
+                name: "shell".into(),
+                arguments: "{}".into(),
+            },
+            Item::ToolResult {
+                call_id: "a".into(),
+                output: "ok".into(),
+                is_error: false,
+            },
+            Item::ToolCall {
+                call_id: "b".into(),
+                name: "shell".into(),
+                arguments: "{}".into(),
+            },
         ];
         assert_eq!(close_dangling_calls(&mut items), vec!["b".to_string()]);
-        assert!(matches!(items.last(), Some(Item::ToolResult { call_id, is_error: true, .. }) if call_id == "b"));
+        assert!(
+            matches!(items.last(), Some(Item::ToolResult { call_id, is_error: true, .. }) if call_id == "b")
+        );
         assert!(close_dangling_calls(&mut items).is_empty());
     }
 
     #[test]
     fn puts_the_result_before_a_later_user_item() {
         let mut items = vec![
-            Item::ToolCall { call_id: "a".into(), name: "shell".into(), arguments: "{}".into() },
+            Item::ToolCall {
+                call_id: "a".into(),
+                name: "shell".into(),
+                arguments: "{}".into(),
+            },
             Item::user_text("next"),
         ];
         close_dangling_calls(&mut items);

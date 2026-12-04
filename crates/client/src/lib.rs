@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use codezal_protocol::{
-    method, Message, RequestPermissionRequest, RequestPermissionResponse, RpcError, SessionNotification,
+    method, Message, RequestPermissionRequest, RequestPermissionResponse, RpcError,
+    SessionNotification,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -22,7 +23,10 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Event {
     Update(SessionNotification),
     /// Answer through `reply`; dropping it answers "cancelled".
-    Permission { request: RequestPermissionRequest, reply: oneshot::Sender<RequestPermissionResponse> },
+    Permission {
+        request: RequestPermissionRequest,
+        reply: oneshot::Sender<RequestPermissionResponse>,
+    },
     /// The agent's output ended.
     Closed,
 }
@@ -38,13 +42,20 @@ pub struct AcpClient {
 
 impl AcpClient {
     /// Starts `exe args...` with stderr going to `stderr_log` (or nowhere).
-    pub async fn spawn(exe: &Path, args: &[&str], stderr_log: Option<&Path>) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
+    pub async fn spawn(
+        exe: &Path,
+        args: &[&str],
+        stderr_log: Option<&Path>,
+    ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
         let stderr = match stderr_log {
             Some(p) => {
                 if let Some(dir) = p.parent() {
                     std::fs::create_dir_all(dir).ok();
                 }
-                Stdio::from(std::fs::File::create(p).with_context(|| format!("creating {}", p.display()))?)
+                Stdio::from(
+                    std::fs::File::create(p)
+                        .with_context(|| format!("creating {}", p.display()))?,
+                )
             }
             None => Stdio::null(),
         };
@@ -61,7 +72,10 @@ impl AcpClient {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(line) = out_rx.recv().await {
-                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() {
+                if stdin.write_all(line.as_bytes()).await.is_err()
+                    || stdin.write_all(b"\n").await.is_err()
+                    || stdin.flush().await.is_err()
+                {
                     break;
                 }
             }
@@ -85,7 +99,9 @@ impl AcpClient {
                             let _ = tx.send(result);
                         }
                     }
-                    Ok(Message::Notification { method, params }) if method == method::SESSION_UPDATE => {
+                    Ok(Message::Notification { method, params })
+                        if method == method::SESSION_UPDATE =>
+                    {
                         match serde_json::from_value::<SessionNotification>(params) {
                             Ok(n) => {
                                 let _ = ev_tx.send(Event::Update(n));
@@ -96,13 +112,16 @@ impl AcpClient {
                     Ok(Message::Notification { .. }) => {}
                     Ok(Message::Request { id, method, params }) => {
                         if method == method::SESSION_REQUEST_PERMISSION {
-                            if let Ok(request) = serde_json::from_value::<RequestPermissionRequest>(params) {
+                            if let Ok(request) =
+                                serde_json::from_value::<RequestPermissionRequest>(params)
+                            {
                                 let (reply, answer) = oneshot::channel();
                                 let _ = ev_tx.send(Event::Permission { request, reply });
                                 let out = out.clone();
                                 tokio::spawn(async move {
                                     let result = match answer.await {
-                                        Ok(r) => serde_json::to_value(r).map_err(|e| RpcError::internal(e.to_string())),
+                                        Ok(r) => serde_json::to_value(r)
+                                            .map_err(|e| RpcError::internal(e.to_string())),
                                         Err(_) => Ok(json!({"outcome": {"outcome": "cancelled"}})),
                                     };
                                     let _ = out.send(Message::Response { id, result }.to_line());
@@ -110,7 +129,13 @@ impl AcpClient {
                                 continue;
                             }
                         }
-                        let _ = out.send(Message::Response { id, result: Err(RpcError::method_not_found(&method)) }.to_line());
+                        let _ = out.send(
+                            Message::Response {
+                                id,
+                                result: Err(RpcError::method_not_found(&method)),
+                            }
+                            .to_line(),
+                        );
                     }
                     Err(e) => tracing::debug!("unreadable line from the agent: {e}"),
                 }
@@ -129,12 +154,26 @@ impl AcpClient {
         if let Ok(mut p) = self.pending.lock() {
             p.insert(id, tx);
         }
-        let _ = self.out.send(Message::Request { id: json!(id), method: method.into(), params }.to_line());
-        rx.await.unwrap_or_else(|_| Err(RpcError::internal("the agent exited")))
+        let _ = self.out.send(
+            Message::Request {
+                id: json!(id),
+                method: method.into(),
+                params,
+            }
+            .to_line(),
+        );
+        rx.await
+            .unwrap_or_else(|_| Err(RpcError::internal("the agent exited")))
     }
 
     pub fn notify(&self, method: &str, params: Value) {
-        let _ = self.out.send(Message::Notification { method: method.into(), params }.to_line());
+        let _ = self.out.send(
+            Message::Notification {
+                method: method.into(),
+                params,
+            }
+            .to_line(),
+        );
     }
 
     pub async fn initialize(&self) -> Result<Value, RpcError> {
@@ -163,7 +202,10 @@ impl AcpClient {
                     libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
-            if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_err() {
+            if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                .await
+                .is_err()
+            {
                 let _ = child.kill().await;
             }
         }

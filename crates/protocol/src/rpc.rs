@@ -14,7 +14,11 @@ pub struct RpcError {
 
 impl RpcError {
     pub fn new(code: i64, message: impl Into<String>) -> Self {
-        Self { code, message: message.into(), data: None }
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
     }
     pub fn with_data(mut self, data: Value) -> Self {
         self.data = Some(data);
@@ -61,9 +65,19 @@ impl std::error::Error for RpcError {}
 /// A parsed incoming line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    Request { id: Value, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: Value, result: Result<Value, RpcError> },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Value,
+        result: Result<Value, RpcError>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -83,7 +97,8 @@ struct Raw {
 impl Message {
     /// Parses one line. A line that is JSON but not a JSON-RPC message is an invalid request.
     pub fn parse(line: &str) -> Result<Message, RpcError> {
-        let raw: Raw = serde_json::from_str(line).map_err(|e| RpcError::parse_error(e.to_string()))?;
+        let raw: Raw =
+            serde_json::from_str(line).map_err(|e| RpcError::parse_error(e.to_string()))?;
         let params = raw.params.unwrap_or(Value::Null);
         match (raw.id, raw.method) {
             (Some(id), Some(method)) => Ok(Message::Request { id, method, params }),
@@ -108,8 +123,12 @@ impl Message {
             Message::Notification { method, params } => {
                 json!({ "jsonrpc": "2.0", "method": method, "params": params })
             }
-            Message::Response { id, result: Ok(v) } => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
-            Message::Response { id, result: Err(e) } => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
+            Message::Response { id, result: Ok(v) } => {
+                json!({ "jsonrpc": "2.0", "id": id, "result": v })
+            }
+            Message::Response { id, result: Err(e) } => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": e })
+            }
         };
         v.to_string()
     }
@@ -121,11 +140,16 @@ mod tests {
 
     #[test]
     fn classifies_messages() {
-        let r = Message::parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+        let r = Message::parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+            .unwrap();
         assert!(matches!(r, Message::Request { .. }));
-        let n = Message::parse(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).unwrap();
+        let n = Message::parse(
+            r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#,
+        )
+        .unwrap();
         assert!(matches!(n, Message::Notification { .. }));
-        let e = Message::parse(r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"x"}}"#).unwrap();
+        let e = Message::parse(r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"x"}}"#)
+            .unwrap();
         assert!(matches!(e, Message::Response { result: Err(_), .. }));
         assert!(Message::parse("not json").is_err());
         assert!(Message::parse("{}").is_err());
@@ -133,7 +157,10 @@ mod tests {
 
     #[test]
     fn round_trips_a_response() {
-        let m = Message::Response { id: json!(3), result: Ok(json!({"stopReason":"end_turn"})) };
+        let m = Message::Response {
+            id: json!(3),
+            result: Ok(json!({"stopReason":"end_turn"})),
+        };
         assert_eq!(Message::parse(&m.to_line()).unwrap(), m);
     }
 }

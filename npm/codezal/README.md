@@ -1,0 +1,17 @@
+# Codezal
+
+A coding agent for the terminal, written in Rust. It runs on your machine, works with the model provider you
+choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
+terminal interface.
+
+```bash
+npm install -g @esmworks/codezal
+export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY, or OPENROUTER_API_KEY
+codezal                        # terminal UI
+codezal exec "explain this repository"
+codezal acp                    # for editors and other ACP clients
+```
+
+Builds exist for macOS and Linux on arm64 and x64. See https://github.com/esmworks/codezal for documentation.
+
+MIT licensed. "Codezal" is a trademark of Esmworks.

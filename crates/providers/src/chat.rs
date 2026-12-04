@@ -6,7 +6,10 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::history::{Item, Part};
-use crate::{post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig, ProviderError};
+use crate::{
+    post_json, sse, EventStream, FinishReason, ModelEvent, ModelRequest, Provider, ProviderConfig,
+    ProviderError,
+};
 
 pub struct ChatProvider {
     pub(crate) cfg: ProviderConfig,
@@ -49,11 +52,17 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 flush(&mut out, &mut pending_assistant);
                 pending_assistant = Some((text.clone(), Vec::new()));
             }
-            Item::ToolCall { call_id, name, arguments } => {
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => {
                 let entry = pending_assistant.get_or_insert_with(|| (String::new(), Vec::new()));
                 entry.1.push(json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
-            Item::ToolResult { call_id, output, .. } => {
+            Item::ToolResult {
+                call_id, output, ..
+            } => {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "tool", "tool_call_id": call_id, "content": output}));
             }
@@ -113,9 +122,17 @@ impl ChatDecoder {
             out.extend(self.finish());
             return Ok(out);
         }
-        let v: Value = serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("{e}: {data}")))?;
+        let v: Value = serde_json::from_str(data)
+            .map_err(|e| ProviderError::Protocol(format!("{e}: {data}")))?;
         if let Some(err) = v.get("error") {
-            return Err(ProviderError::Http { status: 500, message: err.get("message").and_then(Value::as_str).unwrap_or("stream error").into() });
+            return Err(ProviderError::Http {
+                status: 500,
+                message: err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stream error")
+                    .into(),
+            });
         }
         if let Some(choice) = v.get("choices").and_then(|c| c.get(0)) {
             let delta = &choice["delta"];
@@ -158,7 +175,10 @@ impl ChatDecoder {
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             out.push(ModelEvent::Usage {
                 input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                output_tokens: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+                output_tokens: u
+                    .get("completion_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
             });
         }
         Ok(out)
@@ -173,16 +193,32 @@ impl ChatDecoder {
         let calls = std::mem::take(&mut self.calls);
         let had_calls = !calls.is_empty();
         for (i, c) in calls {
-            let call_id = if c.id.is_empty() { format!("call_{i}") } else { c.id };
-            let arguments = if c.args.trim().is_empty() { "{}".to_string() } else { c.args };
-            out.push(ModelEvent::ToolCall { call_id, name: c.name, arguments });
+            let call_id = if c.id.is_empty() {
+                format!("call_{i}")
+            } else {
+                c.id
+            };
+            let arguments = if c.args.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                c.args
+            };
+            out.push(ModelEvent::ToolCall {
+                call_id,
+                name: c.name,
+                arguments,
+            });
         }
         let reason = match self.finish {
             Some(r) => r,
             None if had_calls => FinishReason::ToolCalls,
             None => FinishReason::Stop,
         };
-        out.push(ModelEvent::Finished(if had_calls { FinishReason::ToolCalls } else { reason }));
+        out.push(ModelEvent::Finished(if had_calls {
+            FinishReason::ToolCalls
+        } else {
+            reason
+        }));
         out
     }
 }
@@ -194,7 +230,11 @@ impl Provider for ChatProvider {
         let resp = post_json(&self.http, &url, &self.cfg.headers, &body(req)).await?;
         let events = sse::events(Box::pin(resp.bytes_stream()));
         let stream = futures::stream::unfold(
-            (Box::pin(events), ChatDecoder::default(), std::collections::VecDeque::new()),
+            (
+                Box::pin(events),
+                ChatDecoder::default(),
+                std::collections::VecDeque::new(),
+            ),
             |(mut events, mut dec, mut queue)| async move {
                 loop {
                     if let Some(ev) = queue.pop_front() {
@@ -213,7 +253,10 @@ impl Provider for ChatProvider {
                         },
                         Some(Err(e)) => {
                             dec.done = true;
-                            return Some((Err(ProviderError::Network(e.to_string())), (events, dec, queue)));
+                            return Some((
+                                Err(ProviderError::Network(e.to_string())),
+                                (events, dec, queue),
+                            ));
                         }
                         None => queue.extend(dec.finish()),
                     }
@@ -230,16 +273,32 @@ mod tests {
     use crate::ToolSpec;
 
     fn req(items: Vec<Item>) -> ModelRequest {
-        ModelRequest { model: "m".into(), system: "sys".into(), items, tools: vec![], max_tokens: 100 }
+        ModelRequest {
+            model: "m".into(),
+            system: "sys".into(),
+            items,
+            tools: vec![],
+            max_tokens: 100,
+        }
     }
 
     #[test]
     fn groups_text_and_tool_calls_into_one_assistant_message() {
         let r = req(vec![
             Item::user_text("run it"),
-            Item::Assistant { text: "Running.".into() },
-            Item::ToolCall { call_id: "c1".into(), name: "shell".into(), arguments: "{\"command\":\"ls\"}".into() },
-            Item::ToolResult { call_id: "c1".into(), output: "a\n".into(), is_error: false },
+            Item::Assistant {
+                text: "Running.".into(),
+            },
+            Item::ToolCall {
+                call_id: "c1".into(),
+                name: "shell".into(),
+                arguments: "{\"command\":\"ls\"}".into(),
+            },
+            Item::ToolResult {
+                call_id: "c1".into(),
+                output: "a\n".into(),
+                is_error: false,
+            },
         ]);
         let m = messages(&r);
         assert_eq!(m.len(), 4);
@@ -252,7 +311,11 @@ mod tests {
     #[test]
     fn tool_definitions_use_function_shape() {
         let mut r = req(vec![Item::user_text("x")]);
-        r.tools.push(ToolSpec { name: "shell".into(), description: "d".into(), parameters: json!({"type":"object"}) });
+        r.tools.push(ToolSpec {
+            name: "shell".into(),
+            description: "d".into(),
+            parameters: json!({"type":"object"}),
+        });
         assert_eq!(body(&r)["tools"][0]["function"]["name"], "shell");
     }
 
@@ -272,8 +335,18 @@ mod tests {
             evs.extend(d.feed(line).unwrap());
         }
         assert_eq!(evs[0], ModelEvent::TextDelta("Running it.".into()));
-        assert!(evs.contains(&ModelEvent::ToolCall { call_id: "call_1".into(), name: "shell".into(), arguments: "{\"command\":\"ls\"}".into() }));
-        assert!(evs.contains(&ModelEvent::Usage { input_tokens: 10, output_tokens: 3 }));
-        assert_eq!(evs.last(), Some(&ModelEvent::Finished(FinishReason::ToolCalls)));
+        assert!(evs.contains(&ModelEvent::ToolCall {
+            call_id: "call_1".into(),
+            name: "shell".into(),
+            arguments: "{\"command\":\"ls\"}".into()
+        }));
+        assert!(evs.contains(&ModelEvent::Usage {
+            input_tokens: 10,
+            output_tokens: 3
+        }));
+        assert_eq!(
+            evs.last(),
+            Some(&ModelEvent::Finished(FinishReason::ToolCalls))
+        );
     }
 }

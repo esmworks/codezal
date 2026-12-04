@@ -12,7 +12,13 @@ use serde_json::{json, Value};
 use crate::{FileDiff, Tool, ToolContext, ToolOutput};
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(Shell), Arc::new(ReadFile), Arc::new(WriteFile), Arc::new(EditFile), Arc::new(UpdatePlan)]
+    vec![
+        Arc::new(Shell),
+        Arc::new(ReadFile),
+        Arc::new(WriteFile),
+        Arc::new(EditFile),
+        Arc::new(UpdatePlan),
+    ]
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -52,7 +58,12 @@ impl Tool for Shell {
         true
     }
     fn title(&self, args: &Value) -> String {
-        str_arg(args, "description").or_else(|| str_arg(args, "command")).unwrap_or("shell").chars().take(200).collect()
+        str_arg(args, "description")
+            .or_else(|| str_arg(args, "command"))
+            .unwrap_or("shell")
+            .chars()
+            .take(200)
+            .collect()
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
@@ -78,7 +89,10 @@ impl Tool for Shell {
                     Outcome::Exited(0) => None,
                     Outcome::Exited(c) => Some(format!("exit code {c}")),
                     Outcome::Signalled(s) => Some(format!("killed by signal {s}")),
-                    Outcome::TimedOut => Some(format!("timed out after {} ms and was killed", timeout.as_millis())),
+                    Outcome::TimedOut => Some(format!(
+                        "timed out after {} ms and was killed",
+                        timeout.as_millis()
+                    )),
                     Outcome::Cancelled => Some("cancelled by the user".to_string()),
                 };
                 if let Some(s) = &status {
@@ -90,7 +104,11 @@ impl Tool for Shell {
                 if text.is_empty() {
                     text = "(no output)".into();
                 }
-                ToolOutput { text, is_error: !out.success(), ..Default::default() }
+                ToolOutput {
+                    text,
+                    is_error: !out.success(),
+                    ..Default::default()
+                }
             }
         }
     }
@@ -129,7 +147,9 @@ impl Tool for ReadFile {
         path_location(args, cwd)
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
-        let Some(p) = str_arg(&args, "path") else { return ToolOutput::error("missing `path`") };
+        let Some(p) = str_arg(&args, "path") else {
+            return ToolOutput::error("missing `path`");
+        };
         let path = ctx.resolve(p);
         let bytes = match tokio::fs::read(&path).await {
             Ok(b) => b,
@@ -139,8 +159,17 @@ impl Tool for ReadFile {
             return ToolOutput::error(format!("{} looks like a binary file", path.display()));
         }
         let text = String::from_utf8_lossy(&bytes);
-        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-        let limit = args.get("limit").and_then(Value::as_u64).map(|l| l as usize).unwrap_or(DEFAULT_READ_LINES).max(1);
+        let offset = args
+            .get("offset")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|l| l as usize)
+            .unwrap_or(DEFAULT_READ_LINES)
+            .max(1);
         let total = text.lines().count();
         let mut out = String::new();
         let mut shown = 0;
@@ -153,12 +182,19 @@ impl Tool for ReadFile {
         }
         let last = offset - 1 + shown;
         if last < total {
-            out.push_str(&format!("[lines {offset}-{last} of {total}; read on with offset {}]\n", last + 1));
+            out.push_str(&format!(
+                "[lines {offset}-{last} of {total}; read on with offset {}]\n",
+                last + 1
+            ));
         }
         if total == 0 {
             out = "(empty file)".into();
         }
-        ToolOutput { text: out, locations: vec![location(&path, Some(offset as u32))], ..Default::default() }
+        ToolOutput {
+            text: out,
+            locations: vec![location(&path, Some(offset as u32))],
+            ..Default::default()
+        }
     }
 }
 
@@ -169,7 +205,9 @@ impl Tool for WriteFile {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "write_file".into(),
-            description: "Create or overwrite a file with the given content. Parent directories are created.".into(),
+            description:
+                "Create or overwrite a file with the given content. Parent directories are created."
+                    .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -208,7 +246,11 @@ impl Tool for WriteFile {
         }
         ToolOutput {
             text: format!("Wrote {} ({} bytes).", path.display(), content.len()),
-            diff: Some(FileDiff { path: path.display().to_string(), old_text: old, new_text: content.into() }),
+            diff: Some(FileDiff {
+                path: path.display().to_string(),
+                old_text: old,
+                new_text: content.into(),
+            }),
             locations: vec![location(&path, None)],
             ..Default::default()
         }
@@ -250,8 +292,11 @@ impl Tool for EditFile {
         path_location(args, cwd)
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
-        let (Some(p), Some(old), Some(new)) = (str_arg(&args, "path"), str_arg(&args, "old_text"), str_arg(&args, "new_text"))
-        else {
+        let (Some(p), Some(old), Some(new)) = (
+            str_arg(&args, "path"),
+            str_arg(&args, "old_text"),
+            str_arg(&args, "new_text"),
+        ) else {
             return ToolOutput::error("`path`, `old_text` and `new_text` are required");
         };
         if old.is_empty() {
@@ -263,7 +308,10 @@ impl Tool for EditFile {
             Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
         };
         let count = before.matches(old).count();
-        let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+        let replace_all = args
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if count == 0 {
             return ToolOutput::error(format!("`old_text` was not found in {}", path.display()));
         }
@@ -273,14 +321,29 @@ impl Tool for EditFile {
                 path.display()
             ));
         }
-        let after = if replace_all { before.replace(old, new) } else { before.replacen(old, new, 1) };
+        let after = if replace_all {
+            before.replace(old, new)
+        } else {
+            before.replacen(old, new, 1)
+        };
         if let Err(e) = tokio::fs::write(&path, &after).await {
             return ToolOutput::error(format!("cannot write {}: {e}", path.display()));
         }
-        let line = (before[..before.find(old).unwrap_or(0)].matches('\n').count() + 1) as u32;
+        let line = (before[..before.find(old).unwrap_or(0)]
+            .matches('\n')
+            .count()
+            + 1) as u32;
         ToolOutput {
-            text: format!("Edited {} ({count} replacement{}).", path.display(), if count == 1 { "" } else { "s" }),
-            diff: Some(FileDiff { path: path.display().to_string(), old_text: Some(before), new_text: after }),
+            text: format!(
+                "Edited {} ({count} replacement{}).",
+                path.display(),
+                if count == 1 { "" } else { "s" }
+            ),
+            diff: Some(FileDiff {
+                path: path.display().to_string(),
+                old_text: Some(before),
+                new_text: after,
+            }),
             locations: vec![location(&path, Some(line))],
             ..Default::default()
         }
@@ -331,26 +394,48 @@ impl Tool for UpdatePlan {
         };
         let mut entries = Vec::new();
         for s in steps {
-            let content = s.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+            let content = s
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             let status = match s.get("status").and_then(Value::as_str) {
                 Some(st @ ("pending" | "in_progress" | "completed")) => st.to_string(),
                 _ => "pending".to_string(),
             };
-            entries.push(PlanEntry { content, priority: "medium".into(), status });
+            entries.push(PlanEntry {
+                content,
+                priority: "medium".into(),
+                status,
+            });
         }
-        ToolOutput { text: "Plan updated.".into(), plan: Some(entries), ..Default::default() }
+        ToolOutput {
+            text: "Plan updated.".into(),
+            plan: Some(entries),
+            ..Default::default()
+        }
     }
 }
 
 fn location(path: &Path, line: Option<u32>) -> ToolCallLocation {
-    ToolCallLocation { path: path.display().to_string(), line }
+    ToolCallLocation {
+        path: path.display().to_string(),
+        line,
+    }
 }
 
 fn path_location(args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
     match str_arg(args, "path") {
         Some(p) => {
             let p = Path::new(p);
-            vec![location(&if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }, None)]
+            vec![location(
+                &if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    cwd.join(p)
+                },
+                None,
+            )]
         }
         None => Vec::new(),
     }
@@ -374,31 +459,62 @@ mod tests {
     async fn write_read_edit_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let c = ctx(tmp.path());
-        let w = WriteFile.run(json!({"path": "a/b.txt", "content": "one\ntwo\nthree\n"}), &c).await;
+        let w = WriteFile
+            .run(
+                json!({"path": "a/b.txt", "content": "one\ntwo\nthree\n"}),
+                &c,
+            )
+            .await;
         assert!(!w.is_error, "{}", w.text);
-        let r = ReadFile.run(json!({"path": "a/b.txt", "offset": 2, "limit": 1}), &c).await;
+        let r = ReadFile
+            .run(json!({"path": "a/b.txt", "offset": 2, "limit": 1}), &c)
+            .await;
         assert!(r.text.contains("     2\ttwo"), "{}", r.text);
         assert!(r.text.contains("offset 3"));
-        let e = EditFile.run(json!({"path": "a/b.txt", "old_text": "two", "new_text": "2"}), &c).await;
+        let e = EditFile
+            .run(
+                json!({"path": "a/b.txt", "old_text": "two", "new_text": "2"}),
+                &c,
+            )
+            .await;
         assert!(!e.is_error, "{}", e.text);
         assert_eq!(e.locations[0].line, Some(2));
-        assert_eq!(std::fs::read_to_string(tmp.path().join("a/b.txt")).unwrap(), "one\n2\nthree\n");
-        let dup = EditFile.run(json!({"path": "a/b.txt", "old_text": "e", "new_text": "E"}), &c).await;
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a/b.txt")).unwrap(),
+            "one\n2\nthree\n"
+        );
+        let dup = EditFile
+            .run(
+                json!({"path": "a/b.txt", "old_text": "e", "new_text": "E"}),
+                &c,
+            )
+            .await;
         assert!(dup.is_error);
     }
 
     #[tokio::test]
     async fn shell_reports_exit_code() {
         let tmp = tempfile::tempdir().unwrap();
-        let out = Shell.run(json!({"command": "echo hi; exit 3"}), &ctx(tmp.path())).await;
+        let out = Shell
+            .run(json!({"command": "echo hi; exit 3"}), &ctx(tmp.path()))
+            .await;
         assert!(out.is_error);
-        assert!(out.text.contains("hi") && out.text.contains("exit code 3"), "{}", out.text);
+        assert!(
+            out.text.contains("hi") && out.text.contains("exit code 3"),
+            "{}",
+            out.text
+        );
     }
 
     #[tokio::test]
     async fn plan_tool_returns_entries() {
         let tmp = tempfile::tempdir().unwrap();
-        let out = UpdatePlan.run(json!({"steps": [{"content": "a", "status": "in_progress"}]}), &ctx(tmp.path())).await;
+        let out = UpdatePlan
+            .run(
+                json!({"steps": [{"content": "a", "status": "in_progress"}]}),
+                &ctx(tmp.path()),
+            )
+            .await;
         assert_eq!(out.plan.unwrap()[0].status, "in_progress");
     }
 }

@@ -58,11 +58,14 @@ impl Config {
     pub fn load(home: &Path) -> Result<Config> {
         let path = home.join("config.json");
         let file: FileConfig = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?,
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("reading {}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileConfig::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        Ok(Self::from_parts(home, file, &|k| std::env::var(k).ok().filter(|v| !v.is_empty())))
+        Ok(Self::from_parts(home, file, &|k| {
+            std::env::var(k).ok().filter(|v| !v.is_empty())
+        }))
     }
 
     fn from_parts(home: &Path, file: FileConfig, env: &dyn Fn(&str) -> Option<String>) -> Config {
@@ -109,15 +112,26 @@ impl Config {
 fn provider_from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<(ProviderConfig, String)> {
     if let Some(k) = env("ANTHROPIC_API_KEY") {
         let base = env("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com".into());
-        return Some((ProviderConfig::with_key("anthropic", ApiType::Anthropic, &base, &k), "claude-sonnet-5-5".into()));
+        return Some((
+            ProviderConfig::with_key("anthropic", ApiType::Anthropic, &base, &k),
+            "claude-sonnet-5-5".into(),
+        ));
     }
     if let Some(k) = env("OPENAI_API_KEY") {
         let base = env("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into());
-        return Some((ProviderConfig::with_key("openai", ApiType::Responses, &base, &k), "gpt-5".into()));
+        return Some((
+            ProviderConfig::with_key("openai", ApiType::Responses, &base, &k),
+            "gpt-5".into(),
+        ));
     }
     if let Some(k) = env("OPENROUTER_API_KEY") {
         return Some((
-            ProviderConfig::with_key("openrouter", ApiType::Chat, "https://openrouter.ai/api/v1", &k),
+            ProviderConfig::with_key(
+                "openrouter",
+                ApiType::Chat,
+                "https://openrouter.ai/api/v1",
+                &k,
+            ),
             "openrouter/auto".into(),
         ));
     }

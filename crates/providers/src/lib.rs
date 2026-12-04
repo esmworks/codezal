@@ -84,7 +84,12 @@ impl ProviderConfig {
                 headers.insert("Authorization".into(), format!("Bearer {key}"));
             }
         }
-        ProviderConfig { id: id.into(), api, base_url: base_url.trim_end_matches('/').into(), headers }
+        ProviderConfig {
+            id: id.into(),
+            api,
+            base_url: base_url.trim_end_matches('/').into(),
+            headers,
+        }
     }
 }
 
@@ -118,8 +123,15 @@ pub enum ModelEvent {
     TextDelta(String),
     ReasoningDelta(String),
     /// A complete tool call; emitted once its arguments are fully streamed.
-    ToolCall { call_id: String, name: String, arguments: String },
-    Usage { input_tokens: u64, output_tokens: u64 },
+    ToolCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
     Finished(FinishReason),
 }
 
@@ -139,7 +151,9 @@ impl ProviderError {
     fn retryable(&self) -> bool {
         match self {
             ProviderError::Network(_) => true,
-            ProviderError::Http { status, .. } => *status == 429 || *status == 408 || *status >= 500,
+            ProviderError::Http { status, .. } => {
+                *status == 429 || *status == 408 || *status >= 500
+            }
             _ => false,
         }
     }
@@ -183,7 +197,10 @@ pub(crate) async fn post_json(
 ) -> Result<reqwest::Response, ProviderError> {
     let mut attempt = 0;
     loop {
-        let mut req = http.post(url).json(body).header("accept", "text/event-stream");
+        let mut req = http
+            .post(url)
+            .json(body)
+            .header("accept", "text/event-stream");
         for (k, v) in headers {
             req = req.header(k.as_str(), v.as_str());
         }
@@ -213,7 +230,9 @@ pub(crate) async fn post_json(
         if !err.retryable() || attempt >= RETRIES {
             return Err(err);
         }
-        let wait = retry_after.unwrap_or(Duration::from_millis(500 * 2u64.pow(attempt - 1))).min(Duration::from_secs(20));
+        let wait = retry_after
+            .unwrap_or(Duration::from_millis(500 * 2u64.pow(attempt - 1)))
+            .min(Duration::from_secs(20));
         tracing::warn!("provider request failed ({err}); retrying in {wait:?}");
         tokio::time::sleep(wait).await;
     }
@@ -234,7 +253,11 @@ fn error_message(body: &str) -> String {
 
 /// Joins a base URL and a path without doubling or dropping the slash.
 pub(crate) fn join(base: &str, path: &str) -> String {
-    format!("{}/{}", base.trim_end_matches('/'), path.trim_start_matches('/'))
+    format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
 }
 
 #[cfg(test)]
@@ -251,7 +274,10 @@ mod tests {
 
     #[test]
     fn reads_error_messages() {
-        assert_eq!(error_message(r#"{"error":{"message":"bad key"}}"#), "bad key");
+        assert_eq!(
+            error_message(r#"{"error":{"message":"bad key"}}"#),
+            "bad key"
+        );
         assert_eq!(error_message("plain"), "plain");
     }
 }

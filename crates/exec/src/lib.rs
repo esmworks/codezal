@@ -84,7 +84,11 @@ fn group_alive(pgid: i32) -> bool {
 }
 
 /// Runs `spec.command` through the shell and returns once it ends, times out or `cancel` fires.
-pub async fn run(spec: CommandSpec<'_>, cancel: CancellationToken, reaper: Option<&Reaper>) -> anyhow::Result<CommandOutput> {
+pub async fn run(
+    spec: CommandSpec<'_>,
+    cancel: CancellationToken,
+    reaper: Option<&Reaper>,
+) -> anyhow::Result<CommandOutput> {
     let mut cmd = Command::new(shell());
     cmd.arg("-c")
         .arg(spec.command)
@@ -176,7 +180,11 @@ pub async fn run(spec: CommandSpec<'_>, cancel: CancellationToken, reaper: Optio
         (None, None) => Outcome::Exited(-1),
     });
     let (output, truncated) = out.finish();
-    Ok(CommandOutput { outcome, output, truncated })
+    Ok(CommandOutput {
+        outcome,
+        output,
+        truncated,
+    })
 }
 
 async fn terminate(pgid: i32) {
@@ -198,7 +206,12 @@ struct Capture {
 
 impl Capture {
     fn new(max: usize) -> Self {
-        Self { max: max.max(16), head: Vec::new(), tail: Default::default(), dropped: 0 }
+        Self {
+            max: max.max(16),
+            head: Vec::new(),
+            tail: Default::default(),
+            dropped: 0,
+        }
     }
     fn push(&mut self, bytes: &[u8]) {
         let half = self.max / 2;
@@ -217,7 +230,10 @@ impl Capture {
     fn finish(self) -> (String, bool) {
         let mut s = String::from_utf8_lossy(&self.head).into_owned();
         if self.dropped > 0 {
-            s.push_str(&format!("\n[... {} bytes of output omitted ...]\n", self.dropped));
+            s.push_str(&format!(
+                "\n[... {} bytes of output omitted ...]\n",
+                self.dropped
+            ));
         }
         let tail: Vec<u8> = self.tail.into_iter().collect();
         s.push_str(&String::from_utf8_lossy(&tail));
@@ -230,15 +246,29 @@ mod tests {
     use super::*;
 
     fn spec<'a>(cmd: &'a str, dir: &'a Path, timeout: Duration) -> CommandSpec<'a> {
-        CommandSpec { command: cmd, cwd: dir, env: scrubbed_env(), timeout, max_output: DEFAULT_MAX_OUTPUT }
+        CommandSpec {
+            command: cmd,
+            cwd: dir,
+            env: scrubbed_env(),
+            timeout,
+            max_output: DEFAULT_MAX_OUTPUT,
+        }
     }
 
     #[tokio::test]
     async fn captures_output_and_exit_code() {
         let dir = tempfile::tempdir().unwrap();
-        let r = run(spec("echo out; echo err >&2; exit 3", dir.path(), DEFAULT_TIMEOUT), CancellationToken::new(), None)
-            .await
-            .unwrap();
+        let r = run(
+            spec(
+                "echo out; echo err >&2; exit 3",
+                dir.path(),
+                DEFAULT_TIMEOUT,
+            ),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.outcome, Outcome::Exited(3));
         assert!(r.output.contains("out") && r.output.contains("err"));
     }
@@ -248,12 +278,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("pid");
         let cmd = format!("sleep 30 & echo $! > {}; wait", marker.display());
-        let r = run(spec(&cmd, dir.path(), Duration::from_millis(500)), CancellationToken::new(), None).await.unwrap();
+        let r = run(
+            spec(&cmd, dir.path(), Duration::from_millis(500)),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.outcome, Outcome::TimedOut);
-        let pid: i32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let pid: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         // SAFETY: existence check only.
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "background sleep survived the timeout");
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "background sleep survived the timeout"
+        );
     }
 
     #[tokio::test]
@@ -266,7 +310,9 @@ mod tests {
             t2.cancel();
         });
         let started = std::time::Instant::now();
-        let r = run(spec("sleep 30", dir.path(), DEFAULT_TIMEOUT), token, None).await.unwrap();
+        let r = run(spec("sleep 30", dir.path(), DEFAULT_TIMEOUT), token, None)
+            .await
+            .unwrap();
         assert_eq!(r.outcome, Outcome::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
@@ -275,9 +321,13 @@ mod tests {
     async fn background_job_does_not_hold_the_call_open() {
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
-        let r = run(spec("sleep 5 & echo done", dir.path(), DEFAULT_TIMEOUT), CancellationToken::new(), None)
-            .await
-            .unwrap();
+        let r = run(
+            spec("sleep 5 & echo done", dir.path(), DEFAULT_TIMEOUT),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.outcome, Outcome::Exited(0));
         assert!(r.output.contains("done"));
         assert!(started.elapsed() < Duration::from_secs(3));

@@ -4,9 +4,115 @@ A coding agent for the terminal, written in Rust. It runs on your machine, works
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
 terminal interface.
 
-Status: design stage. There is no code to run yet.
+Status: early. The agent, its ACP server, the terminal UI and `codezal exec` work and are tested against scripted
+providers; there is no published release yet.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
+
+## Install
+
+Once published:
+
+```bash
+npm install -g @esmworks/codezal
+```
+
+From source (Rust 1.85 or newer):
+
+```bash
+cargo install --path apps/codezal
+```
+
+Builds target macOS and Linux on arm64 and x64.
+
+## Use
+
+```bash
+export ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY, or OPENROUTER_API_KEY
+codezal                               # terminal UI in the current folder
+codezal exec "add a test for parse()" # one prompt; the answer on stdout, progress on stderr
+codezal acp                           # ACP on stdin/stdout, for editors and other clients
+```
+
+In the terminal UI, Enter sends a message. While the agent is working, Enter adds your message to the running turn
+(the agent stops its current answer and reads it) and Esc stops the turn. `/sessions` lists earlier sessions in this
+folder and `/load <n>` opens one; `/new`, `/mode`, `/model` and `/help` do what they say.
+
+## Models and providers
+
+Codezal talks to three wire formats: OpenAI Chat Completions (which most OpenAI-compatible endpoints serve),
+OpenAI Responses and Anthropic Messages. It picks a provider in this order:
+
+1. A provider an ACP client sets with `providers/set` (`apiType` `openai` for Chat Completions,
+   `_openai-responses` for Responses, `anthropic` for Messages; `_meta.model` names the model).
+2. `provider` in `~/.codezal/config.json`.
+3. The first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `OPENROUTER_API_KEY` that is set.
+
+`CODEZAL_MODEL` overrides the model. A config file looks like this; the key is named, never written in it:
+
+```json
+{
+  "model": "my-model",
+  "models": ["my-model", "my-other-model"],
+  "provider": { "apiType": "openai", "baseUrl": "http://localhost:11434/v1", "apiKeyEnv": "MY_KEY" },
+  "contextWindow": 128000,
+  "defaultMode": "full-access"
+}
+```
+
+`CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
+
+## Behaviour worth knowing
+
+- **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
+  MCP tool calls; a declined call fails and the model carries on.
+- **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
+  headers stay in memory. A session that stopped while a tool ran gets a placeholder result for that call when it
+  is opened again.
+- **Commands** run in their own process group with secrets removed from their environment (variables that look
+  like keys, tokens or passwords). If Codezal is killed, a small watchdog process stops the commands it started.
+- **Instructions.** `AGENTS.md` files are read from the repository root down to the working folder (outside a
+  repository, only the working folder's own), plus `~/.codezal/AGENTS.md`. Skills in `.agents/skills/<name>/SKILL.md`
+  and `~/.codezal/skills/` are listed to the model, which reads them when a task calls for one.
+- **Long sessions** are summarised when the context passes 80% of the window; the current turn stays as it is.
+- **MCP.** Servers an ACP client names in `session/new` (stdio or streamable HTTP) are connected per session; their
+  tools appear as `mcp__<server>__<tool>`.
+- **Network.** Codezal sends no telemetry and checks for no updates; it talks only to the model provider and the MCP
+  servers you configure.
+
+## ACP
+
+`codezal acp` implements ACP v1: `initialize`, `session/new`, `session/load` (replays the history),
+`session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`,
+`session/set_mode`, `session/set_config_option` (`model`, `mode`), `session/request_permission`, and the provider
+methods `providers/set`, `providers/list` and `providers/disable`. Mid-turn messages use `_session/steering`
+(`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`. A
+provider that rejects the key ends the prompt with error `-32000` and `data.reason: "provider_auth"`.
+
+## Development
+
+```bash
+cargo test -p codezal-core          # one crate
+cargo test -p codezal --test conformance
+```
+
+The end-to-end tests need `python3`. `tools/acp-record` holds scripted providers and a recorder that runs fixed
+scenarios against an ACP agent; `fixtures/` holds recordings of two other ACP agents. The conformance test runs the
+same scenarios against `codezal acp` and checks that the order of messages, tool status changes, stop reasons,
+errors and session replay match what those agents do.
+
+| Path | What |
+| --- | --- |
+| `crates/protocol` | JSON-RPC framing and ACP v1 types |
+| `crates/exec` | Shell commands in their own process groups, the watchdog, environment scrubbing |
+| `crates/providers` | Chat Completions, Responses and Anthropic Messages clients over one history format |
+| `crates/store` | Session files |
+| `crates/tools` | Built-in tools and the MCP client |
+| `crates/core` | Sessions, the turn loop and the ACP server |
+| `crates/client` | ACP client that runs `codezal acp` as a child |
+| `crates/tui` | Terminal UI |
+| `apps/codezal` | The `codezal` binary |
+| `npm/` | npm launcher and packaging scripts |
 
 ## License
 

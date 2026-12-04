@@ -1,0 +1,55 @@
+name: release-build
+
+# Builds release binaries and the npm packages for every platform and keeps them as workflow artifacts.
+# Nothing is published: publishing to npm is a separate, deliberate step.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, target: aarch64-apple-darwin, os: darwin, cpu: arm64 }
+          - { runner: macos-13, target: x86_64-apple-darwin, os: darwin, cpu: x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, os: linux, cpu: arm64 }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os: linux, cpu: x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node npm/scripts/check-versions.mjs
+      - run: cargo build --release --locked -p codezal --target ${{ matrix.target }}
+      - run: node npm/scripts/platform-package.mjs ${{ matrix.os }} ${{ matrix.cpu }} target/${{ matrix.target }}/release/codezal dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
+      - run: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal --version
+      - run: npm pack --pack-destination ../
+        working-directory: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codezal-${{ matrix.os }}-${{ matrix.cpu }}
+          path: dist/*.tgz
+
+  main-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node npm/scripts/check-versions.mjs
+      - run: npm pack --pack-destination ../../
+        working-directory: npm/codezal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codezal-main
+          path: "*.tgz"

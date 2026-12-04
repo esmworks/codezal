@@ -12,7 +12,11 @@ mod exec;
 const REAPER_COMMAND: &str = "__reaper";
 
 #[derive(Parser)]
-#[command(name = "codezal", version, about = "A coding agent for your terminal and for ACP clients")]
+#[command(
+    name = "codezal",
+    version,
+    about = "A coding agent for your terminal and for ACP clients"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -47,7 +51,11 @@ fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("CODEZAL_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
     // stdout carries the protocol; logs always go to stderr.
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
 }
 
 fn start_reaper() -> Option<Arc<codezal_exec::Reaper>> {
@@ -92,11 +100,18 @@ fn main() -> Result<()> {
     if cli.command.is_some() {
         init_logging();
     }
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     let result = rt.block_on(async {
         match cli.command {
             Some(Command::Acp) => run_acp().await,
-            Some(Command::Exec { cwd, model, ask, prompt }) => exec::run(cwd, model, ask, prompt).await,
+            Some(Command::Exec {
+                cwd,
+                model,
+                ask,
+                prompt,
+            }) => exec::run(cwd, model, ask, prompt).await,
             None => {
                 let home = codezal_store::default_home();
                 codezal_tui::run(codezal_tui::Options {

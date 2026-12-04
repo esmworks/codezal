@@ -7,11 +7,19 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn have_python() -> bool {
-    Command::new("python3").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    Command::new("python3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Every scenario matches at least one reference agent, and the session files hold no trace of the API key.
@@ -38,13 +46,25 @@ fn run_scenarios(fake_api: Option<&str>) {
         .arg(rec.join("run-codezal.sh"))
         .arg(env!("CARGO_BIN_EXE_codezal"))
         .arg(out.path())
-        .args(["basic", "permission-reject", "cancel", "steering", "provider-401", "load", "resume"])
+        .args([
+            "basic",
+            "permission-reject",
+            "cancel",
+            "steering",
+            "provider-401",
+            "load",
+            "resume",
+        ])
         .env("KEEP_ISO", "1")
         .env("FAKE_API", fake_api.unwrap_or(""))
         .status()
         .unwrap();
     assert!(status.success());
-    let iso = PathBuf::from(std::fs::read_to_string(out.path().join(".iso")).unwrap().trim());
+    let iso = PathBuf::from(
+        std::fs::read_to_string(out.path().join(".iso"))
+            .unwrap()
+            .trim(),
+    );
     let home = iso.join("home/.codezal");
     let mut leaked = Vec::new();
     let mut files = 0;
@@ -69,14 +89,32 @@ fn run_scenarios(fake_api: Option<&str>) {
         .unwrap();
     let report = String::from_utf8_lossy(&cmp.stdout);
     assert!(cmp.status.success(), "{report}");
-    for s in ["basic", "permission-reject", "cancel", "steering", "provider-401", "load", "resume"] {
-        assert!(report.contains(&format!("{s}: ok")), "{s} missing from:\n{report}");
+    for s in [
+        "basic",
+        "permission-reject",
+        "cancel",
+        "steering",
+        "provider-401",
+        "load",
+        "resume",
+    ] {
+        assert!(
+            report.contains(&format!("{s}: ok")),
+            "{s} missing from:\n{report}"
+        );
     }
 }
 
 fn processes_matching(needle: &str) -> Vec<String> {
-    let out = Command::new("ps").args(["-axo", "pid=,command="]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(needle) && !l.contains("ps -axo")).map(str::to_string).collect()
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains(needle) && !l.contains("ps -axo"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Killing codezal with SIGKILL, when none of its own cleanup runs, still ends the command it started.
@@ -97,7 +135,9 @@ fn killing_codezal_kills_its_running_command() {
         .spawn()
         .unwrap();
     let mut port = String::new();
-    BufReader::new(fake.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    BufReader::new(fake.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
     let port = port.trim().to_string();
 
     let work = iso.path().join("work");
@@ -119,11 +159,17 @@ fn killing_codezal_kills_its_running_command() {
         stdin.write_all(format!("{v}\n").as_bytes()).unwrap();
         stdin.flush().unwrap();
     };
-    send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}));
-    send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
+    send(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
         "providerId":"fake","apiType":"openai","baseUrl":format!("http://127.0.0.1:{port}/v1"),
-        "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}));
-    send(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}));
+        "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}),
+    );
     let mut session = None;
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut running = false;
@@ -132,8 +178,10 @@ fn killing_codezal_kills_its_running_command() {
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         if v["id"] == 3 {
             let sid = v["result"]["sessionId"].as_str().unwrap().to_string();
-            send(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
-                "sessionId":sid,"prompt":[{"type":"text","text":"run the sleeper shell command"}]}}));
+            send(
+                serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                "sessionId":sid,"prompt":[{"type":"text","text":"run the sleeper shell command"}]}}),
+            );
             session = Some(sid);
         }
         if v["params"]["update"]["status"] == "in_progress" {
@@ -144,7 +192,10 @@ fn killing_codezal_kills_its_running_command() {
     assert!(session.is_some() && running, "the command never started");
     // Give the shell a moment to start sleep.
     std::thread::sleep(Duration::from_millis(500));
-    assert!(!processes_matching("sleep 307").is_empty(), "the command is not running");
+    assert!(
+        !processes_matching("sleep 307").is_empty(),
+        "the command is not running"
+    );
     agent.kill().unwrap();
     let _ = agent.wait();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -155,5 +206,8 @@ fn killing_codezal_kills_its_running_command() {
     }
     let _ = fake.kill();
     let _ = fake.wait();
-    assert!(left.is_empty(), "left running after codezal was killed: {left:?}");
+    assert!(
+        left.is_empty(),
+        "left running after codezal was killed: {left:?}"
+    );
 }

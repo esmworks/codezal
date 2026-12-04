@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use codezal_protocol::{
-    ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest, RpcError,
-    SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, Usage,
+    ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest,
+    RpcError, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate, Usage,
 };
 use codezal_providers::{FinishReason, Item, ModelEvent, ModelRequest, Part, ProviderError};
 use codezal_store::Record;
@@ -82,7 +83,13 @@ pub struct ToolCallItem {
 }
 
 impl Session {
-    pub fn new(id: String, cwd: PathBuf, items: Vec<Item>, title: Option<String>, mode: String) -> Session {
+    pub fn new(
+        id: String,
+        cwd: PathBuf,
+        items: Vec<Item>,
+        title: Option<String>,
+        mode: String,
+    ) -> Session {
         Session {
             id,
             cwd,
@@ -130,21 +137,36 @@ impl Session {
         }
         let (ack, done) = oneshot::channel();
         {
-            let guard = self.turn.lock().map_err(|_| RpcError::internal("turn lock poisoned"))?;
+            let guard = self
+                .turn
+                .lock()
+                .map_err(|_| RpcError::internal("turn lock poisoned"))?;
             let Some(t) = guard.as_ref() else {
-                return Err(RpcError::invalid_request("no turn is running; send session/prompt instead"));
+                return Err(RpcError::invalid_request(
+                    "no turn is running; send session/prompt instead",
+                ));
             };
-            t.steer.send(Steer { parts, ack }).map_err(|_| RpcError::invalid_request("the turn has ended"))?;
+            t.steer
+                .send(Steer { parts, ack })
+                .map_err(|_| RpcError::invalid_request("the turn has ended"))?;
         }
-        done.await.map_err(|_| RpcError::invalid_request("the turn ended before the message could be added"))
+        done.await.map_err(|_| {
+            RpcError::invalid_request("the turn ended before the message could be added")
+        })
     }
 
     pub fn mode(&self) -> String {
-        self.state.try_lock().map(|s| s.mode.clone()).unwrap_or_else(|_| MODE_FULL_ACCESS.into())
+        self.state
+            .try_lock()
+            .map(|s| s.mode.clone())
+            .unwrap_or_else(|_| MODE_FULL_ACCESS.into())
     }
 
     fn notify(&self, client: &Arc<dyn Client>, update: SessionUpdate) {
-        client.notify(SessionNotification { session_id: self.id.clone(), update });
+        client.notify(SessionNotification {
+            session_id: self.id.clone(),
+            update,
+        });
     }
 
     /// Appends items to the history and the session file.
@@ -172,11 +194,19 @@ impl Session {
         let cancel = CancellationToken::new();
         let (tx, mut rx) = mpsc::unbounded_channel();
         {
-            let mut t = self.turn.lock().map_err(|_| RpcError::internal("turn lock poisoned"))?;
+            let mut t = self
+                .turn
+                .lock()
+                .map_err(|_| RpcError::internal("turn lock poisoned"))?;
             if t.is_some() {
-                return Err(RpcError::invalid_request("a turn is already running in this session"));
+                return Err(RpcError::invalid_request(
+                    "a turn is already running in this session",
+                ));
             }
-            *t = Some(TurnCtl { cancel: cancel.clone(), steer: tx });
+            *t = Some(TurnCtl {
+                cancel: cancel.clone(),
+                steer: tx,
+            });
         }
         let result = self.run_turn(eng, client, parts, &cancel, &mut rx).await;
         if let Ok(mut t) = self.turn.lock() {
@@ -193,15 +223,25 @@ impl Session {
         if st.title.is_some() {
             return;
         }
-        let Some(title) = title_from(parts) else { return };
+        let Some(title) = title_from(parts) else {
+            return;
+        };
         st.title = Some(title.clone());
         drop(st);
-        if let Err(e) = eng.store.append(&self.id, &[Record::Title { title: title.clone() }]) {
+        if let Err(e) = eng.store.append(
+            &self.id,
+            &[Record::Title {
+                title: title.clone(),
+            }],
+        ) {
             tracing::error!("session {}: cannot write title: {e:#}", self.id);
         }
         self.notify(
             client,
-            SessionUpdate::SessionInfoUpdate { title: Some(title), updated_at: Some(chrono::Utc::now().to_rfc3339()) },
+            SessionUpdate::SessionInfoUpdate {
+                title: Some(title),
+                updated_at: Some(chrono::Utc::now().to_rfc3339()),
+            },
         );
     }
 
@@ -215,8 +255,15 @@ impl Session {
     ) -> Result<PromptResponse, RpcError> {
         self.set_title_from(eng, client, &parts).await;
         self.push(eng, vec![Item::User { content: parts }]).await;
-        let mut usage = Usage { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
-        let done = |reason: StopReason, usage: &Usage| PromptResponse { stop_reason: reason, usage: Some(usage.clone()) };
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+        };
+        let done = |reason: StopReason, usage: &Usage| PromptResponse {
+            stop_reason: reason,
+            usage: Some(usage.clone()),
+        };
         let mut calls_made = 0u32;
         loop {
             if cancel.is_cancelled() {
@@ -228,7 +275,8 @@ impl Session {
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
-            self.maybe_compact(eng, client, &provider, &model, cancel).await;
+            self.maybe_compact(eng, client, &provider, &model, cancel)
+                .await;
 
             let registry = self.registry();
             let req = ModelRequest {
@@ -336,18 +384,31 @@ impl Session {
         let _ = s.ack.send(());
     }
 
-    fn announce_call(&self, client: &Arc<dyn Client>, registry: &Registry, call_id: &str, name: &str, arguments: &str) {
+    fn announce_call(
+        &self,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        call_id: &str,
+        name: &str,
+        arguments: &str,
+    ) {
         let args = parse_args(arguments).unwrap_or_default();
         let tool = registry.get(name);
         self.notify(
             client,
             SessionUpdate::ToolCall(ToolCall {
                 tool_call_id: call_id.into(),
-                title: tool.as_ref().map(|t| t.title(&args)).unwrap_or_else(|| name.into()),
+                title: tool
+                    .as_ref()
+                    .map(|t| t.title(&args))
+                    .unwrap_or_else(|| name.into()),
                 kind: tool.as_ref().map(|t| t.kind()),
                 status: Some(ToolCallStatus::Pending),
                 content: vec![],
-                locations: tool.as_ref().map(|t| t.locations(&args, &self.cwd)).unwrap_or_default(),
+                locations: tool
+                    .as_ref()
+                    .map(|t| t.locations(&args, &self.cwd))
+                    .unwrap_or_default(),
                 raw_input: Some(args),
                 raw_output: None,
             }),
@@ -362,7 +423,9 @@ impl Session {
                 SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                     tool_call_id: c.call_id.clone(),
                     status: Some(ToolCallStatus::Failed),
-                    content: Some(vec![ToolCallContent::Content { content: ContentBlock::text(why) }]),
+                    content: Some(vec![ToolCallContent::Content {
+                        content: ContentBlock::text(why),
+                    }]),
                     ..Default::default()
                 }),
             );
@@ -372,14 +435,24 @@ impl Session {
     fn finish_call(&self, client: &Arc<dyn Client>, call_id: &str, out: &ToolOutput) {
         let mut content = Vec::new();
         if let Some(d) = &out.diff {
-            content.push(ToolCallContent::Diff { path: d.path.clone(), old_text: d.old_text.clone(), new_text: d.new_text.clone() });
+            content.push(ToolCallContent::Diff {
+                path: d.path.clone(),
+                old_text: d.old_text.clone(),
+                new_text: d.new_text.clone(),
+            });
         }
-        content.push(ToolCallContent::Content { content: ContentBlock::text(clip(&out.text)) });
+        content.push(ToolCallContent::Content {
+            content: ContentBlock::text(clip(&out.text)),
+        });
         self.notify(
             client,
             SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: call_id.into(),
-                status: Some(if out.is_error { ToolCallStatus::Failed } else { ToolCallStatus::Completed }),
+                status: Some(if out.is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                }),
                 content: Some(content),
                 locations: (!out.locations.is_empty()).then(|| out.locations.clone()),
                 raw_output: Some(json!({ "output": clip(&out.text), "isError": out.is_error })),
@@ -387,7 +460,12 @@ impl Session {
             }),
         );
         if let Some(entries) = &out.plan {
-            self.notify(client, SessionUpdate::Plan { entries: entries.clone() });
+            self.notify(
+                client,
+                SessionUpdate::Plan {
+                    entries: entries.clone(),
+                },
+            );
         }
     }
 
@@ -408,7 +486,11 @@ impl Session {
                 self.run_one(eng, client, registry, c, cancel).await
             };
             self.finish_call(client, &c.call_id, &out);
-            results.push(Item::ToolResult { call_id: c.call_id.clone(), output: out.text, is_error: out.is_error });
+            results.push(Item::ToolResult {
+                call_id: c.call_id.clone(),
+                output: out.text,
+                is_error: out.is_error,
+            });
         }
         results
     }
@@ -479,9 +561,21 @@ impl Session {
                 ..Default::default()
             },
             options: vec![
-                PermissionOption { option_id: "allow".into(), name: "Allow".into(), kind: "allow_once".into() },
-                PermissionOption { option_id: "allow-always".into(), name: "Always allow".into(), kind: "allow_always".into() },
-                PermissionOption { option_id: "reject".into(), name: "Reject".into(), kind: "reject_once".into() },
+                PermissionOption {
+                    option_id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: "allow_once".into(),
+                },
+                PermissionOption {
+                    option_id: "allow-always".into(),
+                    name: "Always allow".into(),
+                    kind: "allow_always".into(),
+                },
+                PermissionOption {
+                    option_id: "reject".into(),
+                    name: "Reject".into(),
+                    kind: "reject_once".into(),
+                },
             ],
         };
         let resp = tokio::select! {
@@ -522,7 +616,9 @@ impl Session {
         if tokens * 10 < eng.config.context_window * 8 {
             return;
         }
-        let Some(split) = items.iter().rposition(|i| matches!(i, Item::User { .. })) else { return };
+        let Some(split) = items.iter().rposition(|i| matches!(i, Item::User { .. })) else {
+            return;
+        };
         if split == 0 {
             return;
         }
@@ -549,7 +645,12 @@ impl Session {
         };
         let mut new_items = vec![Item::Summary { text: summary }];
         new_items.extend_from_slice(&items[split..]);
-        if let Err(e) = eng.store.append(&self.id, &[Record::Replace { items: new_items.clone() }]) {
+        if let Err(e) = eng.store.append(
+            &self.id,
+            &[Record::Replace {
+                items: new_items.clone(),
+            }],
+        ) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
             return;
         }
@@ -588,14 +689,18 @@ enum Permission {
 
 fn provider_error(e: ProviderError) -> RpcError {
     match e {
-        ProviderError::Auth { status, message } => {
-            RpcError::auth_required("provider_auth", format!("the provider rejected the credentials (HTTP {status}): {message}"))
-        }
+        ProviderError::Auth { status, message } => RpcError::auth_required(
+            "provider_auth",
+            format!("the provider rejected the credentials (HTTP {status}): {message}"),
+        ),
         other => RpcError::internal(other.to_string()),
     }
 }
 
-async fn collect_text(provider: &dyn codezal_providers::Provider, req: &ModelRequest) -> Result<String, ProviderError> {
+async fn collect_text(
+    provider: &dyn codezal_providers::Provider,
+    req: &ModelRequest,
+) -> Result<String, ProviderError> {
     let mut stream = provider.stream(req).await?;
     let mut text = String::new();
     while let Some(ev) = stream.next().await {
