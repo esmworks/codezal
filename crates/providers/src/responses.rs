@@ -193,6 +193,7 @@ impl Provider for ResponsesProvider {
             &self.http,
             &url,
             &self.cfg.headers,
+            req.cache_key.as_deref(),
             &body(req, &self.cfg.base_url),
         )
         .await?;

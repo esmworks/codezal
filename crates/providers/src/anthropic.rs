@@ -325,6 +325,7 @@ impl Provider for AnthropicProvider {
             &self.http,
             &messages_url(&self.cfg.base_url),
             &headers,
+            req.cache_key.as_deref(),
             &body(req),
         )
         .await?;

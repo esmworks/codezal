@@ -194,6 +194,27 @@ pub fn http_client() -> reqwest::Client {
 
 const RETRIES: u32 = 3;
 
+/// Headers naming the conversation a request belongs to. Gateways that spread requests over many servers use them
+/// to send a conversation to the server that holds its cache, and some (OpenCode Go) refuse requests without one.
+const SESSION_HEADERS: [&str; 2] = ["x-session-affinity", "x-opencode-session"];
+
+/// The headers sent with a request: the configured ones, and the conversation's key in [`SESSION_HEADERS`] unless
+/// the configuration sets them itself.
+fn request_headers(
+    headers: &BTreeMap<String, String>,
+    session: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut all = headers.clone();
+    if let Some(session) = session {
+        for name in SESSION_HEADERS {
+            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                all.insert(name.into(), session.into());
+            }
+        }
+    }
+    all
+}
+
 /// Sends a JSON POST and returns the response once the status is a success, retrying network errors, 408,
 /// 429 and 5xx. 401 and 403 are returned at once as [`ProviderError::Auth`]: retrying a rejected key only
 /// delays telling the user.
@@ -201,15 +222,17 @@ pub(crate) async fn post_json(
     http: &reqwest::Client,
     url: &str,
     headers: &BTreeMap<String, String>,
+    session: Option<&str>,
     body: &Value,
 ) -> Result<reqwest::Response, ProviderError> {
+    let headers = request_headers(headers, session);
     let mut attempt = 0;
     loop {
         let mut req = http
             .post(url)
             .json(body)
             .header("accept", "text/event-stream");
-        for (k, v) in headers {
+        for (k, v) in &headers {
             req = req.header(k.as_str(), v.as_str());
         }
         let result: Result<(), (ProviderError, Option<Duration>)> = match req.send().await {
@@ -291,6 +314,17 @@ mod tests {
         let s = format!("{c:?}");
         assert!(!s.contains("sk-secret"));
         assert_eq!(c.base_url, "http://x/v1");
+    }
+
+    #[test]
+    fn requests_name_their_conversation_unless_configured_otherwise() {
+        let mut configured = BTreeMap::new();
+        configured.insert("X-OpenCode-Session".to_string(), "mine".to_string());
+        let h = request_headers(&configured, Some("ses-1"));
+        assert_eq!(h["x-session-affinity"], "ses-1");
+        assert_eq!(h["X-OpenCode-Session"], "mine");
+        assert!(!h.contains_key("x-opencode-session"));
+        assert_eq!(request_headers(&BTreeMap::new(), None).len(), 0);
     }
 
     #[test]
