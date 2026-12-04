@@ -400,6 +400,11 @@ impl Session {
                     st.allowed_commands.push(r.clone());
                 }
             }
+            for site in &parent.allowed_sites {
+                if !st.allowed_sites.contains(site) {
+                    st.allowed_sites.push(site.clone());
+                }
+            }
             for f in &parent.allowed_folders {
                 if !st.allowed_folders.contains(f) {
                     st.allowed_folders.push(f.clone());

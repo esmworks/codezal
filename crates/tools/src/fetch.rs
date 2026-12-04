@@ -6,7 +6,8 @@
 //! (pictures, PDFs, archives) is refused rather than read as garbage.
 //!
 //! It is asked about in every mode but full access: an address can carry what the model read, so fetching one
-//! can send it away.
+//! can send it away. "Always allow" covers the site asked about, not the web; for the same reason a redirect to
+//! another site is not followed but given back, so fetching there is a call of its own, asked about as one.
 
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use reqwest::{redirect, Url};
 use serde_json::{json, Value};
 
 use crate::builtin::MAX_BYTES;
-use crate::{Tool, ToolContext, ToolOutput};
+use crate::{Approval, Tool, ToolContext, ToolOutput};
 
 pub const NAME: &str = "web_fetch";
 /// How long a fetch may take when the call names no time, from connecting to the body's end.
@@ -90,6 +91,14 @@ impl Tool for WebFetchTool {
             args.get("url").and_then(Value::as_str).unwrap_or("")
         )
     }
+    /// "Always" covers the site the address is on; an address that is not fetched is asked about each time.
+    fn approval(&self, args: &Value) -> Approval {
+        args.get("url")
+            .and_then(Value::as_str)
+            .and_then(|raw| address(raw).ok())
+            .and_then(|url| site(&url))
+            .map_or(Approval::Once, Approval::Site)
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(raw) = args.get("url").and_then(Value::as_str) else {
             return ToolOutput::error("url is required");
@@ -140,15 +149,30 @@ fn checked(url: &Url) -> Result<(), String> {
     Ok(())
 }
 
+/// The site an address is on, as "always allow" remembers it: the host without a leading `www.`, with its port
+/// when it is not the scheme's own. http and https are one site, as a site's redirect from one to the other is.
+pub fn site(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
 async fn fetch(url: Url, format: Format, timeout: Duration) -> ToolOutput {
+    let home = site(&url);
     let client = match reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .redirect(redirect::Policy::custom(|attempt| {
+        .redirect(redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= MOST_REDIRECTS {
                 attempt.error(format!("more than {MOST_REDIRECTS} redirects"))
             } else if let Err(e) = checked(attempt.url()) {
                 let to = attempt.url().to_string();
                 attempt.error(format!("redirected to {to}: {e}"))
+            } else if site(attempt.url()) != home {
+                // Given back to the model rather than followed: the person allowed this site, not that one.
+                attempt.stop()
             } else {
                 attempt.follow()
             }
@@ -175,6 +199,19 @@ async fn fetch(url: Url, format: Format, timeout: Duration) -> ToolOutput {
     };
     let status = response.status();
     let landed = response.url().to_string();
+    if status.is_redirection() {
+        let to = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|l| response.url().join(l).ok());
+        return match to {
+            Some(to) => ToolOutput::ok(format!(
+                "{landed} redirects to {to}, on another site. It was not followed: fetch that address to read it."
+            )),
+            None => ToolOutput::error(format!("{landed} answered {status} with no address to go to")),
+        };
+    }
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -202,7 +239,7 @@ async fn fetch(url: Url, format: Format, timeout: Duration) -> ToolOutput {
         ));
     }
     let html = matches!(mime.as_str(), "text/html" | "application/xhtml+xml");
-    let text = String::from_utf8_lossy(&body).into_owned();
+    let text = decode(&body, &content_type, html);
     let text = if html && format == Format::Markdown {
         match tokio::task::spawn_blocking(move || markdown(&text)).await {
             Ok(Ok(md)) => md,
@@ -304,6 +341,45 @@ fn textual(mime: &str) -> bool {
         )
 }
 
+/// The body as text, in the character set the answer names, or for HTML the one its `<meta>` names; UTF-8
+/// otherwise. A byte order mark wins over both, as browsers have it.
+fn decode(body: &[u8], content_type: &str, html: bool) -> String {
+    let label = charset(content_type).or_else(|| {
+        html.then(|| meta_charset(&body[..body.len().min(META_PROBE)]))
+            .flatten()
+    });
+    let encoding = label
+        .and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(body).0.into_owned()
+}
+
+/// How far into an HTML page its `<meta>` character set is looked for; the standard puts it in the first 1024
+/// bytes.
+const META_PROBE: usize = 1024;
+
+/// The `charset` parameter of a Content-Type.
+fn charset(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|p| {
+        let (key, value) = p.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['"', '\'']).to_string())
+    })
+}
+
+/// The character set an HTML page names in a `<meta charset>` or a `<meta http-equiv>` Content-Type.
+fn meta_charset(head: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let at = head.find("charset=")? + "charset=".len();
+    let value: String = head[at..]
+        .trim_start_matches(['"', '\''])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+        .collect();
+    (!value.is_empty()).then_some(value)
+}
+
 /// HTML as Markdown, without the elements that say nothing to a reader.
 fn markdown(html: &str) -> Result<String, String> {
     htmd::HtmlToMarkdown::builder()
@@ -402,6 +478,26 @@ mod tests {
                                 "Location: /loop\r\n".into(),
                                 "text/plain",
                                 Vec::new(),
+                            ),
+                            "/elsewhere" => (
+                                "301 Moved Permanently",
+                                "Location: http://example.invalid/page\r\n".into(),
+                                "text/plain",
+                                Vec::new(),
+                            ),
+                            // "Türkçe" in windows-1254, named in the header; "Türkçe şğ" in ISO-8859-9, named by
+                            // the page.
+                            "/cp1254" => (
+                                "200 OK",
+                                String::new(),
+                                "text/plain; charset=windows-1254",
+                                b"T\xfcrk\xe7e".to_vec(),
+                            ),
+                            "/meta" => (
+                                "200 OK",
+                                String::new(),
+                                "text/html",
+                                b"<html><head><meta charset=\"iso-8859-9\"></head><body><p>T\xfcrk\xe7e \xfe\xf0</p></body></html>".to_vec(),
                             ),
                             "/json" => (
                                 "200 OK",
@@ -530,6 +626,71 @@ mod tests {
             "{}",
             endless.text
         );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_site_is_given_back_not_followed() {
+        let base = server().await;
+        let out = get(&format!("{base}/elsewhere"), None).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text
+                .contains("redirects to http://example.invalid/page"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("not followed"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn text_is_read_in_the_character_set_it_names() {
+        let base = server().await;
+        let header = get(&format!("{base}/cp1254"), None).await;
+        assert!(header.text.ends_with("Türkçe"), "{}", header.text);
+        let meta = get(&format!("{base}/meta"), None).await;
+        assert!(meta.text.ends_with("Türkçe şğ"), "{}", meta.text);
+        assert_eq!(
+            charset("text/html; Charset=\"UTF-8\""),
+            Some("UTF-8".into())
+        );
+        assert_eq!(charset("text/html"), None);
+        assert_eq!(
+            meta_charset(
+                br#"<meta http-equiv="Content-Type" content="text/html; charset=windows-1254">"#
+            ),
+            Some("windows-1254".into())
+        );
+        // A byte order mark wins over a wrong label.
+        assert_eq!(
+            decode(
+                b"\xef\xbb\xbfT\xc3\xbc",
+                "text/plain; charset=windows-1254",
+                false
+            ),
+            "Tü"
+        );
+    }
+
+    #[test]
+    fn always_covers_the_site_with_or_without_www_and_on_either_scheme() {
+        let approval = |u: &str| WebFetchTool.approval(&json!({ "url": u }));
+        assert_eq!(
+            approval("https://www.Example.com/a"),
+            Approval::Site("example.com".into())
+        );
+        assert_eq!(
+            approval("http://example.com/b"),
+            Approval::Site("example.com".into())
+        );
+        assert_eq!(
+            approval("http://127.0.0.1:8080/"),
+            Approval::Site("127.0.0.1:8080".into())
+        );
+        assert_eq!(
+            approval("https://docs.example.com/"),
+            Approval::Site("docs.example.com".into())
+        );
+        assert_eq!(approval("file:///etc/passwd"), Approval::Once);
     }
 
     #[tokio::test]

@@ -90,6 +90,8 @@ pub enum Approval {
     /// A shell command's simple commands, as [`command::split`] gives them: "always" remembers a
     /// [`command::Rule`] for each.
     Commands(Vec<Vec<String>>),
+    /// Later calls on the same site, as [`fetch::site`] names it.
+    Site(String),
     /// Nothing: the call is asked about every time.
     Once,
 }

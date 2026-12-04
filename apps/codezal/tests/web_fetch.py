@@ -3,7 +3,9 @@
 Usage: web_fetch.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
 In the asking mode the fetch is asked about, as a call of kind fetch, and when rejected the page is not requested.
-In full access it runs unasked, and the model gets the page as Markdown.
+In plan mode it is asked about too; "always allow" there covers the site, so the next fetch from it runs unasked
+while one from another host name is asked about again. In full access it runs unasked, and the model gets the
+page as Markdown.
 """
 
 import json
@@ -37,7 +39,10 @@ class Provider(BaseHTTPRequestHandler):
         BODIES.append(body)
         if body["messages"][-1]["role"] == "tool":
             return self.stream([{"content": "Read it."}], "stop")
-        url = f"http://127.0.0.1:{self.server.server_port}/notes"
+        asked_for = body["messages"][-1]["content"]
+        asked_for = asked_for if isinstance(asked_for, str) else json.dumps(asked_for)
+        host = "localhost" if "localhost" in asked_for else "127.0.0.1"
+        url = f"http://{host}:{self.server.server_port}/notes"
         call = {"index": 0, "id": f"c{len(BODIES)}", "type": "function",
                 "function": {"name": "web_fetch", "arguments": json.dumps({"url": url})}}
         return self.stream([{"tool_calls": [call]}], "tool_calls")
@@ -90,20 +95,31 @@ def prompt(rid, t):
           "params": {"sessionId": sid, "prompt": [{"type": "text", "text": t}]}})
 
 
+# Each step: a mode to be in, the host to fetch from, and the answer when asked.
+STEPS = [("ask", "127.0.0.1", "reject"), ("plan", "127.0.0.1", "allow-always"), ("plan", "127.0.0.1", "reject"),
+         ("plan", "localhost", "reject"), ("full-access", "localhost", "reject")]
+
+
+def set_mode(rid, mode):
+    send({"jsonrpc": "2.0", "id": rid, "method": "session/set_mode", "params": {"sessionId": sid, "modeId": mode}})
+
+
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
 send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
 sid = None
 asked = []
 kinds = set()
-results = {}
-hits_after_ask = None
+step = 0
+hits = []
 for line in agent.stdout:
     m = json.loads(line)
     method = m.get("method")
     if method == "session/request_permission":
         tc = m["params"]["toolCall"]
-        asked.append((tc.get("title", ""), tc.get("kind")))
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+        options = [o["name"] for o in m["params"]["options"]]
+        asked.append((step, tc.get("title", ""), tc.get("kind"), options))
+        answer = STEPS[step][2]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": answer}}})
     elif method == "session/update":
         u = m["params"]["update"]
         if u.get("sessionUpdate") == "tool_call":
@@ -113,31 +129,29 @@ for line in agent.stdout:
     elif m.get("id") == 2:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
-        prompt(3, "read the notes")
-    elif m.get("id") == 3:
-        results[3] = m.get("result") or m.get("error")
-        hits_after_ask = list(PAGE_HITS)
-        send({"jsonrpc": "2.0", "id": 4, "method": "session/set_mode",
-              "params": {"sessionId": sid, "modeId": "full-access"}})
-    elif m.get("id") == 4:
-        prompt(5, "read them now")
-    elif m.get("id") == 5:
-        results[5] = m.get("result") or m.get("error")
-        break
+        set_mode(100, STEPS[0][0])
+    elif 100 <= m.get("id", 0) < 200:
+        check("result" in m, f"setting a mode failed: {m}")
+        prompt(200 + step, f"fetch from {STEPS[step][1]}")
+    elif m.get("id", 0) >= 200:
+        check(m.get("result", {}).get("stopReason") == "end_turn", f"step {step} ended with {m}")
+        hits.append(len(PAGE_HITS))
+        step += 1
+        if step == len(STEPS):
+            break
+        set_mode(100 + step, STEPS[step][0])
 timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(results[3].get("stopReason") == "end_turn", f"the asking turn ended with {results[3]}")
-check(len(asked) == 1 and asked[0][0].startswith("Fetch http://127.0.0.1:") and asked[0][1] == "fetch",
-      f"asked about: {asked}")
-check(hits_after_ask == [], f"the rejected fetch requested the page: {hits_after_ask}")
+port = server.server_port
 check("fetch" in kinds, f"tool call kinds: {kinds}")
 check(any("web_fetch" == t["function"]["name"] for t in BODIES[0].get("tools", [])), "the model was not offered web_fetch")
-
-check(results[5].get("stopReason") == "end_turn", f"the full access turn ended with {results[5]}")
-check(len(asked) == 1, f"full access asked: {asked}")
-check(PAGE_HITS == ["/notes"], f"page requests: {PAGE_HITS}")
+check([a[0] for a in asked] == [0, 1, 3], f"asked at steps: {asked}")
+check(all(a[1] == f"Fetch http://{STEPS[a[0]][1]}:{port}/notes" and a[2] == "fetch" for a in asked), f"asked: {asked}")
+check(f"Always allow 127.0.0.1:{port}" in asked[1][3], f"options offered: {asked[1][3]}")
+# Pages requested after each step: none when rejected, one more each time it ran.
+check(hits == [0, 1, 2, 2, 3], f"page requests after each step: {hits}")
 fetched = [msg["content"] for msg in BODIES[-1]["messages"] if msg["role"] == "tool"][-1]
 check("# Release notes" in fetched and "Version **2** is out." in fetched, f"the model got: {fetched}")
 check("track()" not in fetched, f"the script came along: {fetched}")

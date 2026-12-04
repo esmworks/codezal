@@ -65,6 +65,8 @@ pub struct State {
     pub allowed_commands: Vec<Rule>,
     /// Folders outside the working one the user allowed for the rest of the session.
     pub allowed_folders: Vec<PathBuf>,
+    /// Sites web_fetch may read for the rest of the session, as `codezal_tools::fetch::site` names them.
+    pub allowed_sites: Vec<String>,
     /// Tokens of the last model call (input plus output), which is what the next call starts from; 0 when no
     /// call has been made since the session was opened or compacted.
     pub context_tokens: u64,
@@ -129,11 +131,13 @@ struct Request {
     unknown: bool,
 }
 
-/// What answering "always allow" remembers: the tool, rules for shell commands, folders outside the working one.
+/// What answering "always allow" remembers: the tool, rules for shell commands, a site to fetch from, folders
+/// outside the working one.
 #[derive(Debug, Default, PartialEq)]
 struct Remember {
     tool: bool,
     rules: Vec<Rule>,
+    site: Option<String>,
     folders: Vec<PathBuf>,
 }
 
@@ -152,6 +156,7 @@ impl Remember {
                     .map(|cmd| command::rule(cmd))
                     .collect::<Option<_>>()?
             }
+            Some(Approval::Site(site)) => r.site = Some(site.clone()),
             Some(Approval::Once) => return None,
             None => {}
         }
@@ -171,9 +176,12 @@ impl Remember {
             let rules: Vec<String> = self.rules.iter().map(|r| format!("`{r}`")).collect();
             name = format!("{name} {}", rules.join(", "));
         }
+        if let Some(site) = &self.site {
+            name = format!("{name} {site}");
+        }
         if !self.folders.is_empty() {
             let folders: Vec<String> = self.folders.iter().map(|f| folders::display(f)).collect();
-            let join = if self.tool || !self.rules.is_empty() {
+            let join = if self.tool || !self.rules.is_empty() || self.site.is_some() {
                 "; also files in"
             } else {
                 " files in"
@@ -196,6 +204,7 @@ impl State {
                         .iter()
                         .all(|cmd| self.allowed_commands.iter().any(|r| r.covers(cmd)))
             }
+            Some(Approval::Site(site)) => self.allowed_sites.contains(site),
             Some(Approval::Once) => false,
         };
         tool_allowed
@@ -213,6 +222,11 @@ impl State {
         for r in what.rules {
             if !self.allowed_commands.contains(&r) {
                 self.allowed_commands.push(r);
+            }
+        }
+        if let Some(site) = what.site {
+            if !self.allowed_sites.contains(&site) {
+                self.allowed_sites.push(site);
             }
         }
         for f in what.folders {
@@ -383,6 +397,7 @@ impl Session {
                 always_allow: HashSet::new(),
                 allowed_commands: Vec::new(),
                 allowed_folders: Vec::new(),
+                allowed_sites: Vec::new(),
                 context_tokens: 0,
                 context_len: 0,
                 compacted: false,
@@ -1876,6 +1891,7 @@ mod tests {
             always_allow: HashSet::new(),
             allowed_commands: vec![],
             allowed_folders: vec![],
+            allowed_sites: vec![],
             context_tokens: 0,
             context_len: 0,
             compacted: false,
@@ -1989,6 +2005,21 @@ mod tests {
         );
         assert!(st.allows("bash", &bash("cargo test -p x; cargo build")));
         assert!(!st.allows("bash", &bash("cargo build && sudo ls")));
+    }
+
+    #[test]
+    fn always_on_a_fetch_allows_that_site_only() {
+        let fetch = |site: &str| Request {
+            tool: Some(Approval::Site(site.into())),
+            ..Default::default()
+        };
+        let mut st = state();
+        let offer = Remember::offer(&fetch("docs.rs")).unwrap();
+        assert_eq!(offer.option_name(), "Always allow docs.rs");
+        st.remember("web_fetch", offer);
+        assert!(st.allows("web_fetch", &fetch("docs.rs")));
+        assert!(!st.allows("web_fetch", &fetch("example.com")));
+        assert!(!st.always_allow.contains("web_fetch"));
     }
 
     #[test]
