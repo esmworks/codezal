@@ -315,6 +315,26 @@ fn turn_spans(
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
+
+/// How many calls that only read run at once; more wait for one of them to finish.
+const MAX_ALONGSIDE: usize = 8;
+
+/// A call that has been allowed and runs once awaited.
+struct Ready {
+    tool: Arc<dyn Tool>,
+    args: Value,
+    ctx: ToolContext,
+}
+
+/// Runs a call that [`Session::prepare`] allowed, or gives back why it does not run. A turn stopped while the
+/// call waited for others to be allowed does not start it.
+async fn run_ready(ready: Result<Ready, ToolOutput>) -> ToolOutput {
+    match ready {
+        Ok(r) if r.ctx.cancel.is_cancelled() => ToolOutput::error(CANCELLED_RESULT),
+        Ok(r) => r.tool.run(r.args, &r.ctx).await,
+        Err(out) => out,
+    }
+}
 /// Said to a subagent before its last model call.
 const LAST_STEP: &str = "You have reached the last of the model calls you get for this task. Tools are off: do not \
 call any, since a call now is not run and ends your work without an answer. Answer in text only, with what you \
@@ -1306,7 +1326,8 @@ impl Session {
 
     /// Runs the calls and returns one result item per call, in order. Calls run one after another, except that
     /// subagent calls next to each other run together: that is how the model asks for independent tasks to be
-    /// done at once, and each works in its own session.
+    /// done at once, and each works in its own session. Calls next to each other that only read, search or fetch
+    /// also run together (see [`Session::run_alongside`]).
     async fn run_tools(
         &self,
         eng: &Arc<Engine>,
@@ -1318,6 +1339,19 @@ impl Session {
         let mut outs: Vec<ToolOutput> = Vec::with_capacity(calls.len());
         let mut i = 0;
         while i < calls.len() {
+            let alongside = calls[i..]
+                .iter()
+                .take_while(|c| registry.get(&c.name).is_some_and(|t| t.parallel()))
+                .count();
+            if alongside > 1 {
+                let group = &calls[i..i + alongside];
+                outs.extend(
+                    self.run_alongside(eng, client, registry, group, cancel)
+                        .await,
+                );
+                i += alongside;
+                continue;
+            }
             let together = calls[i..]
                 .iter()
                 .take_while(|c| c.name == crate::subagent::NAME)
@@ -1403,6 +1437,40 @@ impl Session {
         out
     }
 
+    /// Calls that only read run together, so that a model that reads many files at once waits for the slowest
+    /// one rather than for their sum. Each is allowed first, one after another and before any of them runs, so
+    /// that questions come one at a time as they do for a lone call; then those allowed run, at most
+    /// [`MAX_ALONGSIDE`] at once, and each is finished in the order the model gave them.
+    async fn run_alongside(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        group: &[ToolCallItem],
+        cancel: &CancellationToken,
+    ) -> Vec<ToolOutput> {
+        let mut runs = Vec::with_capacity(group.len());
+        for c in group {
+            let ready = if cancel.is_cancelled() {
+                Err(ToolOutput::error(CANCELLED_RESULT))
+            } else {
+                self.prepare(eng, client, registry, c, cancel).await
+            };
+            runs.push(run_ready(ready));
+        }
+        let mut done = futures::stream::iter(runs).buffered(MAX_ALONGSIDE);
+        let mut outs = Vec::with_capacity(group.len());
+        for c in group {
+            let out = match done.next().await {
+                Some(out) => self.add_nested_instructions(c, out).await,
+                None => ToolOutput::error(CANCELLED_RESULT),
+            };
+            self.finish_call(client, &c.call_id, &out);
+            outs.push(out);
+        }
+        outs
+    }
+
     async fn run_one(
         &self,
         eng: &Arc<Engine>,
@@ -1411,20 +1479,37 @@ impl Session {
         c: &ToolCallItem,
         cancel: &CancellationToken,
     ) -> ToolOutput {
-        let Some(tool) = registry.get(&c.name) else {
-            return ToolOutput::error(format!("there is no tool named `{}`", c.name));
-        };
-        if c.name == crate::subagent::NAME {
+        if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
             return self.run_subagent(eng, client, c, cancel).await;
         }
+        let out = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
+        self.add_nested_instructions(c, out).await
+    }
+
+    /// Everything before a call runs: its arguments, the question in the asking modes, and the context it runs
+    /// with. An error is the call's result, and the call does not run.
+    async fn prepare(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> Result<Ready, ToolOutput> {
+        let Some(tool) = registry.get(&c.name) else {
+            return Err(ToolOutput::error(format!(
+                "there is no tool named `{}`",
+                c.name
+            )));
+        };
         let args = match parse_args(&c.arguments) {
             Ok(a) => a,
-            Err(e) => return ToolOutput::error(e),
+            Err(e) => return Err(ToolOutput::error(e)),
         };
         let mode = self.state.lock().await.mode.clone();
         if mode == MODE_PLAN {
             if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
-                return ToolOutput::error(why);
+                return Err(ToolOutput::error(why));
             }
         }
         // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are
@@ -1466,8 +1551,8 @@ impl Session {
                         self.state.lock().await.remember(&c.name, offer);
                     }
                 }
-                Permission::Reject => return ToolOutput::error(REJECTED_RESULT),
-                Permission::Cancelled => return ToolOutput::error(CANCELLED_RESULT),
+                Permission::Reject => return Err(ToolOutput::error(REJECTED_RESULT)),
+                Permission::Cancelled => return Err(ToolOutput::error(CANCELLED_RESULT)),
             }
         }
         self.notify(
@@ -1497,7 +1582,13 @@ impl Session {
             jobs: self.jobs.clone(),
             model,
         };
-        let mut out = tool.run(args, &ctx).await;
+        Ok(Ready { tool, args, ctx })
+    }
+
+    /// A file read brings the instructions of the folders between it and the working folder that the session
+    /// has not seen yet. Done in the order the calls were given, so which read carries them does not depend on
+    /// which finished first.
+    async fn add_nested_instructions(&self, c: &ToolCallItem, mut out: ToolOutput) -> ToolOutput {
         if c.name == "read" && !out.is_error {
             if let Some(loc) = out.locations.first() {
                 let mut st = self.state.lock().await;
