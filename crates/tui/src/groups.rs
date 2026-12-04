@@ -130,13 +130,15 @@ fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
 /// What a closed turn's work keeps in sight: everything but the calls that went well, the thoughts, earlier plans
 /// and the text written along the way. Its last text stays too when no answer follows the work, as when the turn
 /// was stopped or ended with a call, so the turn never loses what it said last; and so does a plan offered to be
-/// carried out.
+/// carried out. A subagent stays as well, since its row is what opens its work, which one click should reach.
 fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<Item = usize> + '_ {
     let last = |want: fn(&Entry) -> bool| work.clone().rev().find(|&i| want(&entries[i]));
     let plan = last(|e| matches!(e, Entry::Plan(_)));
     let said = last(|e| matches!(e, Entry::Agent(_))).filter(|_| !answered);
     work.filter(move |&i| match &entries[i] {
-        Entry::Tool { status, .. } => *status == ToolCallStatus::Failed,
+        Entry::Tool {
+            status, subagent, ..
+        } => *subagent || *status == ToolCallStatus::Failed,
         Entry::Thought(_) => false,
         Entry::Agent(t) => t.contains("<proposed_plan>") || Some(i) == said,
         Entry::Plan(_) => Some(i) == plan,
@@ -561,6 +563,34 @@ pub(crate) mod tests {
                 Item::One(3),
                 Item::One(4),
                 Item::One(6),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_turn_keeps_its_subagents_in_sight() {
+        let mut sub = call("s", ToolKind::Other, "Explore", ToolCallStatus::Completed);
+        if let Entry::Tool { subagent, .. } = &mut sub {
+            *subagent = true;
+        }
+        let entries = vec![
+            Entry::User("look into it".into()),
+            read("a"),
+            sub,
+            call("c", ToolKind::Execute, "ls", ToolCallStatus::Completed),
+            Entry::Agent("found it".into()),
+        ];
+        let shown = items(&entries, &HashSet::new(), false, Some(false));
+        assert_eq!(
+            shown,
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..4,
+                    open: false
+                },
+                Item::One(2),
+                Item::One(4),
             ]
         );
     }
