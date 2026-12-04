@@ -4,6 +4,7 @@
 //! servers ([`mcp`]). Every tool reports its result as text for the model plus optional extras for the client
 //! (a diff, file locations, a plan).
 
+pub mod background;
 pub mod builtin;
 pub mod command;
 pub mod mcp;
@@ -27,6 +28,8 @@ pub struct ToolContext {
     pub env: Vec<(String, String)>,
     /// Whether the model takes images: when it does, reading a picture gives it the picture.
     pub image_input: bool,
+    /// The session's background commands.
+    pub jobs: Arc<codezal_exec::Jobs>,
 }
 
 impl ToolContext {

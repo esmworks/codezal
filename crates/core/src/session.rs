@@ -253,6 +253,9 @@ pub struct Session {
     snapshots: OnceLock<Option<Snapshots>>,
     /// Set when a snapshot failed or took too long: later messages go on without one rather than wait again.
     snapshots_off: AtomicBool,
+    /// Commands running in the background. A subagent shares its parent's, so they outlive it and the parent can
+    /// read and stop them; they stop when the session is closed.
+    pub(crate) jobs: Arc<codezal_exec::Jobs>,
 }
 
 /// The turns from a message on, as the snapshots each began and ended with, for going back to put back only what
@@ -299,6 +302,14 @@ pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 const LAST_STEP: &str = "You have reached the last of the model calls you get for this task. Tools are off: do not \
 call any, since a call now is not run and ends your work without an answer. Answer in text only, with what you \
 found or did so far and what is left undone, so the agent that gave you the task can carry on from it.";
+/// What the model is told when background commands ended, one line each.
+fn ended_note(lines: &[String]) -> String {
+    format!(
+        "[Background commands ended: {}. Read what they wrote last with bash_output.]",
+        lines.join("; ")
+    )
+}
+
 /// The result of a tool a subagent called on its last model call, which does not run.
 const STEP_LIMIT_RESULT: &str = "not run: the subagent had used all its model calls";
 
@@ -391,6 +402,7 @@ impl Session {
             permission_lock: Arc::new(Mutex::new(())),
             snapshots: OnceLock::new(),
             snapshots_off: AtomicBool::new(false),
+            jobs: Default::default(),
         }
     }
 
@@ -942,6 +954,15 @@ impl Session {
                 told_to_answer = true;
                 self.push(eng, vec![Item::user_text(LAST_STEP)]).await;
             }
+            // Background commands that ended since the model last heard: it may be waiting on one. A subagent's
+            // end too, as they are shared; the session the person talks to is told, not a subagent at work.
+            if self.parent.is_none() {
+                let ended = self.jobs.take_ended();
+                if !ended.is_empty() {
+                    self.push(eng, vec![Item::user_text(ended_note(&ended))])
+                        .await;
+                }
+            }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
             self.compact(eng, client, &provider, &model, cancel, Why::Full)
@@ -1419,6 +1440,7 @@ impl Session {
             reaper: eng.reaper.clone(),
             env: eng.env.clone(),
             image_input: eng.config.image_input,
+            jobs: self.jobs.clone(),
         };
         let mut out = tool.run(args, &ctx).await;
         if c.name == "read" && !out.is_error {

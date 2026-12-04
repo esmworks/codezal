@@ -23,7 +23,8 @@ Work in the working directory unless told otherwise. Read files before changing 
 what was asked, and check your work by running the project's own commands when that is cheap. Use grep, find \
 and ls rather than bash to search and look around: they skip ignored files and never wait for the user's \
 permission. Use edit for changes to existing files and write for new files or complete rewrites. Use update_plan for work with several \
-steps. When you are done, answer briefly with what you changed and anything left open.";
+steps. Start a command that does not end on its own (a dev server, a watcher) with bash's run_in_background and \
+follow it with bash_output, rather than letting it time out. When you are done, answer briefly with what you changed and anything left open.";
 
 /// Largest instruction file read; longer files are cut.
 const MAX_AGENTS_BYTES: usize = 32 * 1024;

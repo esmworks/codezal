@@ -345,6 +345,9 @@ async fn handle(
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
                 close_mcp(&s).await;
+                if s.parent.is_none() {
+                    s.jobs.stop_all();
+                }
             }
             Ok(json!({}))
         }
@@ -353,6 +356,9 @@ async fn handle(
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
                 close_mcp(&s).await;
+                if s.parent.is_none() {
+                    s.jobs.stop_all();
+                }
             }
             engine
                 .store

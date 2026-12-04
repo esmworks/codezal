@@ -307,6 +307,7 @@ impl Session {
         let mut s = Session::new(id.clone(), self.cwd.clone(), items, title, String::new());
         s.state.get_mut().model = model.or(parent_model);
         s.parent = Some(self.id.clone());
+        s.jobs = self.jobs.clone();
         s.registry = StdMutex::new(child_registry(&self.registry(), &agent));
         s.agent = Some(agent);
         let s = Arc::new(s);

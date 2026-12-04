@@ -25,6 +25,8 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(crate::search::GrepTool),
         Arc::new(crate::search::FindTool),
         Arc::new(crate::search::LsTool),
+        Arc::new(crate::background::BashOutputTool),
+        Arc::new(crate::background::BashKillTool),
     ]
 }
 
@@ -102,14 +104,18 @@ impl Tool for BashTool {
                 "Execute a bash command in the current working directory. Returns stdout and stderr. Output is \
                  truncated to the last {MAX_LINES} lines or {}KB (whichever is hit first). If truncated, full output \
                  is saved to a temp file. Optionally provide a timeout in seconds (default {DEFAULT_TIMEOUT_SECS}, at \
-                 most {MAX_TIMEOUT_SECS}). Commands get no stdin.",
+                 most {MAX_TIMEOUT_SECS}). Commands get no stdin. For a command that runs long or does not end on \
+                 its own (a dev server, a watcher, a long build), set run_in_background: it starts, the call \
+                 returns its id at once, and you go on; read and wait on its output with bash_output, stop it with \
+                 bash_kill. You are told when it ends. Do not end such a command with `&` instead.",
                 MAX_BYTES / 1024
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Bash command to execute"},
-                    "timeout": {"type": "number", "description": "Timeout in seconds (optional)"}
+                    "timeout": {"type": "number", "description": "Timeout in seconds (optional; not for a background command)"},
+                    "run_in_background": {"type": "boolean", "description": "Run it in the background and return its id at once (optional)"}
                 },
                 "required": ["command"]
             }),
@@ -144,6 +150,19 @@ impl Tool for BashTool {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");
         };
+        if args.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+            return match ctx
+                .jobs
+                .start(command, &ctx.cwd, &ctx.env, ctx.reaper.clone())
+            {
+                Ok((id, path)) => ToolOutput::ok(format!(
+                    "Started in the background as {id}. Its output goes to {}. Read it with bash_output \
+                     (id: {id}); stop it with bash_kill.",
+                    path.display()
+                )),
+                Err(e) => ToolOutput::error(format!("could not start the command: {e}")),
+            };
+        }
         let secs = args
             .get("timeout")
             .and_then(Value::as_f64)
@@ -762,6 +781,7 @@ mod tests {
             reaper: None,
             env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
             image_input: true,
+            jobs: Default::default(),
         }
     }
 

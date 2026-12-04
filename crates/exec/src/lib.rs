@@ -6,11 +6,13 @@
 //! covers the agent being killed with SIGKILL, when no cleanup code of its own runs. On Windows the group's job
 //! object does that by itself.
 
+mod background;
 mod env;
 mod group;
 mod reaper;
 mod shell;
 
+pub use background::{Ended, JobInfo, JobRead, Jobs};
 pub use env::{is_secret_name, scrubbed_env};
 pub use group::ProcessGroup;
 pub use reaper::{reaper_main, Reaper};
@@ -32,7 +34,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// After the shell exits, output still in flight is read for this long. A background job that inherited the
 /// pipe would otherwise keep the read open forever.
-const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(300);
+pub(crate) const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec<'a> {
@@ -75,45 +77,11 @@ pub async fn run(
     cancel: CancellationToken,
     reaper: Option<&Reaper>,
 ) -> anyhow::Result<CommandOutput> {
-    let mut cmd = Command::new(shell().map_err(|e| anyhow::anyhow!(e))?);
-    cmd.arg("-c")
-        .arg(spec.command)
-        .current_dir(spec.cwd)
-        .env_clear()
-        .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(false);
-    ProcessGroup::prepare(&mut cmd);
-    let mut child = cmd.spawn()?;
-    let group = ProcessGroup::attach(&child);
-    if let Some(r) = reaper {
-        r.register(group.id());
-    }
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    type Pipe = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
-    let stdout: Option<Pipe> = child.stdout.take().map(|s| Box::new(s) as Pipe);
-    let stderr: Option<Pipe> = child.stderr.take().map(|s| Box::new(s) as Pipe);
-    for pipe in [stdout, stderr].into_iter().flatten() {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut pipe = pipe;
-            let mut buf = vec![0u8; 8192];
-            loop {
-                match pipe.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    }
-    drop(tx);
+    let Started {
+        mut child,
+        group,
+        mut rx,
+    } = start(spec.command, spec.cwd, &spec.env, reaper)?;
 
     let mut out = Capture::new(spec.max_output);
     let deadline = tokio::time::sleep(spec.timeout);
@@ -170,6 +138,61 @@ pub async fn run(
     Ok(out.finish(outcome))
 }
 
+/// A command started through the shell in a process group of its own, with its output coming in on `rx` as it
+/// is written (stdout and stderr interleaved).
+pub(crate) struct Started {
+    pub child: tokio::process::Child,
+    pub group: ProcessGroup,
+    pub rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+}
+
+pub(crate) fn start(
+    command: &str,
+    cwd: &Path,
+    env: &[(String, String)],
+    reaper: Option<&Reaper>,
+) -> anyhow::Result<Started> {
+    let mut cmd = Command::new(shell().map_err(|e| anyhow::anyhow!(e))?);
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(false);
+    ProcessGroup::prepare(&mut cmd);
+    let mut child = cmd.spawn()?;
+    let group = ProcessGroup::attach(&child);
+    if let Some(r) = reaper {
+        r.register(group.id());
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    type Pipe = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
+    let stdout: Option<Pipe> = child.stdout.take().map(|s| Box::new(s) as Pipe);
+    let stderr: Option<Pipe> = child.stderr.take().map(|s| Box::new(s) as Pipe);
+    for pipe in [stdout, stderr].into_iter().flatten() {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut pipe = pipe;
+            let mut buf = vec![0u8; 8192];
+            loop {
+                match pipe.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    Ok(Started { child, group, rx })
+}
+
 #[cfg(unix)]
 fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
@@ -181,7 +204,7 @@ fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-async fn terminate(group: &ProcessGroup) {
+pub(crate) async fn terminate(group: &ProcessGroup) {
     group.terminate();
     let start = tokio::time::Instant::now();
     while group.alive() && start.elapsed() < KILL_GRACE {
@@ -281,7 +304,7 @@ pub fn spill_dir() -> PathBuf {
 }
 
 /// A new file, readable only by this user, in [`spill_dir`].
-fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
+pub(crate) fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = spill_dir();
