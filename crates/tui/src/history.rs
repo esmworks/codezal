@@ -48,6 +48,11 @@ impl History {
         }
     }
 
+    /// The messages kept, oldest first.
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
     /// Whether `input` is an entry ↑ or ↓ put there and left unchanged, so the next ↑ or ↓ goes on through them.
     pub fn browsing(&self, input: &str) -> bool {
         self.at.is_some_and(|i| self.entries[i] == input)

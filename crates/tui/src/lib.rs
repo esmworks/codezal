@@ -6,7 +6,9 @@
 mod app;
 mod clipboard;
 mod history;
+mod images;
 mod markdown;
+mod mention;
 mod paste;
 mod picker;
 mod slash;

@@ -239,6 +239,10 @@ enum Done {
     Stopped(Result<Value, RpcError>),
     /// The answer to going back (`true`) or to redoing (`false`).
     Rewound(bool, Result<Value, RpcError>),
+    /// The files and folders of the working folder, for `@`.
+    Files(Vec<String>),
+    /// What Ctrl+V found on the clipboard.
+    Clipboard(Result<crate::images::Clip, String>),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -441,6 +445,11 @@ pub struct App {
     pub cursor: usize,
     /// Long pastes, shown in the input as labels.
     pub pastes: crate::paste::Pastes,
+    /// Pictures, shown in the input as labels.
+    images: crate::images::Images,
+    /// The message of the running turn and its place in the transcript, to put back in the input if the agent
+    /// refuses it.
+    sent: Option<(String, usize)>,
     pub busy: bool,
     /// A rewind or redo is waiting for its answer: nothing is sent until it comes, as the agent would refuse it
     /// and the message would be lost.
@@ -465,6 +474,10 @@ pub struct App {
     pub menu_first: usize,
     /// Esc closed the command list; typing opens it again.
     menu_hidden: bool,
+    /// The working folder's files for `@`, once listed, and when they were last asked for: they are listed again
+    /// for an `@` typed a while later, so a file made since is offered.
+    files: Option<Vec<String>>,
+    files_asked: Option<tokio::time::Instant>,
     /// When Esc was last pressed on an empty input: a second one soon after opens the list to go back.
     last_esc: Option<tokio::time::Instant>,
     /// Where the transcript was last drawn, so a drag starts only on it.
@@ -500,6 +513,8 @@ const KEYS: &[(&str, &str)] = &[
     ("↑↓", "messages typed before, in an empty input"),
     ("↓", "past the last of them, the subagents of the session"),
     ("Ctrl+J", "new line"),
+    ("@", "name a file or folder"),
+    ("Ctrl+V", "paste a picture from the clipboard"),
     ("Esc", "stop the turn, or clear the input"),
     ("Esc Esc", "go back to an earlier message"),
     ("Ctrl+C", "stop the turn, clear the input, or quit"),
@@ -558,6 +573,8 @@ pub async fn run(opts: Options) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
+    let history = crate::history::History::load(opts.home.join("prompt-history.jsonl"));
+    let images = crate::images::Images::after(history.entries().iter().map(String::as_str));
     let mut app = App {
         client: client.clone(),
         cwd: opts.cwd.display().to_string(),
@@ -578,6 +595,8 @@ pub async fn run(opts: Options) -> Result<()> {
         branch: git_branch(&opts.cwd),
         input: String::new(),
         pastes: Default::default(),
+        images,
+        sent: None,
         cursor: 0,
         busy: false,
         permission: None,
@@ -592,13 +611,15 @@ pub async fn run(opts: Options) -> Result<()> {
         menu_selected: 0,
         menu_first: 0,
         menu_hidden: false,
+        files: None,
+        files_asked: None,
         transcript: Default::default(),
         copied: Default::default(),
         flash: None,
         last_esc: None,
         going_back: false,
         queued: Vec::new(),
-        history: crate::history::History::load(opts.home.join("prompt-history.jsonl")),
+        history,
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),
@@ -799,6 +820,9 @@ pub fn git_branch(dir: &std::path::Path) -> Option<String> {
     None
 }
 
+/// JSON-RPC's code for a request the agent refuses as it stands.
+const INVALID_PARAMS: i64 = -32602;
+
 fn error_text(e: &RpcError) -> String {
     match e
         .data
@@ -991,15 +1015,17 @@ impl App {
             self.error("no session; use /new");
             return;
         };
+        self.sent = Some((text.clone(), self.entries.len()));
         self.entries.push(Entry::User(text.clone()));
         self.busy = true;
         self.scroll_up.set(0);
+        let prompt = self.prompt(text);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
                 .request(
                     method::SESSION_PROMPT,
-                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text)]}),
+                    json!({"sessionId": sid, "prompt": prompt}),
                 )
                 .await;
             let _ = tx.send(Done::Prompt(r));
@@ -1044,6 +1070,21 @@ impl App {
     /// A message the running turn did not take (it ended or was stopped just then) leaves the place in the
     /// transcript it was shown at. While a turn runs it waits for it to end; otherwise it goes into the input, to
     /// be sent or dropped by hand: the turn may have been stopped on purpose, or the session changed since.
+    /// The agent refused the message it was sent, before working on it: it goes back into the input, to be
+    /// changed and sent again, and out of the transcript.
+    fn refused(&mut self, text: String, at: usize) {
+        if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
+            self.entries.remove(at);
+        }
+        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let joined = if input.trim().is_empty() {
+            text
+        } else {
+            format!("{text}\n{input}")
+        };
+        self.set_input(joined);
+    }
+
     fn steer_failed(&mut self, text: String, at: usize, e: &RpcError) {
         // The place it was shown at, unless the transcript was cleared or replaced since.
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
@@ -1106,6 +1147,14 @@ impl App {
         self.menu_hidden = true;
     }
 
+    /// A message as it is sent: its text with the labels as typed, then the picture of each label it holds.
+    fn prompt(&self, text: String) -> Vec<ContentBlock> {
+        let pictures = self.images.blocks(&text);
+        std::iter::once(ContentBlock::text(text))
+            .chain(pictures)
+            .collect()
+    }
+
     fn steer(&mut self, text: String) {
         let Some(sid) = self.session.clone() else {
             return;
@@ -1113,12 +1162,13 @@ impl App {
         let at = self.entries.len();
         self.entries.push(Entry::User(text.clone()));
         self.scroll_up.set(0);
+        let prompt = self.prompt(text.clone());
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
                 .request(
                     method::SESSION_STEERING,
-                    json!({"sessionId": sid, "prompt": [ContentBlock::text(text.clone())]}),
+                    json!({"sessionId": sid, "prompt": prompt}),
                 )
                 .await;
             let _ = tx.send(Done::Steer(text, at, r));
@@ -1873,12 +1923,61 @@ impl App {
         }
     }
 
-    /// The commands listed above the input: those that match the `/` word being typed, or none.
+    /// What is listed above the input: the commands that match the `/` word being typed, or the files that match
+    /// the `@` word the cursor is in, or nothing.
     pub fn menu(&self) -> Vec<crate::slash::Item> {
-        if self.menu_hidden || self.input.contains('\n') {
+        if self.menu_hidden {
             return Vec::new();
         }
-        crate::slash::matches(&self.input, &self.commands)
+        if !self.input.contains('\n') {
+            let commands = crate::slash::matches(&self.input, &self.commands);
+            if !commands.is_empty() {
+                return commands;
+            }
+        }
+        match (self.mention(), &self.files) {
+            (Some((_, query)), Some(files)) => crate::mention::matches(query, files),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The `@` word the cursor is in: where it starts, in bytes, and what is typed after the `@`.
+    fn mention(&self) -> Option<(usize, &str)> {
+        crate::mention::token(&self.input, self.byte_at(self.cursor))
+    }
+
+    /// Lists the working folder's files in the background when an `@` word is being typed and they were not
+    /// listed a moment ago.
+    fn want_files(&mut self) {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+        if self.mention().is_none() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        if self.files_asked.is_some_and(|t| now - t < FRESH) {
+            return;
+        }
+        self.files_asked = Some(now);
+        let (root, tx) = (std::path::PathBuf::from(&self.cwd), self.done_tx.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(Done::Files(crate::mention::list(&root)));
+        });
+    }
+
+    /// Puts `path` in place of the `@` word the cursor is in; false when the word already is that path.
+    fn choose_file(&mut self, path: &str) -> bool {
+        let Some((start, _)) = self.mention() else {
+            return false;
+        };
+        let end = crate::mention::word_end(&self.input, start);
+        let text = crate::mention::insertion(path);
+        if self.input[start..end] == *text.trim_end() {
+            return false;
+        }
+        self.input.replace_range(start..end, &text);
+        self.cursor = self.input[..start + text.len()].chars().count();
+        self.edited();
+        true
     }
 
     /// Keys the command list takes while it is open. Returns true when the key was used up; Enter on a command
@@ -1889,6 +1988,11 @@ impl App {
             return false;
         }
         let selected = self.menu_selected.min(items.len() - 1);
+        if items[selected].sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
+            // A path already typed out, such as a folder's, leaves the key to do what it does without the list:
+            // Enter sends the message.
+            return self.choose_file(&items[selected].name);
+        }
         let mut moved = |to: usize| {
             self.menu_selected = to;
             self.menu_first = crate::slash::window(self.menu_first, to, items.len());
@@ -1925,6 +2029,7 @@ impl App {
         self.menu_hidden = false;
         self.menu_selected = 0;
         self.menu_first = 0;
+        self.want_files();
     }
 
     async fn on_key(&mut self, key: KeyEvent) {
@@ -1956,6 +2061,12 @@ impl App {
                 }
             }
             KeyCode::Char('j') if ctrl => self.insert('\n'),
+            KeyCode::Char('v') if ctrl => {
+                let tx = self.done_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(Done::Clipboard(crate::images::from_clipboard()));
+                });
+            }
             KeyCode::Esc => {
                 // Only an Esc that did nothing else counts towards the double Esc: pressing it twice to stop a turn
                 // or to clear the input must not open the rewind list.
@@ -1997,7 +2108,9 @@ impl App {
                 if self.cursor > 0 {
                     // A paste's label goes whole: a label missing a character would be sent as typed.
                     let end = self.byte_at(self.cursor);
-                    let len = self.pastes.ending(&self.input[..end]).map_or_else(
+                    let before = &self.input[..end];
+                    let label = self.pastes.ending(before).or(self.images.ending(before));
+                    let len = label.map_or_else(
                         || {
                             self.input[..end]
                                 .chars()
@@ -2014,7 +2127,9 @@ impl App {
             KeyCode::Delete => {
                 if self.cursor < self.input.chars().count() {
                     let at = self.byte_at(self.cursor);
-                    let len = self.pastes.starting(&self.input[at..]).map_or_else(
+                    let after = &self.input[at..];
+                    let label = self.pastes.starting(after).or(self.images.starting(after));
+                    let len = label.map_or_else(
                         || self.input[at..].chars().next().map_or(0, char::len_utf8),
                         str::len,
                     );
@@ -2062,6 +2177,19 @@ impl App {
     /// Pasted text: a long one goes in as a label, and pasting it again while its label is there puts the text
     /// itself in the label's place.
     fn paste(&mut self, text: &str) {
+        if let Some(path) = crate::images::pasted_file(text) {
+            match crate::images::read_file(&path) {
+                Ok((mime, data)) => {
+                    let label = self.images.add(mime, data);
+                    self.insert_str(&label);
+                }
+                Err(e) => {
+                    self.error(format!("{} is not added as a picture: {e}", path.display()));
+                    self.insert_str(text);
+                }
+            }
+            return;
+        }
         if let Some((label, whole)) = self.pastes.take_same(&self.input, text) {
             let at = self.input.find(&label).unwrap_or_default();
             self.input.replace_range(at..at + label.len(), &whole);
@@ -2101,6 +2229,12 @@ impl App {
                     Ok(v) => v["stopReason"].as_str() == Some("cancelled"),
                     Err(_) => true,
                 };
+                let sent = self.sent.take();
+                if let (Err(e), Some((text, at))) = (&r, sent) {
+                    if e.code == INVALID_PARAMS {
+                        self.refused(text, at);
+                    }
+                }
                 match r {
                     Ok(v) => match v["stopReason"].as_str() {
                         Some("end_turn") | None => {}
@@ -2170,6 +2304,16 @@ impl App {
                     self.flash = Some((note, tokio::time::Instant::now() + FLASH));
                 }
             }
+            Done::Files(files) => self.files = Some(files),
+            Done::Clipboard(clip) => match clip {
+                Ok(crate::images::Clip::Picture(png)) => {
+                    let label = self.images.add("image/png".into(), png);
+                    self.insert_str(&label);
+                }
+                Ok(crate::images::Clip::Text(text)) => self.paste(&text),
+                Ok(crate::images::Clip::Nothing) => self.info("the clipboard holds no picture"),
+                Err(e) => self.error(format!("cannot read the clipboard: {e}")),
+            },
             Done::Rewound(back, r) => {
                 self.going_back = false;
                 self.rewound(back, r);

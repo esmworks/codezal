@@ -797,6 +797,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     let menu = app.menu();
     let hint = if app.sub_view.is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
+    } else if menu.first().is_some_and(|i| i.sigil == '@') {
+        " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy {
@@ -1012,15 +1014,21 @@ fn draw_menu(
     }
     let area = Rect::new(input.x, input.y - height, input.width, height);
     let label = |i: &crate::slash::Item| match i.args {
-        Some(a) => format!("/{} {a}", i.name),
-        None => format!("/{}", i.name),
+        Some(a) => format!("{}{} {a}", i.sigil, i.name),
+        None => format!("{}{}", i.sigil, i.name),
+    };
+    // A path is shown as long as the row allows; a command's name leaves room for what it does.
+    let widest = if items.iter().any(|i| i.sigil == '@') {
+        (input.width as usize).saturating_sub(6).max(12)
+    } else {
+        32
     };
     let column = items
         .iter()
         .map(|i| label(i).chars().count())
         .max()
         .unwrap_or(0)
-        .clamp(12, 32);
+        .clamp(12, widest);
     let p = palette();
     let dim = Style::default().fg(Color::DarkGray);
     let mut lines: Vec<Line<'static>> = items[first..first + shown]

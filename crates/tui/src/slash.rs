@@ -3,7 +3,9 @@
 /// A command the list can offer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    /// Without the leading `/`.
+    /// What the name is shown after: `/` for a command, `@` for a file.
+    pub sigil: char,
+    /// Without the leading `/` or `@`.
     pub name: String,
     /// What follows the name, shown after it; set for a command that needs it before it can run.
     pub args: Option<&'static str>,
@@ -41,11 +43,13 @@ pub fn matches(input: &str, agent: &[(String, String)]) -> Vec<Item> {
     let all = BUILT_IN
         .iter()
         .map(|(name, args, description)| Item {
+            sigil: '/',
             name: name.to_string(),
             args: *args,
             description: description.to_string(),
         })
         .chain(agent.iter().map(|(name, description)| Item {
+            sigil: '/',
             name: name.clone(),
             args: None,
             description: description.clone(),

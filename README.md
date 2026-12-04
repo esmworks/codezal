@@ -39,7 +39,12 @@ In the terminal UI, Enter sends a message. While the agent is working, Enter add
 (the agent stops its current answer and reads it), Tab keeps it until the turn ends and then sends it, and Esc
 stops the turn (messages kept with Tab then go back into the input instead of being sent). ↑ and ↓ in an empty
 input bring back the messages you typed before; the last 100, from every folder, are kept in
-`~/.codezal/prompt-history.jsonl`. A `/` lists the commands. `/sessions`
+`~/.codezal/prompt-history.jsonl`. An `@` lists the files and folders of the working folder that match what
+follows it, leaving out what `.gitignore` ignores; Tab or Enter puts the chosen path in the message, and the model
+reads the file itself when it needs it. Ctrl+V pastes a picture from the clipboard, and a picture file's path
+pasted or dragged onto the terminal adds that picture; each shows as `[Image #1]` and is sent with the message. A
+picture wider or taller than 2000 pixels, or larger than 3.75 MB, is sent as a smaller copy, and a model set up
+without image input refuses the message, which goes back into the input. A `/` lists the commands. `/sessions`
 finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
 (or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
