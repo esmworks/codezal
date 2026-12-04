@@ -34,6 +34,9 @@ send("y", 2)        # allow the permission question
 send("run a background shell command please\r", 2)
 send("y", 3)        # allow it; it starts in the background and the turn ends
 send("/jobs\r", 1.5)  # lists it
+send("\x04", 0.5)   # a first Ctrl+D asks
+send("\x1b", 1)     # Esc leaves the list without stopping it
+send("/jobs\r", 1.5)
 send("\r", 2)       # opens its output
 send("\x1b", 0.3)   # Esc twice stops it
 send("\x1b", 2.5)
@@ -49,7 +52,7 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
 for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
-               "Background commands", "1 background command", "bg-fixture-out", "was stopped"]:
+               "Background commands", "1 background command", "bg-fixture-out", "stops this command", "was stopped"]:
     # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
     found = re.sub(r"\s+", "", needle) in text
     print(f"{needle!r}: {'yes' if found else 'NO'}")
