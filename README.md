@@ -4,14 +4,14 @@ A coding agent for the terminal, written in Rust. It runs on your machine, works
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
 terminal interface.
 
-Status: early. The agent, its ACP server, the terminal UI and `codezal exec` work and are tested against scripted
-providers; there is no published release yet.
+Status: early; 0.1.0 is the first release. The agent, its ACP server, the terminal UI and `codezal exec` work and
+are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
 
 ## Install
 
-Once published:
+With npm:
 
 ```bash
 npm install -g @esmworks/codezal
