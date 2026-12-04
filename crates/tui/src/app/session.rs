@@ -214,7 +214,7 @@ impl App {
         };
         self.sent = Some((text.clone(), self.entries.len()));
         self.entries.push(Entry::User(text.clone()));
-        self.busy = true;
+        self.turn = Turn::Running;
         self.scroll_up.set(0);
         let prompt = self.prompt(text);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
@@ -232,7 +232,7 @@ impl App {
     /// Tab during a turn: the message waits for the turn to end. A command cannot wait and is refused.
     pub(super) fn queue(&mut self) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.going_back {
+        if text.is_empty() || self.going_back() {
             return;
         }
         if text.starts_with('/') {
@@ -289,7 +289,7 @@ impl App {
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
         }
-        if self.busy {
+        if self.busy() {
             self.queued.insert(0, text);
             self.info(format!(
                 "not added to the turn ({}); it is sent when the turn ends",
@@ -430,7 +430,7 @@ impl App {
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
-        self.going_back = true;
+        self.turn = Turn::GoingBack;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -490,17 +490,17 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy() {
             self.error("stop the turn first (Esc)");
             return;
         }
-        if self.going_back {
+        if self.going_back() {
             return;
         }
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
-        self.going_back = true;
+        self.turn = Turn::GoingBack;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -510,8 +510,31 @@ impl App {
         });
     }
 
+    /// Whether a turn runs.
+    pub fn busy(&self) -> bool {
+        self.turn == Turn::Running
+    }
+
+    pub(super) fn going_back(&self) -> bool {
+        self.turn == Turn::GoingBack
+    }
+
+    /// The running turn ended, was stopped, or the agent is gone.
+    pub(super) fn turn_ended(&mut self) {
+        if self.turn == Turn::Running {
+            self.turn = Turn::Idle;
+        }
+    }
+
+    /// The answer to going back or redoing came.
+    pub(super) fn went_back(&mut self) {
+        if self.turn == Turn::GoingBack {
+            self.turn = Turn::Idle;
+        }
+    }
+
     pub(super) fn stop(&mut self) {
-        if let (true, Some(s)) = (self.busy, &self.session) {
+        if let (true, Some(s)) = (self.busy(), &self.session) {
             self.client.cancel(s);
         }
     }

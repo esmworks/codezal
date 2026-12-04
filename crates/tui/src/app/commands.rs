@@ -82,14 +82,14 @@ impl App {
             .any(|(n, _)| cmd.strip_prefix('/') == Some(n.as_str()))
         {
             // The agent's own command: it goes to the agent as the message.
-            if self.busy {
+            if self.busy() {
                 self.error("a turn is running; stop it with Esc first");
             } else {
                 self.send_prompt(line.to_string());
             }
             return;
         }
-        if self.busy && !matches!(cmd, "/help" | "/agents" | "/jobs" | "/quit" | "/exit") {
+        if self.busy() && !matches!(cmd, "/help" | "/agents" | "/jobs" | "/quit" | "/exit") {
             self.error("a turn is running; stop it with Esc first");
             return;
         }

@@ -818,7 +818,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
-    } else if app.busy {
+    } else if app.busy() {
         " working · Enter adds to the turn · Tab sends after it · Esc stops "
     } else if app.pastes.shown_in(&app.input) {
         " message · paste again to expand "

@@ -322,7 +322,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if ctrl => {
-                if self.busy {
+                if self.busy() {
                     self.stop();
                 } else if !self.input.is_empty() {
                     self.clear_input();
@@ -331,7 +331,7 @@ impl App {
                 }
             }
             KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() && !self.busy {
+                if self.input.is_empty() && !self.busy() {
                     self.quit = true;
                 }
             }
@@ -347,7 +347,7 @@ impl App {
                 // or to clear the input must not open the rewind list.
                 let now = tokio::time::Instant::now();
                 let last = self.last_esc.take();
-                if self.busy {
+                if self.busy() {
                     self.stop();
                 } else if !self.input.is_empty() {
                     self.clear_input();
@@ -362,7 +362,7 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
-                if self.going_back {
+                if self.going_back() {
                     self.error("going back is not done yet; send this once it is");
                     return;
                 }
@@ -371,7 +371,7 @@ impl App {
                 self.history.add(&text);
                 if text.starts_with('/') {
                     self.command(&text).await;
-                } else if self.busy {
+                } else if self.busy() {
                     self.steer(text);
                 } else {
                     self.send_prompt(text);
@@ -420,7 +420,7 @@ impl App {
             KeyCode::End => self.cursor = self.input.chars().count(),
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
-            KeyCode::Tab if self.busy => self.queue(),
+            KeyCode::Tab if self.busy() => self.queue(),
             KeyCode::BackTab => self.next_mode().await,
             KeyCode::Up => self.up(),
             KeyCode::Down => self.down(),

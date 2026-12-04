@@ -43,7 +43,7 @@ impl App {
             self.entries.push(Entry::Agent(String::new()));
         }
         let entry = self.entries.len() - 1;
-        if self.busy {
+        if self.busy() {
             self.pending = Some(Pending::new(entry, text));
         } else if let Some(Entry::Agent(s)) = self.entries.get_mut(entry) {
             s.push_str(&text);
@@ -84,7 +84,7 @@ impl App {
         }
         match ev {
             Event::Closed => {
-                self.busy = false;
+                self.turn_ended();
                 self.agent_gone = true;
             }
             Event::Permission { request, reply } => {
@@ -145,7 +145,7 @@ impl App {
                         self.subagent_went_on(&parent);
                     }
                     SessionUpdate::ToolCall(t) => {
-                        if self.busy {
+                        if self.busy() {
                             self.tool_started
                                 .insert(t.tool_call_id.clone(), Instant::now());
                         }
