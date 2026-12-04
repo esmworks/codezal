@@ -332,11 +332,11 @@ struct Ready {
 
 /// Runs a call that [`Session::prepare`] allowed, or gives back why it does not run. A turn stopped while the
 /// call waited for others to be allowed does not start it.
-async fn run_ready(ready: Result<Ready, ToolOutput>) -> ToolOutput {
+async fn run_ready(ready: Result<Ready, Box<ToolOutput>>) -> ToolOutput {
     match ready {
         Ok(r) if r.ctx.cancel.is_cancelled() => ToolOutput::error(CANCELLED_RESULT),
         Ok(r) => r.tool.run(r.args, &r.ctx).await,
-        Err(out) => out,
+        Err(out) => *out,
     }
 }
 /// Said to a subagent before its last model call.
@@ -1581,7 +1581,7 @@ impl Session {
         let mut runs = Vec::with_capacity(group.len());
         for c in group {
             let ready = if cancel.is_cancelled() {
-                Err(ToolOutput::error(CANCELLED_RESULT))
+                Err(Box::new(ToolOutput::error(CANCELLED_RESULT)))
             } else {
                 self.prepare(eng, client, registry, c, cancel).await
             };
@@ -1624,21 +1624,21 @@ impl Session {
         registry: &Registry,
         c: &ToolCallItem,
         cancel: &CancellationToken,
-    ) -> Result<Ready, ToolOutput> {
+    ) -> Result<Ready, Box<ToolOutput>> {
         let Some(tool) = registry.get(&c.name) else {
-            return Err(ToolOutput::error(format!(
+            return Err(Box::new(ToolOutput::error(format!(
                 "there is no tool named `{}`",
                 c.name
-            )));
+            ))));
         };
         let args = match parse_args(&c.arguments) {
             Ok(a) => a,
-            Err(e) => return Err(ToolOutput::error(e)),
+            Err(e) => return Err(Box::new(ToolOutput::error(e))),
         };
         let mode = self.state.lock().await.mode.clone();
         if mode == MODE_PLAN {
             if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
-                return Err(ToolOutput::error(why));
+                return Err(Box::new(ToolOutput::error(why)));
             }
         }
         // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are
@@ -1680,8 +1680,8 @@ impl Session {
                         self.state.lock().await.remember(&c.name, offer);
                     }
                 }
-                Permission::Reject => return Err(ToolOutput::error(REJECTED_RESULT)),
-                Permission::Cancelled => return Err(ToolOutput::error(CANCELLED_RESULT)),
+                Permission::Reject => return Err(Box::new(ToolOutput::error(REJECTED_RESULT))),
+                Permission::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
             }
         }
         self.notify(
