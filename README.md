@@ -289,6 +289,16 @@ errors and session replay match what those agents do.
 | `apps/codezal` | The `codezal` binary |
 | `npm/` | npm launcher and packaging scripts |
 
+### Releasing
+
+1. Set the new version in `Cargo.toml` (`[workspace.package]`), in `npm/codezal/package.json` and in its
+   `optionalDependencies`; `node npm/scripts/check-versions.mjs` fails while they differ. Commit to `main`.
+2. Run the `release-build` workflow from `main` with "publish" ticked. It builds the five platform packages and the
+   main package, then publishes them to npm. npm trusts this workflow for every Codezal package (trusted
+   publishing), so no npm token or one-time password is involved, and each package gets a provenance statement.
+   A version already on npm is skipped, so a run that fails halfway can be run again.
+3. Tag the commit `v<version>` and open the GitHub release.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
