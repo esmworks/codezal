@@ -162,6 +162,7 @@ child_id = None
 explore_id = None
 slow_id = None
 stops_sent = 0.0
+stops_running = set()
 permissions = []
 updates = []
 cancel_sent = 0.0
@@ -183,9 +184,12 @@ for line in agent.stdout:
                 explore_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
             if u["toolCallId"] == "p2" and u.get("status") == "completed" and child_id is None:
                 child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
-            if u["toolCallId"] == "p7" and u.get("status") == "in_progress" and not stops_sent:
-                # Each subagent stopped on its own. The fifth, still waiting for a place, goes first and alone:
-                # stopping a running one frees a place, and the fifth would start before its own stop arrived.
+            if u["toolCallId"] in ("p7", "p8", "p9", "p10") and u.get("status") == "in_progress":
+                stops_running.add(u["toolCallId"])
+            if len(stops_running) == 4 and not stops_sent:
+                # Each subagent stopped on its own, once the four that take the places have all started: one
+                # stopped before it starts ends as never run. The fifth, still waiting for a place, goes first and
+                # alone: stopping a running one frees a place, and the fifth would start before its own stop arrived.
                 stops_sent = time.time()
                 stop_subagent(4)
             if u["toolCallId"] == "p4" and slow_id is None:
