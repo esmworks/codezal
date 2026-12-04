@@ -437,7 +437,7 @@ impl Session {
                     StopReason::Cancelled => Some("The subagent was cancelled.".to_string()),
                     StopReason::MaxTurnRequests => Some(format!(
                         "The subagent stopped after {} model calls without finishing.",
-                        eng.config.max_iterations
+                        child.step_limit(eng)
                     )),
                     StopReason::Refusal => Some("The model refused the subagent's task.".into()),
                     #[allow(unreachable_patterns)]

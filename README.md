@@ -163,10 +163,13 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
   normal system prompt plus its agent's instructions; it has the session's tools except `subagent`, asks in the
-  session's mode, and stops when you press Esc. The answer ends with the subagent's `session_id`, which the model
-  can pass to continue it. In the TUI each subagent is one row, those called together in one list, with its state
-  and how many calls it made (each one's calls under it with Ctrl+O); a click on the row, or `/agents`, shows its
-  whole work, followed as it goes, and Esc goes back. Its permission questions are asked one at a time. Its session
+  session's mode, and stops when you press Esc. The turn waits for its subagents, so each gets 40 model calls
+  (`subagentMaxIterations` in the config, or `steps` in its definition): it is told so, and on the last one it is
+  told to answer with what it found, with no more tools. The answer ends with the subagent's `session_id`, which
+  the model can pass to continue it. In the TUI each subagent is one row, those called together in one list, with
+  its state, how long it has worked and how many calls it made (each one's calls under it with Ctrl+O); one waiting
+  for a free place says so. A click on the row, or `/agents`, shows its whole work, followed as it goes, and Esc
+  goes back. Its permission questions are asked one at a time. Its session
   is saved but not listed.
 
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
@@ -179,13 +182,15 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   description: Reviews a change for bugs. Give it the diff or the files.
   tools: read, grep, find, bash
   model: inherit
+  steps: 20
   ---
   You review code. Report only problems that would block a merge, each with file and line.
   ```
 
   `description` is required. `tools` (all tools when left out) also takes the names other agents' definition
   files use, such as `Read`, `Glob` or `Bash`. `model` is used when it is the default model or listed in
-  `models`; otherwise the session's model is. A file can replace a built-in agent by taking its name.
+  `models`; otherwise the session's model is. `steps` gives it its own number of model calls, at most
+  a turn's `maxIterations` (200 by default). A file can replace a built-in agent by taking its name.
 - **MCP.** Servers listed under `mcpServers` in `~/.codezal/config.json` join every session, in the TUI, in
   `codezal exec` and in editors; an ACP client can name more in `session/new`, and its own wins when a name is taken
   twice. Their tools appear as `mcp__<server>__<tool>`. A server is a program to start or a streamable HTTP

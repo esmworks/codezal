@@ -37,6 +37,8 @@ pub struct Agent {
     pub tools: Option<Vec<String>>,
     /// The model it runs on; `None` for the parent's.
     pub model: Option<String>,
+    /// Model calls it gets for a task; `None` for `subagentMaxIterations`.
+    pub steps: Option<u32>,
     /// Added to the system prompt.
     pub prompt: String,
     /// Its file; `None` for a built-in agent.
@@ -67,6 +69,7 @@ fn builtin() -> Vec<Agent> {
                 .into(),
             tools: None,
             model: None,
+            steps: None,
             prompt: String::new(),
             path: None,
         },
@@ -77,6 +80,7 @@ fn builtin() -> Vec<Agent> {
                 .into(),
             tools: Some(["read", "grep", "find", "ls"].map(String::from).to_vec()),
             model: None,
+            steps: None,
             prompt: "You can read and search files but not change them or run commands. Search broadly first, \
                 then read what matters; report what you found with paths, not whole files."
                 .into(),
@@ -174,6 +178,11 @@ fn parse(path: &Path) -> Option<Agent> {
         model: field("model")
             .filter(|m| *m != "inherit")
             .map(str::to_string),
+        steps: meta
+            .get("steps")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0)
+            .map(|n| n.min(u64::from(u32::MAX)) as u32),
         prompt: body.trim().to_string(),
         path: Some(path.into()),
     })
@@ -274,7 +283,7 @@ mod tests {
         // The name comes from the file when the front matter has none; a list works for tools.
         write(
             &home.join("agents/team/planner.md"),
-            "---\ndescription: Plans work\ntools: [read, ls]\nmodel: big-model\n---\nPlan.",
+            "---\ndescription: Plans work\ntools: [read, ls]\nmodel: big-model\nsteps: 15\n---\nPlan.",
         );
         write(
             &home.join("agents/notes.md"),
@@ -301,6 +310,8 @@ mod tests {
 
         assert_eq!(all[1].tools.as_deref().unwrap(), ["read", "ls"]);
         assert_eq!(all[1].model.as_deref(), Some("big-model"));
+        assert_eq!(all[1].steps, Some(15));
+        assert_eq!(r.steps, None);
         assert_eq!(all[2].description, "My own explorer");
         assert_eq!(all[3].tools, None);
     }

@@ -51,6 +51,7 @@ class Provider(BaseHTTPRequestHandler):
                 "users": users,
                 "tools": [t["function"]["name"] for t in body.get("tools", [])],
                 "results": [text(m) for m in msgs if m["role"] == "tool"],
+                "limit_said": "at most 3 model calls" in system,
             })
         if not child:
             last = users[-1]
@@ -61,6 +62,8 @@ class Provider(BaseHTTPRequestHandler):
                 return self.calls([call("p5", "subagent", {"session_id": last.split()[1], "description": "more", "prompt": "EXPLORE more"})])
             if last.startswith("CONTINUE "):
                 return self.calls([call("p3", "subagent", {"session_id": last.split()[1], "description": "again", "prompt": "GENERAL follow-up"})])
+            if last == "LOOP":
+                return self.calls([call("p6", "subagent", {"description": "search on", "prompt": "LOOPCHILD"})])
             if last == "SLOW":
                 return self.calls([call("p4", "subagent", {"description": "slow", "prompt": "SLOWCHILD"})])
             explore = call("p1", "subagent", {"agent": "explore", "description": "list files", "prompt": "EXPLORE"})
@@ -68,6 +71,11 @@ class Provider(BaseHTTPRequestHandler):
             general["index"] = 1
             return self.calls([explore, general])
         first = users[0]
+        if first == "LOOPCHILD":
+            # Searches for ever, unless told to answer.
+            if users[-1].startswith("You have reached the last"):
+                return self.stream([{"content": "partial answer"}], "stop")
+            return self.calls([call(f"l{len(msgs)}", "ls", {})])
         if first == "SLOWCHILD":
             return self.calls([call("z1", "bash", {"command": "sleep 30"})])
         if first == "EXPLORE":
@@ -109,7 +117,7 @@ project = os.path.join(SCRATCH, "project")
 os.makedirs(home)
 os.makedirs(project)
 open(os.path.join(project, "a.txt"), "w").write("a\n")
-json.dump({"model": "m", "defaultMode": "ask",
+json.dump({"model": "m", "defaultMode": "ask", "subagentMaxIterations": 3,
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(home, "config.json"), "w"))
 
@@ -174,7 +182,7 @@ for line in agent.stdout:
         results[11] = m.get("result") or m.get("error")
         cancel_sent = time.time()
         send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
-    elif m.get("id") in (3, 4, 5, 7, 8, 9, 10):
+    elif m.get("id") in (3, 4, 5, 7, 8, 9, 10, 12):
         results[m["id"]] = m.get("result") or m.get("error")
         if m["id"] == 3:
             # A subagent's work can be read while the session still holds it...
@@ -193,6 +201,8 @@ for line in agent.stdout:
         elif m["id"] == 10:
             prompt(8, f"CONTINUE_EXPLORE {explore_id}")
         elif m["id"] == 8:
+            prompt(12, "LOOP")
+        elif m["id"] == 12:
             prompt(5, "SLOW")
         else:
             results["cancel_took"] = time.time() - cancel_sent
@@ -204,7 +214,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, 12, "cancel_took", "list"}, f"not every request was answered: {results}")
 # The client is told which calls run subagents and which session each runs in, to read its work by.
 named = [(u.get("_meta") or {}).get("codezal", {}) for u in updates if u["toolCallId"] == "p1"]
 calls = [u for u in updates if u["toolCallId"] == "p1" and u["sessionUpdate"] == "tool_call"]
@@ -244,5 +254,11 @@ check(again and again[0]["tools"] == ["read", "grep", "find", "ls"] and again[0]
 check(results[5]["stopReason"] == "cancelled", f"the cancelled turn ended with {results[5]}")
 check(results["cancel_took"] < 5, f"cancelling took {results['cancel_took']:.1f}s")
 check(len(results["list"]) == 1 and results["list"][0]["sessionId"] == sid, "subagent sessions are listed")
-check(len(os.listdir(os.path.join(home, "sessions"))) == 4, "subagent sessions were not saved")
+check(len(os.listdir(os.path.join(home, "sessions"))) == 5, "subagent sessions were not saved")
+# A subagent that would search for ever is told its limit, and on its last call to answer with what it has.
+loop = [r for r in REQUESTS if r["child"] and r["first"] == "LOOPCHILD"]
+check(len(loop) == 3 and all(r["limit_said"] for r in loop), f"the searching subagent made {len(loop)} calls")
+check(loop[-1]["users"][-1].startswith("You have reached the last"), f"its last call: {loop[-1]['users']}")
+looped = [r["results"] for r in REQUESTS if not r["child"] and any("partial answer" in x for x in r["results"])]
+check(looped and looped[0][-1].startswith("partial answer\n\nsession_id: "), f"the parent got {looped[:1]}")
 print("ok")

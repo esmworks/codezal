@@ -289,6 +289,12 @@ fn turn_spans(
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
+/// Said to a subagent before its last model call.
+const LAST_STEP: &str = "You have reached the last of the model calls you get for this task. Tools are off: do not \
+call any, since a call now is not run and ends your work without an answer. Answer in text only, with what you \
+found or did so far and what is left undone, so the agent that gave you the task can carry on from it.";
+/// The result of a tool a subagent called on its last model call, which does not run.
+const STEP_LIMIT_RESULT: &str = "not run: the subagent had used all its model calls";
 
 /// The room the summary request's transcript gets at each attempt, in percent of the first: a request refused
 /// as too long is sent again a little shorter each time, so that as much detail as fits survives.
@@ -387,10 +393,30 @@ impl Session {
             Some(a) => a.system_prompt(&base),
             None => base,
         };
+        if self.parent.is_some() {
+            p.push_str(&format!(
+                "\n\nYou have at most {} model calls for this task, the last of them for your answer: look \
+                 where the answer is likely to be, not everywhere.",
+                self.step_limit(eng)
+            ));
+        }
         if let Some(text) = &self.instructions {
             crate::prompt::add_client_instructions(&mut p, text);
         }
         p
+    }
+
+    /// Model calls one turn of this session may make. A subagent gets fewer: the turn that called it waits for
+    /// it.
+    pub(crate) fn step_limit(&self, eng: &Engine) -> u32 {
+        let all = eng.config.max_iterations;
+        if self.parent.is_some() {
+            let own = self.agent.as_ref().and_then(|a| a.steps);
+            own.unwrap_or(eng.config.subagent_max_iterations)
+                .clamp(1, all.max(1))
+        } else {
+            all
+        }
     }
 
     pub fn registry(&self) -> Registry {
@@ -874,6 +900,9 @@ impl Session {
             usage: Some(usage.clone()),
         };
         let mut calls_made = 0u32;
+        let limit = self.step_limit(eng);
+        // A subagent is told on its last call to answer now, once.
+        let mut told_to_answer = false;
         // Set once a too-long request was answered by compacting, so a second refusal ends the turn instead of
         // compacting again and again; cleared by the next answer.
         let mut compacted_for_overflow = false;
@@ -884,8 +913,15 @@ impl Session {
                 return Ok(done(StopReason::Cancelled, &usage));
             }
             calls_made += 1;
-            if calls_made > eng.config.max_iterations {
+            if calls_made > limit {
                 return Ok(done(StopReason::MaxTurnRequests, &usage));
+            }
+            // A subagent's last call goes to its answer, so stopping it at its limit still gives the turn that
+            // waits for it what it found rather than nothing.
+            let last_step = self.parent.is_some() && calls_made == limit;
+            if last_step && !told_to_answer {
+                told_to_answer = true;
+                self.push(eng, vec![Item::user_text(LAST_STEP)]).await;
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
@@ -1045,6 +1081,21 @@ impl Session {
                         }
                         // Cleared here as well as at a usage report, for providers that send none.
                         st.compacted = false;
+                    }
+                    if last_step && !calls.is_empty() {
+                        // Told to answer, it called tools anyway: they do not run, and it stops here.
+                        self.drop_calls(client, &calls, STEP_LIMIT_RESULT);
+                        let results = calls
+                            .iter()
+                            .map(|c| Item::ToolResult {
+                                call_id: c.call_id.clone(),
+                                output: STEP_LIMIT_RESULT.into(),
+                                is_error: true,
+                                images: vec![],
+                            })
+                            .collect();
+                        self.push(eng, results).await;
+                        return Ok(done(StopReason::MaxTurnRequests, &usage));
                     }
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
