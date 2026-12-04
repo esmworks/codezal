@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use codezal_protocol::{EnvVariable, HttpHeader, McpServer};
 use codezal_providers::{ApiType, ProviderConfig};
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -39,6 +40,8 @@ pub struct Config {
     pub thinking: Option<String>,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
     pub mcp_servers: Vec<McpServer>,
+    /// Why servers of the config file were left out, for the client to show.
+    pub mcp_problems: Vec<String>,
 }
 
 /// The `thinking` levels: the effort levels Anthropic models take; OpenAI's APIs get the nearest they know.
@@ -57,8 +60,9 @@ struct FileConfig {
     default_mode: Option<String>,
     image_input: Option<bool>,
     thinking: Option<String>,
+    /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
-    mcp_servers: BTreeMap<String, FileMcpServer>,
+    mcp_servers: BTreeMap<String, Value>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -76,8 +80,13 @@ struct FileMcpServer {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    /// Folder to start a `command` in, relative to the session's.
+    cwd: Option<String>,
     #[serde(default = "yes")]
     enabled: bool,
+    /// The opposite of `enabled`, as other MCP clients write it.
+    #[serde(default)]
+    disabled: bool,
 }
 
 fn yes() -> bool {
@@ -162,7 +171,10 @@ impl Config {
                 THINKING_LEVELS.join(", ")
             ),
         };
-        let mcp_servers = mcp_servers(&file.mcp_servers, env)?;
+        let (mcp_servers, mcp_problems) = mcp_servers(&file.mcp_servers, env);
+        for p in &mcp_problems {
+            tracing::warn!("{p}");
+        }
         Ok(Config {
             home: home.into(),
             model,
@@ -175,71 +187,101 @@ impl Config {
             image_input: file.image_input.unwrap_or(true),
             thinking,
             mcp_servers,
+            mcp_problems,
         })
     }
 }
 
-/// The enabled servers of `mcpServers`. A malformed entry is an error, like a misspelt `apiType`. A server
-/// whose `${VAR}` is unset is left out with a warning instead: the rest of codezal works without it, and the
-/// variable may simply not be exported in this shell.
-fn mcp_servers(
-    file: &BTreeMap<String, FileMcpServer>,
+/// The enabled servers of an `mcpServers` map, and why the others were left out. A malformed entry or one whose
+/// `${VAR}` is unset leaves out only that server: the rest of codezal works without it, and the reason is shown to
+/// the person rather than stopping the program.
+pub fn mcp_servers(
+    file: &BTreeMap<String, Value>,
     env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Vec<McpServer>> {
+) -> (Vec<McpServer>, Vec<String>) {
     let mut out = Vec::new();
-    for (name, s) in file {
-        let kind = s.kind.as_deref();
-        let server = match (&s.command, &s.url) {
-            (Some(command), None) if matches!(kind, None | Some("stdio")) => {
-                let env_vars = s
-                    .env
-                    .iter()
-                    .map(|(k, v)| Ok(EnvVariable { name: k.clone(), value: expand(v, env)? }))
-                    .collect::<Result<Vec<_>, String>>();
-                env_vars.map(|env| McpServer::Stdio {
-                    name: name.clone(),
-                    command: command.clone(),
-                    args: s.args.clone(),
-                    env,
-                })
-            }
-            (None, Some(url)) if matches!(kind, None | Some("http") | Some("streamable-http")) => {
-                if !s.args.is_empty() || !s.env.is_empty() {
-                    anyhow::bail!("MCP server `{name}`: `args` and `env` belong to a `command`, not a `url`");
-                }
-                let headers = s
-                    .headers
-                    .iter()
-                    .map(|(k, v)| Ok(HttpHeader { name: k.clone(), value: expand(v, env)? }))
-                    .collect::<Result<Vec<_>, String>>();
-                headers.map(|headers| McpServer::Http {
-                    kind: "http".into(),
-                    name: name.clone(),
-                    url: url.clone(),
-                    headers,
-                })
-            }
-            (Some(_), Some(_)) => {
-                anyhow::bail!("MCP server `{name}` has both `command` and `url`; give one")
-            }
-            (None, None) => anyhow::bail!("MCP server `{name}` needs a `command` or a `url`"),
-            _ => anyhow::bail!(
-                "MCP server `{name}`: type `{}` does not fit; use stdio with `command` or http with `url`",
-                kind.unwrap_or_default()
-            ),
-        };
-        if s.command.is_some() && !s.headers.is_empty() {
-            anyhow::bail!("MCP server `{name}`: `headers` belong to a `url`, not a `command`");
-        }
-        if !s.enabled {
-            continue;
-        }
-        match server {
-            Ok(server) => out.push(server),
-            Err(var) => tracing::warn!("MCP server `{name}` is left out: ${{{var}}} is not set"),
+    let mut problems = Vec::new();
+    for (name, value) in file {
+        match mcp_server(name, value, env) {
+            Ok(Some(server)) => out.push(server),
+            Ok(None) => {}
+            Err(why) => problems.push(format!("MCP server `{name}` is left out: {why}")),
         }
     }
-    Ok(out)
+    (out, problems)
+}
+
+/// One entry of `mcpServers`: the server, `None` when it is turned off, or why it cannot be used.
+fn mcp_server(
+    name: &str,
+    value: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<McpServer>, String> {
+    let s: FileMcpServer = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    if !s.enabled || s.disabled {
+        return Ok(None);
+    }
+    let unset = |var: String| format!("${{{var}}} is not set");
+    let kind = s.kind.as_deref();
+    match (&s.command, &s.url) {
+        (Some(command), None) if matches!(kind, None | Some("stdio")) => {
+            if !s.headers.is_empty() {
+                return Err("`headers` belong to a `url`, not a `command`".into());
+            }
+            let env_vars = s
+                .env
+                .iter()
+                .map(|(k, v)| {
+                    Ok(EnvVariable {
+                        name: k.clone(),
+                        value: expand(v, env)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(unset)?;
+            let cwd = s
+                .cwd
+                .as_deref()
+                .map(|d| expand(d, env))
+                .transpose()
+                .map_err(unset)?;
+            Ok(Some(McpServer::Stdio {
+                name: name.into(),
+                command: command.clone(),
+                args: s.args.clone(),
+                env: env_vars,
+                cwd,
+            }))
+        }
+        (None, Some(url)) if matches!(kind, None | Some("http") | Some("streamable-http")) => {
+            if !s.args.is_empty() || !s.env.is_empty() || s.cwd.is_some() {
+                return Err("`args`, `env` and `cwd` belong to a `command`, not a `url`".into());
+            }
+            let headers = s
+                .headers
+                .iter()
+                .map(|(k, v)| {
+                    Ok(HttpHeader {
+                        name: k.clone(),
+                        value: expand(v, env)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(unset)?;
+            Ok(Some(McpServer::Http {
+                kind: "http".into(),
+                name: name.into(),
+                url: url.clone(),
+                headers,
+            }))
+        }
+        (Some(_), Some(_)) => Err("it has both `command` and `url`; give one".into()),
+        (None, None) => Err("it needs a `command` or a `url`".into()),
+        _ => Err(format!(
+            "type `{}` does not fit; use stdio with `command` or http with `url`",
+            kind.unwrap_or_default()
+        )),
+    }
 }
 
 /// Fills in `${VAR}` from the environment, so that a token can stay out of the file; `$$` is a literal `$`.
@@ -335,12 +377,15 @@ mod tests {
                 "gh":{"command":"gh-mcp","args":["--stdio"],"env":{"GITHUB_TOKEN":"${GH_PAT}","COST":"$$5"}},
                 "docs":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"Bearer ${DOCS_KEY}"}},
                 "off":{"command":"x","enabled":false},
+                "off2":{"command":"x","disabled":true},
+                "here":{"command":"srv","cwd":"tools/${SUB}"},
                 "unset":{"url":"https://u/mcp","headers":{"Authorization":"${NOPE}"}}
             }}"#,
         )
         .unwrap();
         let env = |k: &str| match k {
             "GH_PAT" => Some("p1".to_string()),
+            "SUB" => Some("mcp".to_string()),
             "DOCS_KEY" => Some("d1".to_string()),
             _ => None,
         };
@@ -371,13 +416,25 @@ mod tests {
                             value: "p1".into()
                         },
                     ],
+                    cwd: None,
+                },
+                McpServer::Stdio {
+                    name: "here".into(),
+                    command: "srv".into(),
+                    args: vec![],
+                    env: vec![],
+                    cwd: Some("tools/mcp".into()),
                 },
             ]
+        );
+        assert_eq!(
+            c.mcp_problems,
+            ["MCP server `unset` is left out: ${NOPE} is not set"]
         );
     }
 
     #[test]
-    fn malformed_mcp_servers_are_errors() {
+    fn a_malformed_mcp_server_leaves_out_only_itself() {
         let env = |_: &str| None;
         for json in [
             r#"{"mcpServers":{"a":{}}}"#,
@@ -386,17 +443,21 @@ mod tests {
             r#"{"mcpServers":{"a":{"type":"http","command":"x"}}}"#,
             r#"{"mcpServers":{"a":{"command":"x","headers":{"k":"v"}}}}"#,
             r#"{"mcpServers":{"a":{"url":"http://h","env":{"k":"v"}}}}"#,
+            r#"{"mcpServers":{"a":{"command":"x","environment":{}}}}"#,
+            r#"{"mcpServers":{"a":"x"}}"#,
         ] {
-            let file = serde_json::from_str::<FileConfig>(json).unwrap();
+            let mut file = serde_json::from_str::<FileConfig>(json).unwrap();
+            file.mcp_servers
+                .insert("b".into(), serde_json::json!({"command": "ok"}));
+            let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+            assert_eq!(c.mcp_servers.len(), 1, "{json}");
+            assert_eq!(c.mcp_servers[0].name(), "b");
+            assert_eq!(c.mcp_problems.len(), 1, "{json}");
             assert!(
-                Config::from_parts(Path::new("/h"), file, &env).is_err(),
+                c.mcp_problems[0].starts_with("MCP server `a` is left out: "),
                 "{json}"
             );
         }
-        assert!(serde_json::from_str::<FileConfig>(
-            r#"{"mcpServers":{"a":{"command":"x","environment":{}}}}"#
-        )
-        .is_err());
     }
 
     #[test]

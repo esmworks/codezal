@@ -7,6 +7,7 @@
 pub mod compact;
 pub mod config;
 pub mod convert;
+pub mod project_mcp;
 pub mod prompt;
 pub mod server;
 pub mod session;

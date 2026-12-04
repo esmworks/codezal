@@ -127,9 +127,11 @@ fn main() -> Result<()> {
                 let home = codezal_store::default_home();
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
                 codezal_core::Config::load(&home)?;
+                let cwd = std::env::current_dir()?;
+                ask_about_project_mcp(&home, &cwd)?;
                 codezal_tui::run(codezal_tui::Options {
                     exe: std::env::current_exe()?,
-                    cwd: std::env::current_dir()?,
+                    cwd,
                     log: codezal_tui::default_log(&home),
                     model: cli.model,
                     resume: cli.resume,
@@ -141,4 +143,46 @@ fn main() -> Result<()> {
     // Blocking reads of stdin can keep runtime threads alive; do not wait for them.
     rt.shutdown_timeout(std::time::Duration::from_millis(500));
     result
+}
+
+/// Asks, before the screen is taken over, whether the project's `.mcp.json` may start its servers, when it has
+/// not been answered for the file as it is now. A plain question on the terminal is enough for something asked
+/// once per file, and the answer is kept, so the agent only reads it.
+fn ask_about_project_mcp(home: &std::path::Path, cwd: &std::path::Path) -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let Some(project) = codezal_core::project_mcp::pending(cwd, home) else {
+        return Ok(());
+    };
+    if !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+    let mut out = std::io::stdout();
+    writeln!(
+        out,
+        "{} asks to start these MCP servers, which run as programs on this computer:",
+        project.path.display()
+    )?;
+    for line in project.describe() {
+        writeln!(out, "  {line}")?;
+    }
+    write!(
+        out,
+        "Start them whenever codezal works in this project? [y/N] "
+    )?;
+    out.flush()?;
+    let mut answer = String::new();
+    if std::io::stdin().lock().read_line(&mut answer)? == 0 {
+        // No answer at all (the input closed): ask again next time.
+        return Ok(());
+    }
+    let trusted = matches!(answer.trim().to_lowercase().as_str(), "y" | "yes");
+    codezal_core::project_mcp::decide(home, &project, trusted)?;
+    if !trusted {
+        writeln!(
+            out,
+            "Left out. Changing {} asks again.",
+            project.path.display()
+        )?;
+    }
+    Ok(())
 }

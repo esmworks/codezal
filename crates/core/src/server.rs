@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -282,15 +282,17 @@ async fn handle(
                 None,
                 engine.config.default_mode.clone(),
             ));
-            connect_mcp(engine, &s, &session_servers(engine, &req.mcp_servers)).await;
+            let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
+            problems.extend(connect_mcp(engine, &s, &servers).await);
             engine.insert_session(s.clone());
             let mut v = session_state(engine, &s).await;
             v["sessionId"] = json!(id);
+            add_problems(&mut v, engine, problems);
             Ok(v)
         }
         method::SESSION_LOAD | method::SESSION_RESUME => {
             let req: LoadSessionRequest = parse(params)?;
-            let (s, skipped) = open_session(engine, &req).await?;
+            let (s, skipped, problems) = open_session(engine, &req).await?;
             if method == method::SESSION_LOAD {
                 let items = s.state.lock().await.items.clone();
                 for update in replay(&items, &s.registry()) {
@@ -310,7 +312,9 @@ async fn handle(
                     },
                 });
             }
-            Ok(session_state(engine, &s).await)
+            let mut v = session_state(engine, &s).await;
+            add_problems(&mut v, engine, problems);
+            Ok(v)
         }
         method::SESSION_LIST => {
             let cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
@@ -477,11 +481,12 @@ fn skipped_note(lines: &[usize]) -> String {
 }
 
 /// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
-/// read. A session already open is reused unless a turn is running in it.
+/// read and the MCP servers that could not be connected. A session already open is reused unless a turn is
+/// running in it.
 async fn open_session(
     engine: &Arc<Engine>,
     req: &LoadSessionRequest,
-) -> Result<(Arc<Session>, Vec<usize>), RpcError> {
+) -> Result<(Arc<Session>, Vec<usize>, Vec<String>), RpcError> {
     // Checked first, as `session/new` does, so a malformed request leaves an open session as it was.
     let cwd = absolute_cwd(&req.cwd)?;
     if let Some(s) = engine.session(&req.session_id) {
@@ -516,27 +521,58 @@ async fn open_session(
         data.title,
         engine.config.default_mode.clone(),
     ));
-    connect_mcp(engine, &s, &session_servers(engine, &req.mcp_servers)).await;
+    let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
+    problems.extend(connect_mcp(engine, &s, &servers).await);
     engine.insert_session(s.clone());
-    Ok((s, skipped))
+    Ok((s, skipped, problems))
 }
 
-/// The servers a session uses: those of the config file, then those the client named. A client that names a
-/// server the file also has means its own, so that one wins.
-fn session_servers(engine: &Engine, from_client: &[McpServer]) -> Vec<McpServer> {
-    engine
+/// Puts the MCP servers left out (from the config file, or that did not connect) in the response's `_meta`, where
+/// codezal's terminal UI shows them; other clients ignore it, and the log has them too.
+fn add_problems(v: &mut Value, engine: &Engine, connect: Vec<String>) {
+    let problems: Vec<String> = engine
+        .config
+        .mcp_problems
+        .iter()
+        .cloned()
+        .chain(connect)
+        .collect();
+    if !problems.is_empty() {
+        v["_meta"] = json!({ "codezal": { "mcpProblems": problems } });
+    }
+}
+
+/// The servers a session uses, and why some were left out: those of the config file, then those of the project's
+/// `.mcp.json` once it was allowed, then those the client named. A later source naming a server an earlier one
+/// has means its own, so that one wins: the project knows its tools better than a general setting, and a client
+/// that names a server asks for exactly that one.
+fn session_servers(
+    engine: &Engine,
+    cwd: &Path,
+    from_client: &[McpServer],
+) -> (Vec<McpServer>, Vec<String>) {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (project, problems) = crate::project_mcp::servers(cwd, &engine.config.home, &env);
+    for p in &problems {
+        tracing::warn!("{p}");
+    }
+    let mut servers: Vec<McpServer> = Vec::new();
+    for s in engine
         .config
         .mcp_servers
         .iter()
-        .filter(|s| from_client.iter().all(|c| c.name() != s.name()))
+        .chain(&project)
         .chain(from_client)
-        .cloned()
-        .collect()
+    {
+        servers.retain(|have| have.name() != s.name());
+        servers.push(s.clone());
+    }
+    (servers, problems)
 }
 
 /// Connects the session's MCP servers in parallel. A server that fails or does not answer in time is left
-/// out with a warning: one broken server should not keep the session from starting.
-async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServer]) {
+/// out, and said why in the returned list: one broken server should not keep the session from starting.
+async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServer]) -> Vec<String> {
     let connects = servers.iter().map(|server| async move {
         let connect = async {
             let conn = Connection::connect(
@@ -551,32 +587,46 @@ async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServe
             Ok::<_, anyhow::Error>((conn, tools))
         };
         match tokio::time::timeout(MCP_CONNECT_TIMEOUT, connect).await {
-            Ok(Ok(r)) => Some(r),
-            Ok(Err(e)) => {
-                tracing::warn!("MCP server `{}` is not available: {e:#}", server.name());
-                None
-            }
-            Err(_) => {
-                tracing::warn!("MCP server `{}` did not start in time", server.name());
-                None
-            }
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(e)) => Err(format!(
+                "MCP server `{}` is not available: {e:#}",
+                server.name()
+            )),
+            Err(_) => Err(format!(
+                "MCP server `{}` did not start within {} seconds",
+                server.name(),
+                MCP_CONNECT_TIMEOUT.as_secs()
+            )),
         }
     });
-    for (conn, tools) in futures::future::join_all(connects)
-        .await
-        .into_iter()
-        .flatten()
-    {
+    let mut problems = Vec::new();
+    for r in futures::future::join_all(connects).await {
+        let (conn, tools) = match r {
+            Ok(r) => r,
+            Err(p) => {
+                tracing::warn!("{p}");
+                problems.push(p);
+                continue;
+            }
+        };
         match tools {
             Ok(tools) => {
                 for def in tools {
                     s.add_tool(Arc::new(McpTool::new(conn.clone(), def)));
                 }
             }
-            Err(e) => tracing::warn!("MCP server `{}`: listing tools failed: {e:#}", conn.name),
+            Err(e) => {
+                let p = format!(
+                    "MCP server `{}`: listing its tools failed: {e:#}",
+                    conn.name
+                );
+                tracing::warn!("{p}");
+                problems.push(p);
+            }
         }
         s.mcp.lock().await.push(conn);
     }
+    problems
 }
 
 async fn close_mcp(s: &Session) {

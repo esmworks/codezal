@@ -71,11 +71,19 @@ impl Connection {
     ) -> Result<Arc<Connection>> {
         let transport = match server {
             McpServer::Stdio {
-                command, args, env, ..
+                command,
+                args,
+                env,
+                cwd: server_cwd,
+                ..
             } => {
+                let dir = match server_cwd {
+                    Some(d) => cwd.join(d),
+                    None => cwd.to_path_buf(),
+                };
                 let mut cmd = Command::new(command);
                 cmd.args(args)
-                    .current_dir(cwd)
+                    .current_dir(&dir)
                     .env_clear()
                     .envs(base_env.iter().cloned())
                     .envs(env.iter().map(|e| (e.name.clone(), e.value.clone())))
@@ -536,6 +544,7 @@ for line in sys.stdin:
             command: python,
             args: vec!["-I".into(), script.display().to_string()],
             env: vec![],
+            cwd: None,
         };
         let env = vec![(
             "PATH".to_string(),

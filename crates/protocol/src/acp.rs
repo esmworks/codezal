@@ -288,6 +288,10 @@ pub enum McpServer {
         args: Vec<String>,
         #[serde(default)]
         env: Vec<EnvVariable>,
+        /// Folder to start the server in, relative to the session's; not part of ACP, set only from codezal's
+        /// own config. The session's folder when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
 }
 

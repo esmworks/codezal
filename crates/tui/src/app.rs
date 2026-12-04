@@ -363,6 +363,15 @@ impl App {
                 }
             }
         }
+        // MCP servers the agent left out, so a broken server is not noticed only by its missing tools.
+        if let Some(problems) = v
+            .pointer("/_meta/codezal/mcpProblems")
+            .and_then(Value::as_array)
+        {
+            for p in problems.iter().filter_map(Value::as_str) {
+                self.error(p.to_string());
+            }
+        }
     }
 
     async fn new_session(&mut self) {

@@ -116,9 +116,16 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   `codezal exec` and in editors; an ACP client can name more in `session/new`, and its own wins when a name is taken
   twice. Their tools appear as `mcp__<server>__<tool>`. A server is a program to start or a streamable HTTP
   endpoint; `${VAR}` in `env` and `headers` is filled in from the environment, so tokens stay out of the file, and
-  a server whose variable is not set is left out with a warning. `"enabled": false` turns one off. Only this file is
-  read: a repository cannot add servers, since opening it would then start programs it names. A server that fails
-  to start within 20 seconds is left out and logged.
+  a server whose variable is not set is left out with a warning. `"enabled": false` (or `"disabled": true`) turns
+  one off, and `cwd` starts a program in another folder, relative to the session's. A server written wrong, that
+  fails to start within 20 seconds, or whose tools cannot be listed is left out on its own: the session still
+  starts, and the TUI shows why as an error line (the log has it too).
+
+  A repository can list servers in a `.mcp.json` at its root, in the same format. They are not started until you
+  allow them: when the TUI opens in that repository it lists them, with the command each runs, and asks once. The
+  answer is kept in `~/.codezal/trusted-mcp.json` with the file's exact contents, so any change to `.mcp.json`
+  asks again. Editors and `codezal exec` use the project's servers only after they were allowed in the TUI. A
+  project server takes the place of one with the same name in `config.json`.
 
   ```json
   {
