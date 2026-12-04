@@ -532,6 +532,7 @@ impl Session {
                 call_id: c.call_id.clone(),
                 output: out.text,
                 is_error: out.is_error,
+                images: out.images,
             });
         }
         results
@@ -579,6 +580,7 @@ impl Session {
             cancel: cancel.child_token(),
             reaper: eng.reaper.clone(),
             env: eng.env.clone(),
+            image_input: eng.config.image_input,
         };
         let mut out = tool.run(args, &ctx).await;
         if c.name == "read" && !out.is_error {

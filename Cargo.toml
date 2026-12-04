@@ -36,6 +36,7 @@ clap = { version = "4", features = ["derive"] }
 ratatui = "0.29"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde_yaml = "0.9"
+base64 = "0.22"
 dirs = "6"
 tempfile = "3"
 

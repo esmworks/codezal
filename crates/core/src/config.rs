@@ -25,6 +25,9 @@ pub struct Config {
     pub max_iterations: u32,
     /// `full-access` or `ask`.
     pub default_mode: String,
+    /// Whether the model takes images. Off for models that reject them: an image in the history would make
+    /// every later request fail.
+    pub image_input: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -38,6 +41,7 @@ struct FileConfig {
     max_output_tokens: Option<u32>,
     max_iterations: Option<u32>,
     default_mode: Option<String>,
+    image_input: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +108,7 @@ impl Config {
             max_output_tokens: file.max_output_tokens.unwrap_or(16_384),
             max_iterations: file.max_iterations.unwrap_or(200),
             default_mode,
+            image_input: file.image_input.unwrap_or(true),
         }
     }
 }

@@ -29,6 +29,54 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+/// Largest picture read sends: its base64 form stays under the 5 MB providers accept per image.
+const MAX_IMAGE_BYTES: usize = 3_750_000;
+
+/// The image type of a file's contents, from its first bytes, for the formats model APIs take.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// A picture as the read tool returns it: attached for the model, or a note when it cannot be.
+fn read_image(path: &Path, mime: &str, bytes: &[u8], ctx: &ToolContext) -> ToolOutput {
+    use base64::Engine;
+    let kb = bytes.len() / 1024;
+    if !ctx.image_input {
+        return ToolOutput::ok(format!(
+            "{} is an image ({mime}, {kb} KB). It is not shown because this model is set up without image input \
+             (imageInput in the config).",
+            path.display()
+        ));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return ToolOutput::error(format!(
+            "{} is an image of {kb} KB, more than the {} KB that can be sent. Make a smaller copy with bash (on \
+             macOS: sips -Z 1568 <file> --out <copy>) and read that.",
+            path.display(),
+            MAX_IMAGE_BYTES / 1024
+        ));
+    }
+    ToolOutput {
+        text: format!("Read image file {} [{mime}]", path.display()),
+        images: vec![codezal_providers::Part::Image {
+            mime_type: mime.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }],
+        locations: vec![location(path, None)],
+        ..Default::default()
+    }
+}
+
 /// What a read or a command's output shows at most, whichever limit comes first.
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = codezal_exec::DEFAULT_MAX_OUTPUT;
@@ -156,7 +204,8 @@ impl Tool for ReadTool {
         ToolSpec {
             name: "read".into(),
             description: format!(
-                "Read the contents of a file. For text files, output is truncated to {MAX_LINES} lines or {}KB \
+                "Read the contents of a file. Supports text files and images (png, jpg, gif, webp). Images are sent \
+                 as attachments. For text files, output is truncated to {MAX_LINES} lines or {}KB \
                  (whichever is hit first). Use offset/limit for large files. When you need the full file, continue \
                  with offset until complete.",
                 MAX_BYTES / 1024
@@ -193,6 +242,9 @@ impl Tool for ReadTool {
             Ok(b) => b,
             Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
         };
+        if let Some(mime) = image_type(&bytes) {
+            return read_image(&path, mime, &bytes, ctx);
+        }
         if bytes.iter().take(8192).any(|&b| b == 0) {
             return ToolOutput::error(format!("{} looks like a binary file", path.display()));
         }
@@ -614,6 +666,7 @@ mod tests {
             cancel: CancellationToken::new(),
             reaper: None,
             env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+            image_input: true,
         }
     }
 
@@ -751,6 +804,23 @@ mod tests {
         let full = std::fs::read_to_string(path).unwrap();
         assert!(full.starts_with("1\n2\n") && full.ends_with("5000\n"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn pictures_are_attached_unless_the_model_takes_no_images() {
+        let tmp = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        std::fs::write(tmp.path().join("p.png"), png).unwrap();
+        let mut c = ctx(tmp.path());
+        let out = ReadTool.run(json!({"path": "p.png"}), &c).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("[image/png]"));
+        assert!(
+            matches!(&out.images[..], [codezal_providers::Part::Image { mime_type, .. }] if mime_type == "image/png")
+        );
+        c.image_input = false;
+        let out = ReadTool.run(json!({"path": "p.png"}), &c).await;
+        assert!(out.images.is_empty() && out.text.contains("imageInput"));
     }
 
     #[tokio::test]

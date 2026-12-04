@@ -111,6 +111,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 call_id,
                 output,
                 is_error,
+                ..
             } => out.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: call_id.clone(),
                 status: Some(if *is_error {
@@ -180,6 +181,7 @@ mod tests {
                 call_id: "c".into(),
                 output: "a".into(),
                 is_error: false,
+                images: vec![],
             },
         ];
         let u = replay(&items, &Registry::builtin());

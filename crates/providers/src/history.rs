@@ -30,6 +30,9 @@ pub enum Item {
         output: String,
         #[serde(default)]
         is_error: bool,
+        /// Images the tool returned (a picture it read), given to the model with the text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Part>,
     },
     /// Stands in for older items after compaction.
     Summary {
@@ -70,6 +73,7 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
                 call_id: id,
                 output: INTERRUPTED_RESULT.into(),
                 is_error: true,
+                images: vec![],
             });
         }
     };
@@ -120,6 +124,7 @@ mod tests {
                 call_id: "a".into(),
                 output: "ok".into(),
                 is_error: false,
+                images: vec![],
             },
             Item::ToolCall {
                 call_id: "b".into(),

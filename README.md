@@ -65,6 +65,15 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
 
 ## Behaviour worth knowing
 
+- **Tools.** The model gets four tools and a plan: `read` (a file, 2000 lines or 50 KB at a time, or a PNG, JPEG,
+  GIF or WebP picture, which goes to the model as an image), `bash` (a command, with a timeout in seconds), `edit`
+  (exact replacements, each unique in the file) and `write` (a new file or a whole rewrite), plus `update_plan`.
+  Long command output keeps its end, where errors and results are, and the whole output is saved to a temporary
+  file readable only by you, whose path the model is given. `"imageInput": false` in the config turns pictures off
+  for models that cannot take them.
+- **Prompt caching.** Anthropic requests mark the system prompt and the end of the conversation for the cache, as
+  do Claude models on OpenRouter; OpenAI requests carry the session id as `prompt_cache_key` so a session's turns
+  reach the same cache.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP

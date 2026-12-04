@@ -18,6 +18,15 @@ pub struct AnthropicProvider {
     pub(crate) http: reqwest::Client,
 }
 
+fn image_block(p: &Part) -> Option<Value> {
+    match p {
+        Part::Image { mime_type, data } => Some(
+            json!({"type": "image", "source": {"type": "base64", "media_type": mime_type, "data": data}}),
+        ),
+        Part::Text { .. } => None,
+    }
+}
+
 /// Messages must alternate user and assistant, so consecutive items of one side are merged into one message;
 /// tool results travel in a user message.
 pub fn messages(req: &ModelRequest) -> Vec<Value> {
@@ -68,10 +77,24 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 call_id,
                 output,
                 is_error,
-            } => push(
-                "user",
-                json!({"type": "tool_result", "tool_use_id": call_id, "content": output, "is_error": is_error}),
-            ),
+                images,
+            } => {
+                let content = if images.is_empty() {
+                    json!(output)
+                } else {
+                    // The API refuses empty text blocks.
+                    let mut blocks: Vec<Value> = (!output.is_empty())
+                        .then(|| json!({"type": "text", "text": output}))
+                        .into_iter()
+                        .collect();
+                    blocks.extend(images.iter().filter_map(image_block));
+                    Value::Array(blocks)
+                };
+                push(
+                    "user",
+                    json!({"type": "tool_result", "tool_use_id": call_id, "content": content, "is_error": is_error}),
+                )
+            }
         }
     }
     out
@@ -359,6 +382,7 @@ mod tests {
                     call_id: "t1".into(),
                     output: "a".into(),
                     is_error: false,
+                    images: vec![],
                 },
                 Item::user_text("and now?"),
             ],
@@ -372,6 +396,39 @@ mod tests {
         assert_eq!(m[1]["content"][1]["input"]["command"], "ls");
         assert_eq!(m[2]["content"][0]["type"], "tool_result");
         assert_eq!(m[2]["content"][1]["text"], "and now?");
+    }
+
+    #[test]
+    fn a_picture_a_tool_read_goes_inside_its_result() {
+        let req = ModelRequest {
+            model: "m".into(),
+            system: "s".into(),
+            items: vec![
+                Item::user_text("look"),
+                Item::ToolCall {
+                    call_id: "t1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+                Item::ToolResult {
+                    call_id: "t1".into(),
+                    output: "Read image file a.png".into(),
+                    is_error: false,
+                    images: vec![Part::Image {
+                        mime_type: "image/png".into(),
+                        data: "iVBO".into(),
+                    }],
+                },
+            ],
+            tools: vec![],
+            max_tokens: 10,
+            cache_key: None,
+        };
+        let content = &messages(&req)[2]["content"][0]["content"];
+        assert_eq!(content[0]["text"], "Read image file a.png");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "iVBO");
     }
 
     #[test]
@@ -390,6 +447,7 @@ mod tests {
                     call_id: "t1".into(),
                     output: "a".into(),
                     is_error: false,
+                    images: vec![],
                 },
             ],
             tools: vec![],

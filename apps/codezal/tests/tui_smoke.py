@@ -35,6 +35,6 @@ send("\x04", 2)     # Ctrl-D quits
 _, status = os.waitpid(pid, 0)
 text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 text = re.sub(r"\s+", " ", text)
-for needle in ["Hello from the fake model", "Allow", "Print a marker line", "codezal-fixture", "sessions in this folder", "stopped", "Done."]:
+for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "sessions in this folder", "stopped", "Done."]:
     print(f"{needle!r}: {'yes' if needle in text else 'NO'}")
 print("exit status", os.waitstatus_to_exitcode(status))

@@ -33,9 +33,19 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
             Item::ToolCall { call_id, name, arguments } => Some(json!({
                 "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments,
             })),
-            Item::ToolResult { call_id, output, .. } => Some(json!({
-                "type": "function_call_output", "call_id": call_id, "output": output,
-            })),
+            Item::ToolResult { call_id, output, images, .. } => {
+                let output = if images.is_empty() {
+                    json!(output)
+                } else {
+                    let mut parts = vec![json!({"type": "input_text", "text": output})];
+                    parts.extend(images.iter().filter_map(|p| match p {
+                        Part::Image { mime_type, data } => Some(json!({"type": "input_image", "image_url": format!("data:{mime_type};base64,{data}")})),
+                        Part::Text { .. } => None,
+                    }));
+                    Value::Array(parts)
+                };
+                Some(json!({"type": "function_call_output", "call_id": call_id, "output": output}))
+            }
             Item::Summary { text } => Some(json!({
                 "role": "user",
                 "content": [{"type": "input_text", "text": format!("Summary of the earlier conversation:\n{text}")}],
@@ -243,6 +253,7 @@ mod tests {
                     call_id: "c".into(),
                     output: "o".into(),
                     is_error: false,
+                    images: vec![],
                 },
             ],
             tools: vec![],
@@ -254,6 +265,19 @@ mod tests {
         assert_eq!(i[1]["type"], "function_call");
         assert_eq!(i[2]["type"], "function_call_output");
         assert_eq!(body(&req, "http://x")["store"], false);
+        assert_eq!(i[2]["output"], "o");
+
+        let mut req = req;
+        if let Item::ToolResult { images, .. } = &mut req.items[3] {
+            images.push(Part::Image {
+                mime_type: "image/png".into(),
+                data: "iVBO".into(),
+            });
+        }
+        let out = &input(&req)[2]["output"];
+        assert_eq!(out[0]["type"], "input_text");
+        assert_eq!(out[1]["type"], "input_image");
+        assert_eq!(out[1]["image_url"], "data:image/png;base64,iVBO");
     }
 
     #[test]

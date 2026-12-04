@@ -46,7 +46,20 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
             out.push(m);
         }
     };
+    // Tool messages carry text only, so pictures a tool returned follow the run of results in a user message.
+    let mut images: Vec<Value> = Vec::new();
+    let flush_images = |out: &mut Vec<Value>, images: &mut Vec<Value>| {
+        if !images.is_empty() {
+            let mut content =
+                vec![json!({"type": "text", "text": "Attached image(s) from tool result:"})];
+            content.append(images);
+            out.push(json!({"role": "user", "content": content}));
+        }
+    };
     for item in &req.items {
+        if !matches!(item, Item::ToolResult { .. }) {
+            flush_images(&mut out, &mut images);
+        }
         match item {
             Item::Assistant { text } => {
                 flush(&mut out, &mut pending_assistant);
@@ -61,10 +74,19 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 entry.1.push(json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
             Item::ToolResult {
-                call_id, output, ..
+                call_id,
+                output,
+                images: pictures,
+                ..
             } => {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "tool", "tool_call_id": call_id, "content": output}));
+                images.extend(pictures.iter().filter_map(|p| match p {
+                    Part::Image { mime_type, data } => Some(
+                        json!({"type": "image_url", "image_url": {"url": format!("data:{mime_type};base64,{data}")}}),
+                    ),
+                    Part::Text { .. } => None,
+                }));
             }
             Item::User { content } => {
                 flush(&mut out, &mut pending_assistant);
@@ -77,6 +99,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
         }
     }
     flush(&mut out, &mut pending_assistant);
+    flush_images(&mut out, &mut images);
     out
 }
 
@@ -390,6 +413,7 @@ mod tests {
                 call_id: "c1".into(),
                 output: "a\n".into(),
                 is_error: false,
+                images: vec![],
             },
         ]);
         let m = messages(&r);
@@ -398,6 +422,54 @@ mod tests {
         assert_eq!(m[2]["content"], "Running.");
         assert_eq!(m[2]["tool_calls"][0]["function"]["name"], "bash");
         assert_eq!(m[3]["role"], "tool");
+    }
+
+    #[test]
+    fn pictures_from_tools_follow_the_results_in_a_user_message() {
+        let result = |id: &str, images| Item::ToolResult {
+            call_id: id.into(),
+            output: "out".into(),
+            is_error: false,
+            images,
+        };
+        let call = |id: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+        };
+        let r = req(vec![
+            Item::user_text("look"),
+            call("a"),
+            call("b"),
+            result(
+                "a",
+                vec![Part::Image {
+                    mime_type: "image/png".into(),
+                    data: "iVBO".into(),
+                }],
+            ),
+            result("b", vec![]),
+            Item::Assistant { text: "ok".into() },
+        ]);
+        let m = messages(&r);
+        let roles: Vec<&str> = m.iter().map(|x| x["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "tool",
+                "user",
+                "assistant"
+            ]
+        );
+        assert_eq!(m[5]["content"][1]["type"], "image_url");
+        assert_eq!(
+            m[5]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBO"
+        );
     }
 
     #[test]

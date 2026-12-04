@@ -22,6 +22,8 @@ pub struct ToolContext {
     pub reaper: Option<Arc<Reaper>>,
     /// Environment for commands, with secrets already removed.
     pub env: Vec<(String, String)>,
+    /// Whether the model takes images: when it does, reading a picture gives it the picture.
+    pub image_input: bool,
 }
 
 impl ToolContext {
@@ -52,6 +54,8 @@ pub struct ToolOutput {
     pub locations: Vec<ToolCallLocation>,
     /// Set by the plan tool: the new plan to show the client.
     pub plan: Option<Vec<PlanEntry>>,
+    /// Images for the model (`Part::Image`), sent with `text`.
+    pub images: Vec<codezal_providers::Part>,
 }
 
 impl ToolOutput {
