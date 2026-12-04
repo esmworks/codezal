@@ -45,6 +45,9 @@ pub enum Entry {
         subagent: bool,
         /// The subagent's session, where its work can be read, once the agent names it.
         sub_session: Option<String>,
+        /// When the subagent started working: subagents called together wait for a free place, and the time
+        /// shown is its own.
+        started: Option<Instant>,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript.
@@ -149,6 +152,7 @@ pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
                 children: Vec::new(),
                 subagent: false,
                 sub_session: None,
+                started: None,
             }),
             SessionUpdate::ToolCallUpdate(u) => {
                 let text = update_text(&u);
@@ -599,6 +603,9 @@ pub async fn run(opts: Options) -> Result<()> {
 
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // A working subagent's row counts its seconds.
+    let mut seconds = tokio::time::interval(Duration::from_secs(1));
+    seconds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
     // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection, so the TUI
     // selects and copies what you drag over itself; most terminals still select with Shift (or Option) held.
@@ -663,6 +670,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 },
                 Some(d) = done_rx.recv() => app.on_done(d),
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
+                _ = seconds.tick(), if app.subagent_working() => {}
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
                 _ = tokio::time::sleep_until(flash_end.unwrap_or(wake)), if flash_end.is_some() => {
                     app.flash = None;
@@ -2399,6 +2407,20 @@ impl App {
         });
     }
 
+    /// Whether a subagent is working, whose row shows how long it has.
+    fn subagent_working(&self) -> bool {
+        self.entries.iter().rev().any(|e| {
+            matches!(
+                e,
+                Entry::Tool {
+                    subagent: true,
+                    status: ToolCallStatus::InProgress,
+                    ..
+                }
+            )
+        })
+    }
+
     /// Reads the open subagent's work again if it is `call`'s, which just went on.
     fn subagent_went_on(&mut self, call: &str) {
         if self.sub_view.as_ref().is_some_and(|v| v.call == call) {
@@ -2575,6 +2597,7 @@ impl App {
                             children: Vec::new(),
                             subagent,
                             sub_session,
+                            started: None,
                         })
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
@@ -2595,16 +2618,25 @@ impl App {
                             output,
                             took,
                             sub_session,
+                            subagent,
+                            started: began,
                             ..
                         }) = self.tool_mut(&u.tool_call_id)
                         {
                             if named.is_some() {
                                 *sub_session = named;
                             }
+                            if *subagent
+                                && u.status == Some(ToolCallStatus::InProgress)
+                                && began.is_none()
+                            {
+                                *began = Some(Instant::now());
+                            }
                             if let Some(s) = u.status {
                                 *status = s;
                             }
-                            if let Some(t) = started {
+                            // A subagent's time is counted from when it started, not from when it was called.
+                            if let Some(t) = began.filter(|_| finished).or(started) {
                                 *took = Some(t.elapsed());
                             }
                             if let Some(t) = u.title {
@@ -2769,6 +2801,7 @@ mod tests {
                 .collect(),
             subagent: true,
             sub_session: None,
+            started: None,
         };
         let mut plain = sub("bash", ToolCallStatus::Completed, 0);
         if let Entry::Tool { subagent, .. } = &mut plain {

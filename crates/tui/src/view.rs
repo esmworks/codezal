@@ -72,9 +72,12 @@ struct Drawn {
 /// list's heading, the others sit right under it, and only the last leaves a gap.
 #[derive(Debug, Clone, PartialEq)]
 struct Place {
-    /// On the first row: how many subagents the list holds, and how many of them still work.
-    head: Option<(usize, usize)>,
+    /// On the first row: how many subagents the list holds, how many of them work and how many wait for a free
+    /// place, as only a few run at once.
+    head: Option<(usize, usize, usize)>,
     last: bool,
+    /// Whole seconds a working subagent has worked, so its row is drawn again as they pass.
+    secs: Option<u64>,
 }
 
 /// The place of each subagent's row, `None` for every other entry.
@@ -89,22 +92,29 @@ fn places(entries: &[Entry]) -> Vec<Option<Place>> {
         let end = (i..entries.len())
             .find(|&j| !entries[j].is_subagent())
             .unwrap_or(entries.len());
-        let working = entries[i..end]
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    Entry::Tool {
-                        status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
-                        ..
-                    }
-                )
-            })
-            .count();
+        let count = |want: ToolCallStatus| {
+            entries[i..end]
+                .iter()
+                .filter(|e| matches!(e, Entry::Tool { status, .. } if *status == want))
+                .count()
+        };
+        let (working, waiting) = (
+            count(ToolCallStatus::InProgress),
+            count(ToolCallStatus::Pending),
+        );
         for (j, slot) in out.iter_mut().enumerate().take(end).skip(i) {
+            let secs = match &entries[j] {
+                Entry::Tool {
+                    status: ToolCallStatus::InProgress,
+                    started: Some(t),
+                    ..
+                } => Some(t.elapsed().as_secs()),
+                _ => None,
+            };
             *slot = Some(Place {
-                head: (j == i).then_some((end - i, working)),
+                head: (j == i).then_some((end - i, working, waiting)),
                 last: j + 1 == end,
+                secs,
             });
         }
         i = end;
@@ -502,7 +512,7 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let width = width as usize;
     let mut lines = Vec::new();
-    if let Some((n, working)) = place.head {
+    if let Some((n, working, waiting)) = place.head {
         let mut head = vec![Span::styled(
             if n == 1 {
                 "1 subagent".to_string()
@@ -515,15 +525,19 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
         if working > 0 {
             note.push_str(&format!(" · {working} working"));
         }
+        if waiting > 0 {
+            note.push_str(&format!(" · {waiting} waiting"));
+        }
         note.push_str(" · click one to see its work");
         head.push(Span::styled(note, dim));
         lines.push(cut_line(head, width));
     }
-    let running = matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+    let running = *status == ToolCallStatus::InProgress;
     let mark = match status {
-        _ if running => Span::styled("◐ ", Style::default().fg(Color::Yellow)),
+        ToolCallStatus::Pending => Span::styled("◌ ", dim),
+        ToolCallStatus::InProgress => Span::styled("◐ ", Style::default().fg(Color::Yellow)),
         ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
-        _ => Span::styled("✓ ", Style::default().fg(Color::Green)),
+        ToolCallStatus::Completed => Span::styled("✓ ", Style::default().fg(Color::Green)),
     };
     let branch = if place.last { "└ " } else { "├ " };
 
@@ -532,7 +546,13 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     if n > 0 {
         right.push(format!("{n} {}", if n == 1 { "call" } else { "calls" }));
     }
-    if running {
+    if *status == ToolCallStatus::Pending {
+        right.push("waiting".into());
+    } else if running {
+        if let Some(s) = place.secs {
+            right.push(clock(s));
+        }
+        // The latest call last, so a narrow row cuts it before the count and the time.
         match children.last() {
             Some(c) => right.push(clean(&c.title)),
             None => right.push("starting".into()),
@@ -540,8 +560,10 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     } else if let Some(t) = took {
         right.push(if t.as_millis() < 1000 {
             format!("{}ms", t.as_millis())
-        } else {
+        } else if t.as_secs() < 60 {
             format!("{:.1}s", t.as_secs_f64())
+        } else {
+            clock(t.as_secs())
         });
     }
     let title = clean(title);
@@ -597,6 +619,15 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
         }
     }
     lines
+}
+
+/// Seconds as a subagent's row shows them: `42s`, `3m 05s`.
+fn clock(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
 }
 
 /// `spans` in at most `width` columns: the span that crosses the edge is cut and the rest are left out.
@@ -1539,6 +1570,7 @@ mod tests {
             children: Vec::new(),
             subagent: false,
             sub_session: None,
+            started: None,
         }
     }
 
@@ -1565,6 +1597,7 @@ mod tests {
             children,
             subagent: true,
             sub_session: Some(format!("kid-{id}")),
+            started: None,
         }
     }
 
@@ -1595,6 +1628,34 @@ mod tests {
         assert_eq!(cache.update(&more, 60, false), [2, 1, 2, 2]);
         assert!(texts(&cache.drawn[1].lines)[0].starts_with("  ├ ✓"));
         assert!(texts(&cache.drawn[2].lines)[0].ends_with("starting"));
+
+        // A subagent waiting for a free place says so; a working one counts its time.
+        let mut waits = subagent("w", 0, ToolCallStatus::Pending);
+        let mut works = subagent("r", 2, ToolCallStatus::InProgress);
+        if let Entry::Tool { started, took, .. } = &mut works {
+            *started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(65));
+            *took = None;
+        }
+        if let Entry::Tool { took, .. } = &mut waits {
+            *took = None;
+        }
+        let mut c = DrawCache::default();
+        c.update(&[works, waits], 70, false);
+        let head = texts(&c.drawn[0].lines);
+        assert_eq!(
+            head[0],
+            "2 subagents · 1 working · 1 waiting · click one to see its work"
+        );
+        assert!(
+            head[1].ends_with("2 calls · 1m 05s · Read f2"),
+            "{}",
+            head[1]
+        );
+        let w = texts(&c.drawn[1].lines);
+        assert!(w[0].starts_with("  └ ◌ explore find w"), "{}", w[0]);
+        assert!(w[0].ends_with(" waiting"), "{}", w[0]);
+        assert_eq!(clock(59), "59s");
+        assert_eq!(clock(3600 + 5), "60m 05s");
 
         // A narrow screen cuts the rows rather than wrapping them.
         for width in [24, 12] {
