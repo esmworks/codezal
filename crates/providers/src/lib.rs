@@ -108,6 +108,9 @@ pub struct ModelRequest {
     pub items: Vec<Item>,
     pub tools: Vec<ToolSpec>,
     pub max_tokens: u32,
+    /// Names the conversation, so a provider that routes requests to caches by key sends a session's requests
+    /// to the same cache.
+    pub cache_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +252,19 @@ fn error_message(body: &str) -> String {
                 .and_then(|m| m.as_str().map(str::to_string))
         })
         .unwrap_or_else(|| body.chars().take(500).collect())
+}
+
+/// OpenAI's own API, as opposed to the many servers that speak its formats.
+pub(crate) fn is_openai(base_url: &str) -> bool {
+    base_url.contains("://api.openai.com")
+}
+
+/// `prompt_cache_key` for OpenAI: the session's cache key, within the 64 characters the API takes.
+pub(crate) fn openai_cache_key(req: &ModelRequest, base_url: &str) -> Option<String> {
+    if !is_openai(base_url) {
+        return None;
+    }
+    req.cache_key.as_ref().map(|k| k.chars().take(64).collect())
 }
 
 /// Joins a base URL and a path without doubling or dropping the slash.

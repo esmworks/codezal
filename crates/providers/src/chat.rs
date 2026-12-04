@@ -80,14 +80,61 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
     out
 }
 
-pub fn body(req: &ModelRequest) -> Value {
+/// Claude models behind OpenRouter's Chat Completions endpoint cache only what is marked, as on Anthropic's own
+/// API; other providers there cache on their own and some reject the extra field.
+fn wants_cache_marks(req: &ModelRequest, base_url: &str) -> bool {
+    base_url.contains("openrouter.ai") && req.model.starts_with("anthropic/")
+}
+
+/// Turns a message's text into one text part carrying `cache_control`, or marks the last part of an array.
+/// Returns false when the message has no content to mark (an assistant message with only tool calls).
+fn mark_message(m: &mut Value) -> bool {
+    let mark = json!({"type": "ephemeral"});
+    match &mut m["content"] {
+        Value::String(text) if !text.is_empty() => {
+            let text = std::mem::take(text);
+            m["content"] = json!([{"type": "text", "text": text, "cache_control": mark}]);
+            true
+        }
+        Value::Array(parts) => match parts.last_mut() {
+            Some(p) => {
+                p["cache_control"] = mark;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Marks the system prompt (which the tools render before) and the end of the conversation, as the Anthropic
+/// client does.
+fn add_cache_marks(messages: &mut [Value]) {
+    if let Some(system) = messages.first_mut().filter(|m| m["role"] == "system") {
+        mark_message(system);
+    }
+    for m in messages.iter_mut().skip(1).rev() {
+        if mark_message(m) {
+            break;
+        }
+    }
+}
+
+pub fn body(req: &ModelRequest, base_url: &str) -> Value {
+    let mut messages = messages(req);
+    if wants_cache_marks(req, base_url) {
+        add_cache_marks(&mut messages);
+    }
     let mut b = json!({
         "model": req.model,
-        "messages": messages(req),
+        "messages": messages,
         "stream": true,
         "stream_options": {"include_usage": true},
         "max_tokens": req.max_tokens,
     });
+    if let Some(key) = crate::openai_cache_key(req, base_url) {
+        b["prompt_cache_key"] = json!(key);
+    }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
             req.tools
@@ -227,7 +274,13 @@ impl ChatDecoder {
 impl Provider for ChatProvider {
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
         let url = crate::join(&self.cfg.base_url, "chat/completions");
-        let resp = post_json(&self.http, &url, &self.cfg.headers, &body(req)).await?;
+        let resp = post_json(
+            &self.http,
+            &url,
+            &self.cfg.headers,
+            &body(req, &self.cfg.base_url),
+        )
+        .await?;
         let events = sse::events(Box::pin(resp.bytes_stream()));
         let stream = futures::stream::unfold(
             (
@@ -279,7 +332,46 @@ mod tests {
             items,
             tools: vec![],
             max_tokens: 100,
+            cache_key: None,
         }
+    }
+
+    #[test]
+    fn caches_by_session_on_openai_and_marks_claude_on_openrouter() {
+        let mut r = req(vec![
+            Item::user_text("hi"),
+            Item::ToolCall {
+                call_id: "c".into(),
+                name: "bash".into(),
+                arguments: "{}".into(),
+            },
+        ]);
+        r.cache_key = Some("session-1".into());
+        let b = body(&r, "https://api.openai.com/v1");
+        assert_eq!(b["prompt_cache_key"], "session-1");
+        assert!(b["messages"][0].get("content").unwrap().is_string());
+        assert!(body(&r, "http://localhost:11434/v1")
+            .get("prompt_cache_key")
+            .is_none());
+
+        r.model = "anthropic/claude-sonnet".into();
+        let b = body(&r, "https://openrouter.ai/api/v1");
+        assert!(b.get("prompt_cache_key").is_none());
+        assert_eq!(b["messages"][0]["content"][0]["text"], "sys");
+        assert_eq!(
+            b["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        // The last message holds only a tool call, so the user message before it carries the mark.
+        assert!(b["messages"][2]["content"].is_null());
+        assert_eq!(
+            b["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        r.model = "openai/gpt-5".into();
+        let b = body(&r, "https://openrouter.ai/api/v1");
+        assert!(b["messages"][0]["content"].is_string());
     }
 
     #[test]
@@ -316,7 +408,10 @@ mod tests {
             description: "d".into(),
             parameters: json!({"type":"object"}),
         });
-        assert_eq!(body(&r)["tools"][0]["function"]["name"], "shell");
+        assert_eq!(
+            body(&r, "http://x")["tools"][0]["function"]["name"],
+            "shell"
+        );
     }
 
     #[test]

@@ -364,6 +364,7 @@ mod tests {
             ],
             tools: vec![],
             max_tokens: 10,
+            cache_key: None,
         };
         let m = messages(&req);
         assert_eq!(m.len(), 3);
@@ -393,6 +394,7 @@ mod tests {
             ],
             tools: vec![],
             max_tokens: 10,
+            cache_key: None,
         };
         let b = body(&req);
         assert_eq!(b["system"][0]["text"], "s");

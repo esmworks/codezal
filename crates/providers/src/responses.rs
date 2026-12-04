@@ -44,7 +44,7 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
         .collect()
 }
 
-pub fn body(req: &ModelRequest) -> Value {
+pub fn body(req: &ModelRequest, base_url: &str) -> Value {
     let mut b = json!({
         "model": req.model,
         "instructions": req.system,
@@ -53,6 +53,9 @@ pub fn body(req: &ModelRequest) -> Value {
         "store": false,
         "max_output_tokens": req.max_tokens,
     });
+    if let Some(key) = crate::openai_cache_key(req, base_url) {
+        b["prompt_cache_key"] = json!(key);
+    }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
             req.tools
@@ -173,7 +176,13 @@ impl ResponsesDecoder {
 impl Provider for ResponsesProvider {
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
         let url = crate::join(&self.cfg.base_url, "responses");
-        let resp = post_json(&self.http, &url, &self.cfg.headers, &body(req)).await?;
+        let resp = post_json(
+            &self.http,
+            &url,
+            &self.cfg.headers,
+            &body(req, &self.cfg.base_url),
+        )
+        .await?;
         let events = sse::events(Box::pin(resp.bytes_stream()));
         let stream = futures::stream::unfold(
             (
@@ -238,12 +247,13 @@ mod tests {
             ],
             tools: vec![],
             max_tokens: 10,
+            cache_key: None,
         };
         let i = input(&req);
         assert_eq!(i.len(), 3);
         assert_eq!(i[1]["type"], "function_call");
         assert_eq!(i[2]["type"], "function_call_output");
-        assert_eq!(body(&req)["store"], false);
+        assert_eq!(body(&req, "http://x")["store"], false);
     }
 
     #[test]

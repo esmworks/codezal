@@ -326,6 +326,7 @@ impl Session {
                 items: self.state.lock().await.items.clone(),
                 tools: registry.specs(),
                 max_tokens: eng.config.max_output_tokens,
+                cache_key: Some(self.id.clone()),
             };
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
@@ -684,6 +685,7 @@ impl Session {
             // The history may hold tool calls; some APIs reject those without the tool definitions.
             tools: self.registry().specs(),
             max_tokens: 4096,
+            cache_key: Some(self.id.clone()),
         };
         let summary = tokio::select! {
             s = collect_text(provider.as_ref(), &req) => s,
