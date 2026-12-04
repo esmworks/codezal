@@ -528,11 +528,24 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
 
+    /// Set to skip the tests that need git where it is not installed.
+    const SKIP: &str = "CODEZAL_SKIP_GIT_TESTS";
+
+    /// Whether git can run the test. Without it the test fails, since a skipped test passes in silence and would
+    /// look as if it ran; with CODEZAL_SKIP_GIT_TESTS set it is skipped instead.
     fn git_present() -> bool {
-        std::process::Command::new("git")
+        let found = std::process::Command::new("git")
             .arg("--version")
             .output()
-            .is_ok_and(|o| o.status.success())
+            .is_ok_and(|o| o.status.success());
+        if found {
+            return true;
+        }
+        if std::env::var_os(SKIP).is_some() {
+            eprintln!("git not found and {SKIP} is set; skipping");
+            return false;
+        }
+        panic!("git not found: snapshots are kept in a git store. Install it, or set {SKIP}=1 to skip.");
     }
 
     fn write(path: &Path, text: &str) {
@@ -566,7 +579,6 @@ mod tests {
     #[tokio::test]
     async fn puts_the_folder_back_and_can_undo_that() {
         if !git_present() {
-            eprintln!("git not found; skipping");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
