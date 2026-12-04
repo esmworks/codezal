@@ -39,12 +39,30 @@ pub enum Entry {
         output: String,
         /// How long the call ran, when it ran in this TUI (not for a replayed session).
         took: Option<Duration>,
+        /// A subagent's own tool calls, shown inside its call rather than as calls of their own.
+        children: Vec<SubCall>,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript.
     Banner,
     Info(String),
     Error(String),
+}
+
+/// One tool call of a subagent.
+#[derive(Clone, PartialEq)]
+pub struct SubCall {
+    pub id: String,
+    pub title: String,
+    pub status: ToolCallStatus,
+}
+
+/// The call a subagent's tool call belongs to, which the agent names in `_meta`.
+fn parent_call(meta: Option<&Value>) -> Option<String> {
+    meta?
+        .pointer("/codezal/parentToolCallId")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Text being selected with the mouse, in screen cells: where the drag started and where it is now.
@@ -982,6 +1000,29 @@ impl App {
                     } => {
                         self.entries.push(Entry::User(text));
                     }
+                    SessionUpdate::ToolCall(t) if parent_call(t.meta.as_ref()).is_some() => {
+                        let parent = parent_call(t.meta.as_ref()).unwrap_or_default();
+                        if let Some(Entry::Tool { children, .. }) = self.tool_mut(&parent) {
+                            children.push(SubCall {
+                                id: t.tool_call_id,
+                                title: t.title,
+                                status: t.status.unwrap_or(ToolCallStatus::Pending),
+                            });
+                        }
+                    }
+                    SessionUpdate::ToolCallUpdate(u) if parent_call(u.meta.as_ref()).is_some() => {
+                        let parent = parent_call(u.meta.as_ref()).unwrap_or_default();
+                        if let Some(Entry::Tool { children, .. }) = self.tool_mut(&parent) {
+                            if let Some(c) = children.iter_mut().find(|c| c.id == u.tool_call_id) {
+                                if let Some(s) = u.status {
+                                    c.status = s;
+                                }
+                                if let Some(t) = u.title {
+                                    c.title = t;
+                                }
+                            }
+                        }
+                    }
                     SessionUpdate::ToolCall(t) => {
                         if self.busy {
                             self.tool_started
@@ -995,6 +1036,7 @@ impl App {
                             status: t.status.unwrap_or(ToolCallStatus::Pending),
                             output: String::new(),
                             took: None,
+                            children: Vec::new(),
                         })
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
@@ -1091,11 +1133,17 @@ fn permission_answer(options: &[PermissionOption], kind: &str) -> Option<Permiss
 /// Exposed for the view.
 impl Permission {
     pub fn title(&self) -> String {
-        self.request
-            .tool_call
+        let call = &self.request.tool_call;
+        let title = call
             .title
             .clone()
-            .unwrap_or_else(|| self.request.tool_call.tool_call_id.clone())
+            .unwrap_or_else(|| call.tool_call_id.clone());
+        // A subagent's question: say so, since its call is not on screen as a call of its own.
+        if parent_call(call.meta.as_ref()).is_some() {
+            format!("{title} (subagent)")
+        } else {
+            title
+        }
     }
 
     pub fn option(&self, kind: &str) -> Option<&PermissionOption> {

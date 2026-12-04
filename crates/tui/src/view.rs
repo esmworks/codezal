@@ -277,6 +277,7 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         status,
         output,
         took,
+        children,
         ..
     } = e
     else {
@@ -308,6 +309,7 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         head.push(Span::styled(detail.clone(), dim));
     }
     let mut lines = vec![Line::from(head)];
+    lines.extend(subagent_lines(children, *status, expanded));
 
     let output = clean(output);
     let out: Vec<&str> = output.lines().collect();
@@ -349,6 +351,52 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
             format!("Took {:.1}s", t.as_secs_f64())
         };
         lines.push(Line::styled(took, dim));
+    }
+    lines
+}
+
+/// Most of a running subagent's calls shown under its title; the earlier ones are counted.
+const SUBAGENT_RECENT: usize = 3;
+
+/// A subagent's own calls under its call: the last few while it works, a count once it is done, all of them with
+/// Ctrl+O.
+fn subagent_lines(
+    children: &[crate::app::SubCall],
+    status: ToolCallStatus,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    if children.is_empty() {
+        return Vec::new();
+    }
+    let dim = Style::default().fg(Color::DarkGray);
+    let running = matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
+    if !running && !expanded {
+        let n = children.len();
+        let calls = if n == 1 { "call" } else { "calls" };
+        return vec![Line::styled(format!("  ⎿ {n} tool {calls}"), dim)];
+    }
+    let skip = if expanded {
+        0
+    } else {
+        children.len().saturating_sub(SUBAGENT_RECENT)
+    };
+    let mut lines = Vec::new();
+    if skip > 0 {
+        lines.push(Line::styled(format!("  ⎿ … {skip} earlier"), dim));
+    }
+    for c in &children[skip..] {
+        let mark = match c.status {
+            ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                Span::styled("◐ ", Style::default().fg(Color::Yellow))
+            }
+            ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
+            ToolCallStatus::Completed => Span::styled("✓ ", dim),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  ⎿ ", dim),
+            mark,
+            Span::raw(clean(&c.title)),
+        ]));
     }
     lines
 }
@@ -842,7 +890,51 @@ mod tests {
             status,
             output: output.into(),
             took: Some(std::time::Duration::from_millis(1234)),
+            children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_subagent_shows_its_latest_calls_while_it_works_and_a_count_after() {
+        let call = |i: usize, status| crate::app::SubCall {
+            id: format!("p/{i}"),
+            title: format!("Read f{i}"),
+            status,
+        };
+        let mut children: Vec<_> = (1..=4)
+            .map(|i| call(i, ToolCallStatus::Completed))
+            .collect();
+        children.push(call(5, ToolCallStatus::InProgress));
+        let mut e = tool(
+            ToolKind::Other,
+            "explore · find it",
+            "",
+            ToolCallStatus::InProgress,
+        );
+        if let Entry::Tool { children: c, .. } = &mut e {
+            *c = children;
+        }
+        let t = texts(&tool_lines(&e, false));
+        assert_eq!(t[1], "  ⎿ … 2 earlier");
+        assert_eq!(
+            &t[2..5],
+            ["  ⎿ ✓ Read f3", "  ⎿ ✓ Read f4", "  ⎿ ◐ Read f5"]
+        );
+
+        if let Entry::Tool { status, output, .. } = &mut e {
+            *status = ToolCallStatus::Completed;
+            *output = "found".into();
+        }
+        let t = texts(&tool_lines(&e, false));
+        assert_eq!(t[1], "  ⎿ 5 tool calls");
+        assert!(t.contains(&"found".to_string()));
+        assert_eq!(
+            texts(&tool_lines(&e, true))
+                .iter()
+                .filter(|l| l.contains("Read f"))
+                .count(),
+            5
+        );
     }
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {

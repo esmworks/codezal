@@ -118,6 +118,31 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
   directly; `disable-model-invocation: true` keeps a skill for that use only.
 - **Long sessions** are summarised when the context passes 80% of the window; the current turn stays as it is.
+- **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
+  own and returns only its final answer: a long search stays out of the main conversation, and several subagent
+  calls in one response run at the same time (four at once). A subagent starts with an empty history and the
+  normal system prompt plus its agent's instructions; it has the session's tools except `subagent`, asks in the
+  session's mode, and stops when you press Esc. The answer ends with the subagent's `session_id`, which the model
+  can pass to continue it. Its tool calls appear inside its call in the TUI (all of them with Ctrl+O), and its
+  permission questions are asked one at a time. Its session is saved but not listed.
+
+  Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
+  Markdown files under `.agents/agents/` or `.claude/agents/` (from the working folder up to the repository root)
+  or `~/.codezal/agents/`, `~/.agents/agents/` and `~/.claude/agents/`, nearest first:
+
+  ```markdown
+  ---
+  name: reviewer
+  description: Reviews a change for bugs. Give it the diff or the files.
+  tools: read, grep, find, bash
+  model: inherit
+  ---
+  You review code. Report only problems that would block a merge, each with file and line.
+  ```
+
+  `description` is required. `tools` (all tools when left out) also takes the names other agents' definition
+  files use, such as `Read`, `Glob` or `Bash`. `model` is used when it is the default model or listed in
+  `models`; otherwise the session's model is. A file can replace a built-in agent by taking its name.
 - **MCP.** Servers listed under `mcpServers` in `~/.codezal/config.json` join every session, in the TUI, in
   `codezal exec` and in editors; an ACP client can name more in `session/new`, and its own wins when a name is taken
   twice. Their tools appear as `mcp__<server>__<tool>`. A server is a program to start or a streamable HTTP
