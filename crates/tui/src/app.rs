@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
-    method, ContentBlock, PermissionOutcome, PlanEntry, RequestPermissionRequest,
+    method, ContentBlock, PermissionOption, PermissionOutcome, PlanEntry, RequestPermissionRequest,
     RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
@@ -512,20 +512,16 @@ impl App {
     }
 
     fn answer_permission(&mut self, kind: &str) {
-        let Some(p) = self.permission.take() else {
+        let Some(outcome) = self
+            .permission
+            .as_ref()
+            .and_then(|p| permission_answer(&p.request.options, kind))
+        else {
             return;
         };
-        let option = p
-            .request
-            .options
-            .iter()
-            .find(|o| o.kind == kind)
-            .map(|o| o.option_id.clone());
-        let outcome = match option {
-            Some(option_id) => PermissionOutcome::Selected { option_id },
-            None => PermissionOutcome::Cancelled,
-        };
-        let _ = p.reply.send(RequestPermissionResponse { outcome });
+        if let Some(p) = self.permission.take() {
+            let _ = p.reply.send(RequestPermissionResponse { outcome });
+        }
     }
 
     async fn on_term(&mut self, ev: TermEvent) {
@@ -919,6 +915,18 @@ impl App {
     }
 }
 
+/// The answer for the option of this kind. A key for an option the agent did not offer (no "always" for a
+/// command it cannot remember) gives none, rather than turning into a refusal; declining always answers.
+fn permission_answer(options: &[PermissionOption], kind: &str) -> Option<PermissionOutcome> {
+    match options.iter().find(|o| o.kind == kind) {
+        Some(o) => Some(PermissionOutcome::Selected {
+            option_id: o.option_id.clone(),
+        }),
+        None if kind == "reject_once" => Some(PermissionOutcome::Cancelled),
+        None => None,
+    }
+}
+
 /// Exposed for the view.
 impl Permission {
     pub fn title(&self) -> String {
@@ -927,5 +935,42 @@ impl Permission {
             .title
             .clone()
             .unwrap_or_else(|| self.request.tool_call.tool_call_id.clone())
+    }
+
+    pub fn option(&self, kind: &str) -> Option<&PermissionOption> {
+        self.request.options.iter().find(|o| o.kind == kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option(id: &str, kind: &str) -> PermissionOption {
+        PermissionOption {
+            option_id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+        }
+    }
+
+    #[test]
+    fn a_key_for_an_option_not_offered_does_nothing() {
+        let without_always = [
+            option("allow", "allow_once"),
+            option("reject", "reject_once"),
+        ];
+        assert_eq!(permission_answer(&without_always, "allow_always"), None);
+        assert_eq!(
+            permission_answer(&without_always, "allow_once"),
+            Some(PermissionOutcome::Selected {
+                option_id: "allow".into()
+            })
+        );
+        let only_allow = [option("allow", "allow_once")];
+        assert_eq!(
+            permission_answer(&only_allow, "reject_once"),
+            Some(PermissionOutcome::Cancelled)
+        );
     }
 }

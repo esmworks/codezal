@@ -13,7 +13,7 @@ use codezal_protocol::acp::{PlanEntry, ToolCallLocation, ToolKind};
 use codezal_providers::ToolSpec;
 use serde_json::{json, Value};
 
-use crate::{FileDiff, Tool, ToolContext, ToolOutput};
+use crate::{Approval, FileDiff, Tool, ToolContext, ToolOutput};
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -129,6 +129,11 @@ impl Tool for BashTool {
             .chars()
             .take(200)
             .collect()
+    }
+    fn approval(&self, args: &Value) -> Approval {
+        str_arg(args, "command")
+            .and_then(crate::command::split)
+            .map_or(Approval::Once, Approval::Commands)
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {

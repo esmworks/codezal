@@ -20,7 +20,8 @@ use codezal_protocol::{
 };
 use codezal_providers::{FinishReason, Item, ModelEvent, ModelRequest, Part, ProviderError};
 use codezal_store::Record;
-use codezal_tools::{parse_args, Registry, Tool, ToolContext, ToolOutput};
+use codezal_tools::command::{self, Rule};
+use codezal_tools::{parse_args, Approval, Registry, Tool, ToolContext, ToolOutput};
 use futures::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -54,10 +55,80 @@ pub struct State {
     pub mode: String,
     /// Tools the user allowed for the rest of the session.
     pub always_allow: HashSet<String>,
+    /// Shell commands the user allowed for the rest of the session, by their first words.
+    pub allowed_commands: Vec<Rule>,
     /// Tokens of the last model call (input plus output), which is what the next call starts from.
     pub context_tokens: u64,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
+}
+
+/// What answering "always allow" remembers.
+#[derive(Debug, PartialEq)]
+enum Remember {
+    Tool,
+    Commands(Vec<Rule>),
+}
+
+impl Remember {
+    /// What "always" would remember for a call, or `None` when it is not offered.
+    fn offer(approval: &Approval) -> Option<Remember> {
+        match approval {
+            Approval::Tool => Some(Remember::Tool),
+            Approval::Commands(commands) => commands
+                .iter()
+                .map(|cmd| command::rule(cmd))
+                .collect::<Option<Vec<_>>>()
+                .map(Remember::Commands),
+            Approval::Once => None,
+        }
+    }
+
+    /// The option's label, naming the rules so the user sees what they allow.
+    fn option_name(&self) -> String {
+        match self {
+            Remember::Tool => "Always allow".into(),
+            Remember::Commands(rules) => format!(
+                "Always allow {}",
+                rules
+                    .iter()
+                    .map(|r| format!("`{r}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+impl State {
+    /// Whether an earlier "always" covers this call.
+    fn allows(&self, tool: &str, approval: &Approval) -> bool {
+        match approval {
+            Approval::Tool => self.always_allow.contains(tool),
+            Approval::Commands(commands) => {
+                !commands.is_empty()
+                    && commands
+                        .iter()
+                        .all(|cmd| self.allowed_commands.iter().any(|r| r.covers(cmd)))
+            }
+            Approval::Once => false,
+        }
+    }
+
+    fn remember(&mut self, tool: &str, what: Remember) {
+        match what {
+            Remember::Tool => {
+                self.always_allow.insert(tool.to_string());
+            }
+            Remember::Commands(rules) => {
+                for r in rules {
+                    if !self.allowed_commands.contains(&r) {
+                        self.allowed_commands.push(r);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub struct Session {
@@ -110,6 +181,7 @@ impl Session {
                 model: None,
                 mode,
                 always_allow: HashSet::new(),
+                allowed_commands: Vec::new(),
                 context_tokens: 0,
                 nested_instructions: HashSet::new(),
             }),
@@ -596,15 +668,24 @@ impl Session {
             Ok(a) => a,
             Err(e) => return ToolOutput::error(e),
         };
+        let approval = tool.approval(&args);
         let (mode, allowed) = {
             let st = self.state.lock().await;
-            (st.mode.clone(), st.always_allow.contains(&c.name))
+            (st.mode.clone(), st.allows(&c.name, &approval))
         };
         if mode == MODE_ASK && tool.needs_permission() && !allowed {
-            match self.ask(client, tool.as_ref(), c, &args, cancel).await {
+            let offer = Remember::offer(&approval);
+            let always = offer.as_ref().map(Remember::option_name);
+            match self
+                .ask(client, tool.as_ref(), c, &args, always, cancel)
+                .await
+            {
                 Permission::Allow => {}
                 Permission::AllowAlways => {
-                    self.state.lock().await.always_allow.insert(c.name.clone());
+                    // A client may answer "always" where it was not offered; that is a single allow.
+                    if let Some(offer) = offer {
+                        self.state.lock().await.remember(&c.name, offer);
+                    }
                 }
                 Permission::Reject => return ToolOutput::error(REJECTED_RESULT),
                 Permission::Cancelled => return ToolOutput::error(CANCELLED_RESULT),
@@ -646,6 +727,7 @@ impl Session {
         tool: &dyn Tool,
         c: &ToolCallItem,
         args: &Value,
+        always: Option<String>,
         cancel: &CancellationToken,
     ) -> Permission {
         let req = RequestPermissionRequest {
@@ -659,23 +741,26 @@ impl Session {
                 raw_input: Some(args.clone()),
                 ..Default::default()
             },
-            options: vec![
-                PermissionOption {
+            options: [
+                Some(PermissionOption {
                     option_id: "allow".into(),
                     name: "Allow".into(),
                     kind: "allow_once".into(),
-                },
-                PermissionOption {
+                }),
+                always.map(|name| PermissionOption {
                     option_id: "allow-always".into(),
-                    name: "Always allow".into(),
+                    name,
                     kind: "allow_always".into(),
-                },
-                PermissionOption {
+                }),
+                Some(PermissionOption {
                     option_id: "reject".into(),
                     name: "Reject".into(),
                     kind: "reject_once".into(),
-                },
-            ],
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         };
         let resp = tokio::select! {
             r = client.request_permission(req) => r,
@@ -819,4 +904,63 @@ async fn collect_text(
         }
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State {
+            items: vec![],
+            title: None,
+            model: None,
+            mode: MODE_ASK.into(),
+            always_allow: HashSet::new(),
+            allowed_commands: vec![],
+            context_tokens: 0,
+            nested_instructions: HashSet::new(),
+        }
+    }
+
+    fn bash(command: &str) -> Approval {
+        command::split(command).map_or(Approval::Once, Approval::Commands)
+    }
+
+    #[test]
+    fn always_on_a_command_allows_that_command_only() {
+        let mut st = state();
+        let offer = Remember::offer(&bash("git push origin main")).unwrap();
+        assert_eq!(offer.option_name(), "Always allow `git push *`");
+        st.remember("bash", offer);
+        assert!(st.allows("bash", &bash("git push --force")));
+        assert!(!st.allows("bash", &bash("git pull")));
+        assert!(!st.allows("bash", &bash("git push && rm -rf x")));
+        assert!(!st.allows("bash", &bash("git push $(rm -rf x)")));
+        assert!(!st.always_allow.contains("bash"));
+    }
+
+    #[test]
+    fn commands_it_cannot_read_are_never_remembered() {
+        let mut st = state();
+        assert_eq!(Remember::offer(&bash("sudo rm -rf /")), None);
+        assert_eq!(Remember::offer(&bash("echo $(id)")), None);
+        assert_eq!(Remember::offer(&bash("ls && sudo rm x")), None);
+        st.remember(
+            "bash",
+            Remember::offer(&bash("cargo build && cargo test")).unwrap(),
+        );
+        assert!(st.allows("bash", &bash("cargo test -p x; cargo build")));
+        assert!(!st.allows("bash", &bash("cargo build && sudo ls")));
+    }
+
+    #[test]
+    fn other_tools_are_remembered_whole() {
+        let mut st = state();
+        st.remember("edit", Remember::offer(&Approval::Tool).unwrap());
+        assert!(st.allows("edit", &Approval::Tool));
+        assert!(!st.allows("write", &Approval::Tool));
+        assert!(!st.allows("edit", &Approval::Once));
+        assert!(!st.allows("bash", &Approval::Commands(vec![])));
+    }
 }

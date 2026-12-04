@@ -5,6 +5,7 @@
 //! (a diff, file locations, a plan).
 
 pub mod builtin;
+pub mod command;
 pub mod mcp;
 pub mod search;
 
@@ -75,6 +76,18 @@ impl ToolOutput {
     }
 }
 
+/// The reach of an "always allow" answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Approval {
+    /// Every later call of the tool in the session.
+    Tool,
+    /// A shell command's simple commands, as [`command::split`] gives them: "always" remembers a
+    /// [`command::Rule`] for each.
+    Commands(Vec<Vec<String>>),
+    /// Nothing: the call is asked about every time.
+    Once,
+}
+
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
@@ -85,6 +98,10 @@ pub trait Tool: Send + Sync {
     fn title(&self, args: &Value) -> String;
     fn locations(&self, _args: &Value, _ctx_cwd: &Path) -> Vec<ToolCallLocation> {
         Vec::new()
+    }
+    /// What answering "always allow" to this call would cover.
+    fn approval(&self, _args: &Value) -> Approval {
+        Approval::Tool
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput;
 }

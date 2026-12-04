@@ -78,7 +78,13 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   do Claude models on OpenRouter; OpenAI requests carry the session id as `prompt_cache_key` so a session's turns
   reach the same cache. The TUI's status line shows how much input came from the cache.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
-  MCP tool calls; a declined call fails and the model carries on.
+  MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
+  or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the
+  question shows: `git push origin main` gives `git push *`, `ls -la` gives `ls *`, and `cargo build && cargo test`
+  needs both `cargo build *` and `cargo test *`. A command whose words may not say what it runs is asked about
+  every time and is never offered "always": substitutions such as `$(...)`, subshells, heredocs, redirects into
+  files, variables or assignments in front of the program, and programs that run another command (`sudo`, `env`,
+  `xargs`, `sh -c`, `find`).
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
   headers stay in memory. A session that stopped while a tool ran gets a placeholder result for that call when it
   is opened again.

@@ -329,7 +329,8 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     let input_lines = app.input.split('\n').count().clamp(1, 6) as u16;
-    let permission_height = if app.permission.is_some() { 3 } else { 0 };
+    // The question and, on its own line so a long command cannot push it out of sight, what each key does.
+    let permission_height = if app.permission.is_some() { 4 } else { 0 };
     let [main, perm, input, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(permission_height),
@@ -361,14 +362,15 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     if let Some(p) = &app.permission {
-        let text = Line::from(vec![
-            Span::styled("Allow ", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw(p.title()),
-            Span::styled(
-                "?  y yes · a always · n no",
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]);
+        let keys = permission_keys(p.option("allow_always").map(|o| o.name.as_str()));
+        let text = vec![
+            Line::from(vec![
+                Span::styled("Allow ", Style::default().add_modifier(Modifier::BOLD)),
+                Span::raw(p.title()),
+                Span::raw("?"),
+            ]),
+            Line::from(Span::styled(keys, Style::default().fg(Color::DarkGray))),
+        ];
         f.render_widget(
             Paragraph::new(text).block(
                 Block::default()
@@ -514,9 +516,37 @@ fn fit_path(path: &str, width: usize) -> String {
     format!("…{tail}")
 }
 
+/// The keys under a permission question. The "always" option names what it would allow (`git push *`), which
+/// is not always the whole tool, and is left out when the agent offers none.
+fn permission_keys(always: Option<&str>) -> String {
+    match always {
+        Some(name) => {
+            let what = name
+                .strip_prefix("Always allow")
+                .map(|rest| format!("always{rest}"))
+                .unwrap_or_else(|| name.to_string());
+            format!("y yes · a {what} · n no")
+        }
+        None => "y yes · n no".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_keys_say_what_always_allows() {
+        assert_eq!(
+            permission_keys(Some("Always allow `git push *`")),
+            "y yes · a always `git push *` · n no"
+        );
+        assert_eq!(
+            permission_keys(Some("Always allow")),
+            "y yes · a always · n no"
+        );
+        assert_eq!(permission_keys(None), "y yes · n no");
+    }
 
     #[test]
     fn the_banner_puts_the_version_and_help_beside_the_logo() {
