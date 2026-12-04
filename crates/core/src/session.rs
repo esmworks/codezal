@@ -147,6 +147,8 @@ pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
 /// Most of the newest history compaction keeps as it is; the rest is summarised.
 const KEEP_RECENT_TOKENS: u64 = 20_000;
+/// Summary requests sent before compaction gives up, each with half the history of the one before.
+const SUMMARY_ATTEMPTS: u32 = 3;
 
 const COMPACT_PROMPT: &str = "Summarise the conversation so far for yourself, so that work can continue from the \
 summary alone. Keep: the user's goals and constraints, decisions made and why, files and commands involved, what \
@@ -833,28 +835,41 @@ impl Session {
         let Some(split) = crate::compact::split_point(&items, keep) else {
             return false;
         };
-        let mut old = crate::compact::summary_input(&items[..split], (window as usize) * 6 / 10);
-        old.push(Item::user_text(COMPACT_PROMPT));
-        let req = ModelRequest {
-            model: model.into(),
-            system: "You write summaries of coding sessions.".into(),
-            items: old,
-            // The history may hold tool calls; some APIs reject those without the tool definitions.
-            tools: self.registry().specs(),
-            max_tokens: 4096,
-            cache_key: Some(self.id.clone()),
-            effort: None,
-        };
-        let summary = tokio::select! {
-            s = collect_text(provider.as_ref(), &req) => s,
-            _ = cancel.cancelled() => return false,
-        };
-        let summary = match summary {
-            Ok(s) if !s.trim().is_empty() => s,
-            Ok(_) => return false,
-            Err(e) => {
-                tracing::warn!("compaction failed: {e}");
-                return false;
+        // The summary request carries the summarised part, which can itself be too long when the configured
+        // window is larger than the model's real one; then it is sent again with half the room, a few times.
+        let mut budget = (window as usize) * 6 / 10;
+        let mut attempts = 0;
+        let summary = loop {
+            attempts += 1;
+            let mut old = crate::compact::summary_input(&items[..split], budget);
+            old.push(Item::user_text(COMPACT_PROMPT));
+            let req = ModelRequest {
+                model: model.into(),
+                system: "You write summaries of coding sessions.".into(),
+                items: old,
+                // The history may hold tool calls; some APIs reject those without the tool definitions.
+                tools: self.registry().specs(),
+                max_tokens: 4096,
+                cache_key: Some(self.id.clone()),
+                effort: None,
+            };
+            let summary = tokio::select! {
+                s = collect_text(provider.as_ref(), &req) => s,
+                _ = cancel.cancelled() => return false,
+            };
+            match summary {
+                Ok(s) if !s.trim().is_empty() => break s,
+                Ok(_) => return false,
+                Err(e) if e.is_context_overflow() && attempts < SUMMARY_ATTEMPTS => {
+                    tracing::warn!(
+                        "the summary request was too long; retrying with less of the history"
+                    );
+                    budget /= 2;
+                }
+                Err(e) => {
+                    tracing::warn!("compaction failed: {e}");
+                    return false;
+                }
             }
         };
         let mut new_items = vec![Item::Summary { text: summary }];

@@ -124,6 +124,19 @@ pub fn summary_input(items: &[Item], budget_tokens: usize) -> Vec<Item> {
                 is_error: *is_error,
                 images: Vec::new(),
             },
+            // A whole file written or a long edit is as large as a long output.
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } if arguments.len() > SUMMARY_RESULT_CHARS => Item::ToolCall {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                arguments: serde_json::json!({
+                    "shortenedForTheSummary": arguments.chars().take(SUMMARY_RESULT_CHARS).collect::<String>()
+                })
+                .to_string(),
+            },
             Item::User { content } => Item::User {
                 content: content
                     .iter()
@@ -273,6 +286,17 @@ mod tests {
             panic!()
         };
         assert!(output.len() < 2200 && output.contains("more characters not shown"));
+
+        let long_call = vec![Item::ToolCall {
+            call_id: "w".into(),
+            name: "write".into(),
+            arguments: format!("{{\"content\":\"{}\"}}", "y".repeat(50_000)),
+        }];
+        let Item::ToolCall { arguments, .. } = &summary_input(&long_call, 1_000_000)[0] else {
+            panic!()
+        };
+        assert!(arguments.len() < 2200, "{}", arguments.len());
+        assert!(serde_json::from_str::<serde_json::Value>(arguments).is_ok());
 
         let out = summary_input(&items, 10);
         assert!(matches!(out[0], Item::Summary { .. }), "{out:?}");
