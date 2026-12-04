@@ -1055,7 +1055,9 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 60, 20));
         let main = Rect::new(0, 0, 60, 16);
         let input = Rect::new(0, 16, 60, 3);
-        draw_menu(&mut buf, main, input, &items, 10, 3);
+        // The first of the agent's commands, after the built-in ones.
+        let first_skill = crate::slash::BUILT_IN.len();
+        draw_menu(&mut buf, main, input, &items, first_skill, first_skill - 7);
         let row = |y: u16| -> String {
             (0..60)
                 .map(|x| buf[(x, y)].symbol().to_string())
@@ -1064,7 +1066,7 @@ mod tests {
                 .to_string()
         };
         // Eight rows and a count, ending on the row above the input.
-        assert_eq!(row(15), format!("   (11/{})", items.len()));
+        assert_eq!(row(15), format!("   ({}/{})", first_skill + 1, items.len()));
         assert!(row(14).starts_with(" › /skill:s0"), "{}", row(14));
         assert!(row(7).starts_with("   /model"), "{}", row(7));
         assert_eq!(row(6), "");
