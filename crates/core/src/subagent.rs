@@ -361,9 +361,12 @@ impl Session {
         })?)?;
         let mut items = data.items;
         codezal_providers::history::close_dangling_calls(&mut items);
-        Ok(self
+        let child = self
             .make_child(eng, data.id, items, data.title, agent)
-            .await)
+            .await;
+        // Its own total goes on from what it had, as the parent's does when it is loaded.
+        child.state.lock().await.spent = data.spent;
+        Ok(child)
     }
 
     /// Runs a `subagent` call: sets up or finds the subagent, runs its turn and returns its last answer.

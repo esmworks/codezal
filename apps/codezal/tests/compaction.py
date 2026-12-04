@@ -89,7 +89,7 @@ subprocess.run(["git", "init", "-q", project], check=True)
 # About 3000 tokens, well over the 2000 from which a 4000-token window compacts.
 open(os.path.join(project, "big.txt"), "w").write("line of the big file\n" * 600)
 json.dump({"model": "m", "defaultMode": "full-access", "contextWindow": 4000, "maxOutputTokens": 1000,
-           "compaction": {"keepRecentTokens": 300},
+           "compaction": {"keepRecentTokens": 300}, "prices": {"m": {"input": 10, "output": 100}},
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(home, "config.json"), "w"))
 
@@ -183,4 +183,8 @@ check(s.get("changed_files") == ["gen.txt"], f"summary on disk: {s}")
 # The first turn was answered before /compact, so its request is not carried as one still being worked on.
 check("request" not in s, f"summary on disk: {s}")
 check("/compact" not in session, "the /compact request went into the history")
+# What every call cost, the summaries' included, outlives the file being written anew; each call is 100 tokens in
+# and 10 out.
+spent = [i["usd"] for i in items if i.get("type") == "spent"]
+check(spent and abs(spent[-1] - len(REQUESTS) * 0.002) < 1e-9, f"cost on disk: {spent}, calls: {len(REQUESTS)}")
 print("ok")

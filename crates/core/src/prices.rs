@@ -97,18 +97,32 @@ pub struct PriceFile {
 }
 
 impl PriceFile {
-    /// The prices of `providers` in models.dev's list, which is a map of providers, each with a map of `models`
-    /// that may have a `cost`.
+    /// The prices of `providers`, each an id with the address codezal sends requests to, in models.dev's list,
+    /// which is a map of providers, each with its `api` address and a map of `models` that may have a `cost`.
+    /// A provider is found there by its address before its id: one company's plans can share an id-like name and
+    /// differ in price, as a subscription's endpoint does from the metered one.
     pub fn from_models_dev(
         api: &Value,
-        providers: &[&str],
+        providers: &[(&str, &str)],
         source: &str,
         fetched: &str,
     ) -> PriceFile {
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
         let mut out = BTreeMap::new();
-        for &id in providers {
-            let Some(models) = api
-                .pointer(&format!("/{id}/models"))
+        for &(id, base_url) in providers {
+            let entry = api
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(_, p)| p)
+                .find(|p| {
+                    p.get("api")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| same(a, base_url))
+                })
+                .or_else(|| api.get(id));
+            let Some(models) = entry
+                .and_then(|p| p.get("models"))
                 .and_then(Value::as_object)
             else {
                 continue;
@@ -268,9 +282,9 @@ pub async fn update(from: &str, out: &Path) -> Result<Updated> {
             .with_context(|| format!("reading {from}"))?
     };
     let api: Value = serde_json::from_str(&text).with_context(|| format!("reading {from}"))?;
-    let ids: Vec<&str> = KNOWN.iter().map(|k| k.id).collect();
+    let providers: Vec<(&str, &str)> = KNOWN.iter().map(|k| (k.id, k.base_url)).collect();
     let fetched = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let file = PriceFile::from_models_dev(&api, &ids, from, &fetched);
+    let file = PriceFile::from_models_dev(&api, &providers, from, &fetched);
     if file.count() == 0 {
         bail!("{from} has no prices for the providers codezal knows");
     }
@@ -329,7 +343,12 @@ mod tests {
             "old": {"cost": {"input": 1, "output": 2, "context_over_200k": {"input": 2, "output": 4}}},
             "free": {"name": "no cost given"}
         }}, "elsewhere": {"models": {"x": {"cost": {"input": 1, "output": 1}}}}});
-        let f = PriceFile::from_models_dev(&api, &["anthropic", "missing"], "test", "2026-12-04");
+        let f = PriceFile::from_models_dev(
+            &api,
+            &[("anthropic", "https://a"), ("missing", "https://m")],
+            "test",
+            "2026-12-04",
+        );
         assert_eq!(f.providers.len(), 1);
         let models = &f.providers["anthropic"];
         assert_eq!(models.len(), 2, "{models:?}");
@@ -344,6 +363,25 @@ mod tests {
         assert!((at(100_000) - (0.01 + 0.5)).abs() < 1e-9, "{}", at(100_000));
         assert!((at(100_001) - (100_001.0 * 0.5 / 1e6 + 2.5)).abs() < 1e-9);
         assert_eq!(models["old"].tiers[0].above, 200_000);
+    }
+
+    #[test]
+    fn a_provider_is_found_by_its_address_before_its_id() {
+        let api = json!({
+            "plan": {"api": "https://x.example/coding/v4/", "models": {"m": {"cost": {"input": 0, "output": 0}}}},
+            "x": {"api": "https://x.example/v4", "models": {"m": {"cost": {"input": 1, "output": 3}}}}
+        });
+        let f = PriceFile::from_models_dev(
+            &api,
+            &[
+                ("x", "https://x.example/coding/v4"),
+                ("other", "https://x.example/v4"),
+            ],
+            "test",
+            "2026-12-04",
+        );
+        assert_eq!(f.providers["x"]["m"].rates.output, 0.0);
+        assert_eq!(f.providers["other"]["m"].rates.output, 3.0);
     }
 
     #[test]
