@@ -408,7 +408,13 @@ pub async fn run(opts: Options) -> Result<()> {
                         break;
                     }
                 },
-                Some(d) = done_rx.recv() => app.on_done(d),
+                Some(d) = done_rx.recv() => {
+                    // What the agent sent before answering is read first: a turn's last words come before its end.
+                    while let Ok(ev) = events.try_recv() {
+                        app.on_agent(ev);
+                    }
+                    app.on_done(d);
+                }
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
                 _ = seconds.tick(), if app.subagent_working() || app.watching_jobs() => app.on_second(),
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
@@ -508,6 +514,9 @@ impl App {
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Prompt(r) => {
+                // The answer's text still being let out is drawn whole: what is decided from it below (whether a
+                // plan was given) reads all of it.
+                self.flush_pending();
                 self.turn_ended();
                 if let Ok(v) = &r {
                     self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);
