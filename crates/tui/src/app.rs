@@ -96,14 +96,35 @@ enum Done {
     /// The answer to a key typed for a provider.
     LoggedIn(String, Result<Value, RpcError>),
     LoggedOut(String, Result<Value, RpcError>),
+    /// The messages of the session that can be gone back to.
+    Checkpoints(Result<Value, RpcError>),
+    /// The answer to going back (`true`) or to redoing (`false`).
+    Rewound(bool, Result<Value, RpcError>),
 }
 
 /// Codezal's own methods for connecting providers.
 mod connect {
+    pub const CHECKPOINTS: &str = "_codezal/session/checkpoints";
+    pub const REWIND: &str = "_codezal/session/rewind";
+    pub const REDO: &str = "_codezal/session/redo";
     pub const PROVIDERS: &str = "_codezal/providers";
     pub const LOGIN: &str = "_codezal/providers/login";
     pub const LOGOUT: &str = "_codezal/providers/logout";
     pub const MODELS: &str = "_codezal/models";
+}
+
+/// How soon a second Esc on an empty input must follow the first to open the list to go back.
+const DOUBLE_ESC: std::time::Duration = std::time::Duration::from_millis(600);
+
+fn rewind_choice(id: &str, title: &str, detail: &str) -> crate::picker::Row {
+    crate::picker::Row {
+        id: id.into(),
+        title: title.into(),
+        detail: detail.into(),
+        group: String::new(),
+        current: false,
+        deletable: false,
+    }
 }
 
 /// The model of a model value, which may name its provider first (`provider::model`).
@@ -157,6 +178,8 @@ pub struct App {
     pub menu_first: usize,
     /// Esc closed the command list; typing opens it again.
     menu_hidden: bool,
+    /// When Esc was last pressed on an empty input: a second one soon after opens the list to go back.
+    last_esc: Option<tokio::time::Instant>,
     /// Where the transcript was last drawn, so a drag starts only on it.
     pub transcript: std::cell::Cell<Rect>,
     /// Text a frame took from the screen to put on the clipboard.
@@ -177,7 +200,7 @@ pub struct App {
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
-pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
+pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop · Esc Esc go back\n\
 wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output · drag to copy text\n\
 / lists commands · /sessions  find a session · /model  models and providers · /new · /mode ask|full-access · /quit";
 
@@ -218,6 +241,7 @@ pub async fn run(opts: Options) -> Result<()> {
         transcript: Default::default(),
         copied: Default::default(),
         flash: None,
+        last_esc: None,
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),
@@ -606,6 +630,8 @@ impl App {
                 self.info("new session");
             }
             "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
+            "/rewind" => self.open_rewind(),
+            "/redo" => self.redo(),
             // `/load <id>` is the older name, still taken but no longer listed.
             "/load" | "/resume" => {
                 if arg.is_empty() {
@@ -824,6 +850,97 @@ impl App {
     }
 
     /// Opens the session picker, or switches the open one between this folder and all of them.
+    /// Opens the list of the session's messages to go back to.
+    fn open_rewind(&mut self) {
+        let Some(sid) = self.session.clone() else {
+            self.error("no session to go back in");
+            return;
+        };
+        if self.busy {
+            self.error("stop the turn first (Esc), then go back");
+            return;
+        }
+        self.picker.push(crate::picker::Screen::new(
+            crate::picker::Kind::Rewind,
+            "Go back to a message",
+        ));
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(connect::CHECKPOINTS, json!({"sessionId": sid}))
+                .await;
+            let _ = tx.send(Done::Checkpoints(r));
+        });
+    }
+
+    /// The rows of the list to go back: the newest message first, with whether its files can be put back.
+    fn checkpoint_rows(v: &Value) -> Vec<crate::picker::Row> {
+        let list = v["checkpoints"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        list.iter()
+            .rev()
+            .filter_map(|c| {
+                let index = c["index"].as_u64()?;
+                let text = c["text"].as_str().unwrap_or_default();
+                let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+                let files = c["files"].as_bool().unwrap_or(false);
+                Some(crate::picker::Row {
+                    id: index.to_string(),
+                    title: first.trim().to_string(),
+                    detail: if files { "files".into() } else { String::new() },
+                    group: String::new(),
+                    current: false,
+                    deletable: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Goes back to the message at `index`, with its files or without. The agent sends the history anew before
+    /// it answers, so the transcript is cleared first.
+    fn rewind(&mut self, index: usize, files: bool) {
+        self.picker.clear();
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        self.entries = vec![Entry::Banner];
+        self.pending = None;
+        self.scroll_up.set(0);
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    connect::REWIND,
+                    json!({"sessionId": sid, "index": index, "files": files}),
+                )
+                .await;
+            let _ = tx.send(Done::Rewound(true, r));
+        });
+    }
+
+    /// Undoes the last rewind, if nothing was sent since.
+    fn redo(&mut self) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            self.error("stop the turn first (Esc)");
+            return;
+        }
+        self.entries = vec![Entry::Banner];
+        self.pending = None;
+        self.scroll_up.set(0);
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(connect::REDO, json!({"sessionId": sid}))
+                .await;
+            let _ = tx.send(Done::Rewound(false, r));
+        });
+    }
+
     fn open_sessions(&mut self, all: bool) {
         let kind = crate::picker::Kind::Sessions { all };
         let title = if all {
@@ -984,6 +1101,25 @@ impl App {
                     }
                 }
                 Kind::Key => {}
+                Kind::Rewind => {
+                    let Ok(index) = id.parse::<usize>() else {
+                        return;
+                    };
+                    if top.selected_row().is_some_and(|r| r.detail == "files") {
+                        let mut how = crate::picker::Screen::new(
+                            Kind::RewindHow { index },
+                            "Go back with the files?",
+                        );
+                        how.set_rows(vec![
+                            rewind_choice("files", "Conversation and files", "as before it"),
+                            rewind_choice("talk", "Conversation only", "files stay"),
+                        ]);
+                        self.picker.push(how);
+                    } else {
+                        self.rewind(index, false);
+                    }
+                }
+                Kind::RewindHow { index } => self.rewind(index, id == "files"),
             },
         }
     }
@@ -1170,12 +1306,18 @@ impl App {
             }
             KeyCode::Char('j') if ctrl => self.insert('\n'),
             KeyCode::Esc => {
+                let now = tokio::time::Instant::now();
                 if self.busy {
                     self.stop();
-                } else {
+                } else if !self.input.is_empty() {
                     self.input.clear();
                     self.cursor = 0;
+                } else if self.last_esc.is_some_and(|t| now - t < DOUBLE_ESC) {
+                    self.last_esc = None;
+                    self.open_rewind();
+                    return;
                 }
+                self.last_esc = Some(now);
             }
             KeyCode::Enter => {
                 let text = self.input.trim().to_string();
@@ -1276,6 +1418,54 @@ impl App {
                 Err(e) => {
                     self.session = None;
                     self.error(format!("cannot open {id}: {}", error_text(&e)));
+                }
+            },
+            Done::Checkpoints(r) => {
+                let Some(top) = self
+                    .picker
+                    .last_mut()
+                    .filter(|t| t.kind == crate::picker::Kind::Rewind)
+                else {
+                    return;
+                };
+                match r {
+                    Ok(v) => top.set_rows(Self::checkpoint_rows(&v)),
+                    Err(e) => {
+                        top.loading = false;
+                        top.note = Some(error_text(&e));
+                    }
+                }
+            }
+            Done::Rewound(back, r) => match r {
+                Ok(v) => {
+                    let files = v["paths"].as_array().map_or(0, Vec::len);
+                    let files = match files {
+                        0 => "no file changed".to_string(),
+                        1 => "1 file changed".to_string(),
+                        n => format!("{n} files changed"),
+                    };
+                    if back {
+                        if let Some(text) = v["text"].as_str() {
+                            self.set_input(text.to_string());
+                        }
+                        self.info(format!(
+                            "went back; {files} · the message is in the input to send again · /redo undoes this"
+                        ));
+                    } else {
+                        self.info(format!("redone; {files}"));
+                    }
+                }
+                Err(e) => {
+                    let what = if back {
+                        "cannot go back"
+                    } else {
+                        "cannot redo"
+                    };
+                    // The transcript was cleared for the history the agent would have sent; show it again.
+                    if let Some(sid) = self.session.clone() {
+                        self.load(sid);
+                    }
+                    self.error(format!("{what}: {}", error_text(&e)));
                 }
             },
             Done::Listed(all, r) => {

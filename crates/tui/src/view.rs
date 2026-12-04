@@ -757,6 +757,8 @@ fn draw_picker(
             "no sessions in this folder · Tab lists all folders".into()
         } else if s.kind == Kind::Model {
             "no models listed · type a model id and press Enter".into()
+        } else if s.kind == Kind::Rewind {
+            "no message of yours to go back to".into()
         } else {
             "nothing here yet".into()
         };
@@ -1027,7 +1029,7 @@ mod tests {
         };
         // Eight rows and a count, ending on the row above the input.
         assert_eq!(row(15), format!("   (11/{})", items.len()));
-        assert!(row(14).starts_with(" › /skill:s2"), "{}", row(14));
+        assert!(row(14).starts_with(" › /skill:s0"), "{}", row(14));
         assert!(row(7).starts_with("   /model"), "{}", row(7));
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.

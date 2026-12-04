@@ -23,7 +23,9 @@ pub mod method {
     pub const SESSION_STEERING: &str = "_session/steering";
     /// Going back to an earlier message of the user's, Codezal's own: the messages there are to go back to
     /// (`{checkpoints: [{index, text, files}]}`), going back to one (`{index, files}` gives `{text, paths}`),
-    /// and undoing that until the next message (gives `{paths}`).
+    /// and undoing that until the next message (gives `{paths}`). Going back and redoing send the history anew
+    /// as `session/update`s before they answer, as `session/load` does, for the client to show in place of its
+    /// own.
     pub const SESSION_CHECKPOINTS: &str = "_codezal/session/checkpoints";
     pub const SESSION_REWIND: &str = "_codezal/session/rewind";
     pub const SESSION_REDO: &str = "_codezal/session/redo";

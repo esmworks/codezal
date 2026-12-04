@@ -17,6 +17,12 @@ pub enum Kind {
     Providers,
     /// The API key of `Screen::provider`.
     Key,
+    /// The user's messages in the session, newest first, to go back to one.
+    Rewind,
+    /// Whether going back to the message at this place in the history puts the files back too.
+    RewindHow {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -336,6 +342,8 @@ impl Screen {
                 "↑↓ choose · Enter open · Ctrl+D delete · Tab {} · Esc back",
                 if all { "this folder" } else { "all folders" }
             ),
+            Kind::Rewind => "↑↓ choose · Enter go back to it · Esc back".into(),
+            Kind::RewindHow { .. } => "↑↓ choose · Enter go back · Esc back".into(),
         }
     }
 }

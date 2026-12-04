@@ -305,13 +305,7 @@ async fn handle(
             let req: LoadSessionRequest = parse(params)?;
             let (s, skipped, problems) = open_session(engine, &req).await?;
             if method == method::SESSION_LOAD {
-                let items = s.state.lock().await.items.clone();
-                for update in replay(&items, &s.registry()) {
-                    client.notify(SessionNotification {
-                        session_id: s.id.clone(),
-                        update,
-                    });
-                }
+                replay_history(&client, &s).await;
             }
             // Said in the conversation, where any client shows it, so a gap in the history is not a surprise.
             if !skipped.is_empty() {
@@ -381,12 +375,14 @@ async fn handle(
             let p: RewindParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
             let r = s.rewind(engine, p.index, p.files).await?;
+            replay_history(&client, &s).await;
             Ok(json!({ "text": r.text, "paths": r.paths }))
         }
         method::SESSION_REDO => {
             let p: SessionIdParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
             let paths = s.redo(engine).await?;
+            replay_history(&client, &s).await;
             Ok(json!({ "paths": paths }))
         }
         method::SESSION_STEERING => {
@@ -532,6 +528,18 @@ fn skipped_note(lines: &[usize]) -> String {
 /// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
 /// read and the MCP servers that could not be connected. A session already open is reused unless a turn is
 /// running in it.
+/// Sends the session's history to the client as updates, as `session/load` does; also after a rewind or redo
+/// changed it, for the client to show anew.
+async fn replay_history(client: &Arc<dyn Client>, s: &Session) {
+    let items = s.state.lock().await.items.clone();
+    for update in replay(&items, &s.registry()) {
+        client.notify(SessionNotification {
+            session_id: s.id.clone(),
+            update,
+        });
+    }
+}
+
 async fn open_session(
     engine: &Arc<Engine>,
     req: &LoadSessionRequest,

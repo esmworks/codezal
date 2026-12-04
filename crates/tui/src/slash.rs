@@ -22,6 +22,8 @@ const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         Some("ask|full-access"),
         "ask before tools run, or not",
     ),
+    ("rewind", None, "go back to an earlier message, files too"),
+    ("redo", None, "undo the last /rewind"),
     ("help", None, "keys and commands"),
     ("quit", None, "leave codezal"),
 ];

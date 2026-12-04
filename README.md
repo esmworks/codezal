@@ -37,8 +37,9 @@ codezal acp                           # ACP on stdin/stdout, for editors and oth
 In the terminal UI, Enter sends a message. While the agent is working, Enter adds your message to the running turn
 (the agent stops its current answer and reads it) and Esc stops the turn. A `/` lists the commands. `/sessions`
 finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
-(or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. Answers are
-drawn as Markdown.
+(or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. `/rewind`, or
+Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
+Markdown.
 
 ## Models and providers
 
@@ -106,6 +107,15 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the config changes this:
   `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still happens when a
   request is refused as too long).
+- **Rewind.** Before each of your messages the files of the project are recorded, so `/rewind` (or Esc twice on an
+  empty input) can take you back to an earlier message: choose "Conversation and files" to put the files back as they
+  were when you sent it, or "Conversation only" to keep them. The conversation from that message on is removed and
+  the message goes back into the input, to send again or change. `/redo` undoes the last rewind, files included,
+  until you send the next message. Files are recorded only inside a git repository (not in your home folder or `/`),
+  in a separate git store under `~/.codezal/snapshots/` that leaves your repository's own history, index and stash
+  alone; what `.gitignore` ignores is not recorded, nor are changes outside the repository. A recording that fails
+  or takes longer than 20 seconds turns recording off for the rest of the session, and the conversation can still be
+  rewound. Subagents record nothing, and a rewind is refused while a turn is running.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the
@@ -200,7 +210,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
 `codezal acp` implements ACP v1: `initialize`, `session/new`, `session/load` (replays the history),
 `session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`,
 `session/set_mode`, `session/set_config_option` (`model`, `mode`), `session/request_permission`, and the provider
-methods `providers/set`, `providers/list` and `providers/disable`. Mid-turn messages use `_session/steering`
+methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `_codezal/session/checkpoints`
+(`{sessionId}` → your messages, each with whether its files can be restored), `_codezal/session/rewind`
+(`{sessionId, index, files}` → the message text and the paths put back) and `_codezal/session/redo` (→ the paths
+put back); the last two replay the history as `session/update`s before they answer. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the
