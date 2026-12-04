@@ -1,1 +1,30 @@
-pub fn placeholder() {}
+//! Codezal's terminal UI. It starts `codezal acp` as a child process and talks to it over ACP only.
+//!
+//! Enter sends a message; while a turn runs, Enter adds the message to that turn (steering) and Esc stops it.
+//! Slash commands manage sessions: /new, /sessions, /load, /mode, /model, /help, /quit.
+
+mod app;
+mod view;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+pub struct Options {
+    /// The codezal executable, started as `<exe> acp`.
+    pub exe: PathBuf,
+    pub cwd: PathBuf,
+    /// Where the agent's stderr goes.
+    pub log: PathBuf,
+    pub model: Option<String>,
+    /// Session to open instead of starting a new one.
+    pub resume: Option<String>,
+}
+
+pub async fn run(opts: Options) -> Result<()> {
+    app::run(opts).await
+}
+
+pub fn default_log(home: &Path) -> PathBuf {
+    home.join("logs").join("agent.log")
+}

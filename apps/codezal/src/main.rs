@@ -16,6 +16,12 @@ const REAPER_COMMAND: &str = "__reaper";
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Model for the terminal UI's session.
+    #[arg(long, global = false)]
+    model: Option<String>,
+    /// Open a stored session in the terminal UI instead of starting a new one.
+    #[arg(long, value_name = "SESSION_ID")]
+    resume: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -82,15 +88,25 @@ fn main() -> Result<()> {
         codezal_exec::reaper_main();
     }
     let cli = Cli::parse();
-    init_logging();
+    // The terminal UI owns the screen, so it logs nothing itself; its agent's log goes to a file.
+    if cli.command.is_some() {
+        init_logging();
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = rt.block_on(async {
         match cli.command {
             Some(Command::Acp) => run_acp().await,
             Some(Command::Exec { cwd, model, ask, prompt }) => exec::run(cwd, model, ask, prompt).await,
             None => {
-                eprintln!("the terminal UI is not built yet; use `codezal acp`");
-                Ok(())
+                let home = codezal_store::default_home();
+                codezal_tui::run(codezal_tui::Options {
+                    exe: std::env::current_exe()?,
+                    cwd: std::env::current_dir()?,
+                    log: codezal_tui::default_log(&home),
+                    model: cli.model,
+                    resume: cli.resume,
+                })
+                .await
             }
         }
     });
