@@ -194,6 +194,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                     r.flush();
                     r.quote += 1;
                 }
+                Tag::HtmlBlock => r.flush(),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -226,6 +227,9 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                     r.lists.pop();
                     r.gap();
                 }
+                // An HTML block is a block of its own: what follows starts on a new line after a gap, not on its
+                // last line.
+                TagEnd::HtmlBlock => r.gap(),
                 TagEnd::BlockQuote(_) => {
                     r.flush();
                     r.quote = r.quote.saturating_sub(1);
@@ -244,13 +248,14 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                 r.text(&t, s);
             }
             Event::Code(t) => r.text(&t, code),
+            // HTML comes a line at a time, each ending in its line break, which ends the drawn line too.
             Event::Html(t) | Event::InlineHtml(t) => {
-                for (i, l) in t.lines().enumerate() {
-                    if i > 0 {
+                for l in t.split_inclusive('\n') {
+                    let s = r.style();
+                    r.text(l.trim_end_matches(['\n', '\r']), s);
+                    if l.ends_with('\n') {
                         r.flush();
                     }
-                    let s = r.style();
-                    r.text(l, s);
                 }
             }
             Event::SoftBreak | Event::HardBreak => r.flush(),
@@ -511,6 +516,7 @@ mod tests {
             "para\n\n\n\n\nafter many blanks\n- list\n  - nested\n\ntext",
             "[ref][1] link\n\n[1]: https://x.dev",
             "```\nopen code\n``",
+            "<div>\nhi\n</div>\n\nafter\n\n<!-- note -->\n- item",
         ];
         for s in samples {
             let mut cache = Blocks::default();
@@ -542,6 +548,18 @@ mod tests {
         assert!(!cache.drawn.keys().any(|k| k.starts_with("# Title")));
         // A different answer in the same cache starts over.
         assert_eq!(render_cached("other", &mut cache), render("other"));
+    }
+
+    #[test]
+    fn text_after_an_html_block_starts_its_own_line() {
+        assert_eq!(
+            texts(&render("<div>\nhi\n</div>\n\nafter")),
+            ["<div>", "hi", "</div>", "", "after"]
+        );
+        assert_eq!(
+            texts(&render("intro\n\n<details>\n\n**bold**")),
+            ["intro", "", "<details>", "", "bold"]
+        );
     }
 
     #[test]
