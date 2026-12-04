@@ -1,0 +1,560 @@
+//! Opening, switching and closing sessions, sending prompts, modes, and going back and forth in a session.
+
+use super::*;
+
+/// The mode to switch a new session to: the one chosen before, when there was one and the session did not start
+/// in it.
+pub(super) fn mode_to_keep<'a>(before: &'a str, now: &str) -> Option<&'a str> {
+    (!before.is_empty() && before != now).then_some(before)
+}
+
+/// The session to go back to when `failed` did not open: the one left for it, unless another was chosen since
+/// (`now` is no longer `failed`), since that later choice is the one to keep.
+pub(super) fn back_to(back: Option<Previous>, failed: &str, now: Option<&str>) -> Option<Previous> {
+    back.filter(|_| now == Some(failed))
+}
+
+/// The session left by /clear or by opening another, unless there was none or it is the one now open (opening
+/// the same session again). It is closed once the other has opened, and gone back to if that fails.
+pub(super) fn session_left(leaving: Option<String>, now: Option<&str>) -> Option<String> {
+    leaving.filter(|id| Some(id.as_str()) != now)
+}
+
+/// The modes a session state offers, as id, name and description; None when it names none. A mode without a name
+/// goes by its id.
+pub(super) fn modes_from(v: &Value) -> Option<Vec<(String, String, String)>> {
+    let list = v.pointer("/modes/availableModes")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|m| {
+                let id = m.get("id")?.as_str()?;
+                let name = m.get("name").and_then(Value::as_str).unwrap_or(id);
+                let description = m.get("description").and_then(Value::as_str);
+                Some((
+                    id.to_string(),
+                    name.to_string(),
+                    description.unwrap_or_default().to_string(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+impl App {
+    pub(super) fn apply_state(&mut self, v: &Value) {
+        if let Some(m) = v.pointer("/modes/currentModeId").and_then(Value::as_str) {
+            self.mode = m.into();
+        }
+        if let Some(modes) = modes_from(v) {
+            self.modes = modes;
+        }
+        if let Some(opts) = v.get("configOptions").and_then(Value::as_array) {
+            for o in opts {
+                if o.get("id").and_then(Value::as_str) == Some("model") {
+                    if let Some(m) = o.get("currentValue").and_then(Value::as_str) {
+                        self.model = m.into();
+                    }
+                    if let Some(list) = o.get("options").and_then(Value::as_array) {
+                        self.models = list
+                            .iter()
+                            .filter_map(|m| {
+                                let value = m.get("value")?.as_str()?.to_string();
+                                let name = m
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(model_label(&value))
+                                    .to_string();
+                                Some((value, name))
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+        // MCP servers the agent left out, so a broken server is not noticed only by its missing tools.
+        if let Some(problems) = v
+            .pointer("/_meta/codezal/mcpProblems")
+            .and_then(Value::as_array)
+        {
+            for p in problems.iter().filter_map(Value::as_str) {
+                self.error(p.to_string());
+            }
+        }
+    }
+
+    /// Starts a session with the model and the mode of the one before, so a new session does not quietly go
+    /// back to the default mode and run tools that were set to ask first. Whether it started.
+    pub(super) async fn new_session(&mut self) -> bool {
+        match self
+            .client
+            .request(
+                method::SESSION_NEW,
+                json!({"cwd": self.cwd, "mcpServers": []}),
+            )
+            .await
+        {
+            Ok(v) => {
+                self.session = v["sessionId"].as_str().map(str::to_string);
+                self.title = None;
+                self.context = None;
+                let wanted = self.model.clone();
+                let wanted_mode = self.mode.clone();
+                self.apply_state(&v);
+                if !wanted.is_empty() && wanted != self.model {
+                    self.set_model(wanted).await;
+                }
+                if let Some(mode) = mode_to_keep(&wanted_mode, &self.mode) {
+                    let mode = mode.to_string();
+                    if let Err(e) = self.request_mode(mode.clone()).await {
+                        self.error(format!(
+                            "the new session is in mode {}, not {mode}: {e}",
+                            self.mode
+                        ));
+                    }
+                }
+                true
+            }
+            Err(e) => {
+                self.error(format!("cannot start a session: {}", error_text(&e)));
+                false
+            }
+        }
+    }
+
+    /// Asks the agent to close session `id`: its MCP servers stop, and it stays saved for `/sessions`. A close
+    /// that fails only leaves it open, so nothing waits for the answer.
+    pub(super) fn close_session(&self, id: String) {
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let _ = client
+                .request(method::SESSION_CLOSE, json!({"sessionId": id}))
+                .await;
+        });
+    }
+
+    pub(super) async fn set_model(&mut self, model: String) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        match self
+            .client
+            .request(
+                method::SESSION_SET_CONFIG_OPTION,
+                json!({"sessionId": sid, "configId": "model", "value": model}),
+            )
+            .await
+        {
+            Ok(v) => {
+                self.apply_state(&v);
+                self.info(format!("model: {}", model_label(&self.model)));
+            }
+            Err(e) => self.error(error_text(&e)),
+        }
+    }
+
+    /// Opens session `id` in the mode the one before was in, since the agent opens every session in the default
+    /// mode; then closes the one left, whose MCP servers would otherwise keep running. Both wait until it opened,
+    /// so a session that fails to open leaves the one before as it was.
+    pub(super) fn load(&mut self, id: String) {
+        let leaving = self.session.clone();
+        let mode = self.mode.clone();
+        let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
+        let title = self.title.take();
+        // What to show again if `id` does not open: the session left stays open in the agent until then.
+        let back =
+            session_left(leaving.clone(), Some(&id)).map(|id| Previous { id, entries, title });
+        self.pending = None;
+        self.session = Some(id.clone());
+        self.scroll_up.set(0);
+        let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
+        tokio::spawn(async move {
+            let mut r = client
+                .request(
+                    method::SESSION_LOAD,
+                    json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                )
+                .await;
+            let mut mode_error = None;
+            if let Ok(v) = &mut r {
+                let now = v
+                    .pointer("/modes/currentModeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(mode) = mode_to_keep(&mode, now) {
+                    match client
+                        .request(
+                            method::SESSION_SET_MODE,
+                            json!({"sessionId": id, "modeId": mode}),
+                        )
+                        .await
+                    {
+                        Ok(_) => v["modes"]["currentModeId"] = json!(mode),
+                        Err(e) => mode_error = Some(format!("not {mode}: {}", error_text(&e))),
+                    }
+                }
+                if let Some(old) = session_left(leaving, Some(&id)) {
+                    let _ = client
+                        .request(method::SESSION_CLOSE, json!({"sessionId": old}))
+                        .await;
+                }
+            }
+            let _ = tx.send(Done::Loaded {
+                id,
+                r,
+                mode_error,
+                back,
+            });
+        });
+    }
+
+    pub(super) fn send_prompt(&mut self, text: String) {
+        let Some(sid) = self.session.clone() else {
+            self.error("no session; use /new");
+            return;
+        };
+        self.sent = Some((text.clone(), self.entries.len()));
+        self.entries.push(Entry::User(text.clone()));
+        self.busy = true;
+        self.scroll_up.set(0);
+        let prompt = self.prompt(text);
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_PROMPT,
+                    json!({"sessionId": sid, "prompt": prompt}),
+                )
+                .await;
+            let _ = tx.send(Done::Prompt(r));
+        });
+    }
+
+    /// Tab during a turn: the message waits for the turn to end. A command cannot wait and is refused.
+    pub(super) fn queue(&mut self) {
+        let text = self.input.trim().to_string();
+        if text.is_empty() || self.going_back {
+            return;
+        }
+        if text.starts_with('/') {
+            self.error("a command cannot wait for the turn; stop it with Esc first");
+            return;
+        }
+        let text = self.pastes.expand(&text);
+        self.clear_input();
+        self.history.add(&text);
+        self.queued.push(text);
+    }
+
+    /// When a turn ends: the next waiting message is sent, unless the turn was stopped or failed; then they all go
+    /// back into the input, to be sent or changed by hand.
+    pub(super) fn after_turn(&mut self, stopped: bool) {
+        // The turn may have started a command in the background, or one may have ended.
+        self.fetch_jobs();
+        if self.queued.is_empty() {
+            return;
+        }
+        if stopped {
+            let mut back = std::mem::take(&mut self.queued);
+            if !self.input.trim().is_empty() {
+                back.push(self.pastes.expand(&std::mem::take(&mut self.input)));
+            }
+            self.set_input(back.join("\n"));
+            self.info("the waiting messages are back in the input");
+        } else {
+            let next = self.queued.remove(0);
+            self.send_prompt(next);
+        }
+    }
+
+    /// A message the running turn did not take (it ended or was stopped just then) leaves the place in the
+    /// transcript it was shown at. While a turn runs it waits for it to end; otherwise it goes into the input, to
+    /// be sent or dropped by hand: the turn may have been stopped on purpose, or the session changed since.
+    /// The agent refused the message it was sent, before working on it: it goes back into the input, to be
+    /// changed and sent again, and out of the transcript.
+    pub(super) fn refused(&mut self, text: String, at: usize) {
+        if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
+            self.entries.remove(at);
+        }
+        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let joined = if input.trim().is_empty() {
+            text
+        } else {
+            format!("{text}\n{input}")
+        };
+        self.set_input(joined);
+    }
+
+    pub(super) fn steer_failed(&mut self, text: String, at: usize, e: &RpcError) {
+        // The place it was shown at, unless the transcript was cleared or replaced since.
+        if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
+            self.entries.remove(at);
+        }
+        if self.busy {
+            self.queued.insert(0, text);
+            self.info(format!(
+                "not added to the turn ({}); it is sent when the turn ends",
+                error_text(e)
+            ));
+            return;
+        }
+        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let joined = if input.trim().is_empty() {
+            text
+        } else {
+            format!("{text}\n{input}")
+        };
+        self.set_input(joined);
+        self.info(format!(
+            "not added to the turn ({}); it is in the input",
+            error_text(e)
+        ));
+    }
+
+    /// A message as it is sent: its text with the labels as typed, then the picture of each label it holds.
+    pub(super) fn prompt(&self, text: String) -> Vec<ContentBlock> {
+        let pictures = self.images.blocks(&text);
+        std::iter::once(ContentBlock::text(text))
+            .chain(pictures)
+            .collect()
+    }
+
+    pub(super) fn steer(&mut self, text: String) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        let at = self.entries.len();
+        self.entries.push(Entry::User(text.clone()));
+        self.scroll_up.set(0);
+        let prompt = self.prompt(text.clone());
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_STEERING,
+                    json!({"sessionId": sid, "prompt": prompt}),
+                )
+                .await;
+            let _ = tx.send(Done::Steer(text, at, r));
+        });
+    }
+
+    pub(super) async fn set_mode(&mut self, id: String) {
+        match self.request_mode(id).await {
+            Ok(()) => self.info(format!("mode: {}", self.mode)),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Switches the session to mode `id` without a word in the transcript.
+    pub(super) async fn request_mode(&mut self, id: String) -> Result<(), String> {
+        let Some(sid) = self.session.clone() else {
+            return Err("no session".into());
+        };
+        self.client
+            .request(
+                method::SESSION_SET_MODE,
+                json!({"sessionId": sid, "modeId": id}),
+            )
+            .await
+            .map_err(|e| error_text(&e))?;
+        if id == PLAN && self.mode != PLAN {
+            self.before_plan = Some(std::mem::take(&mut self.mode));
+        }
+        self.mode = id;
+        Ok(())
+    }
+
+    /// Shift+Tab: the next of the agent's modes, round to the first after the last.
+    pub(super) async fn next_mode(&mut self) {
+        if self.modes.is_empty() {
+            self.error("the agent offers no modes to choose from");
+            return;
+        }
+        let at = self.modes.iter().position(|(id, ..)| *id == self.mode);
+        let next = self.modes[at.map_or(0, |i| (i + 1) % self.modes.len())]
+            .0
+            .clone();
+        self.set_mode(next).await;
+    }
+
+    /// Whether the turn that just ended gave a plan in plan mode: an answer since the last message that holds
+    /// one between `<proposed_plan>` lines.
+    pub(super) fn plan_proposed(&self) -> bool {
+        self.mode == PLAN
+            && self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|e| !matches!(e, Entry::User(_)))
+                .any(|e| matches!(e, Entry::Agent(t) if t.contains("<proposed_plan>")))
+    }
+
+    /// Asks whether to carry the plan out: in the mode the session was in before planning (offered first), in
+    /// the other, or not yet.
+    pub(super) fn offer_plan(&mut self) {
+        let before = self
+            .before_plan
+            .clone()
+            .filter(|m| m != PLAN)
+            .unwrap_or_else(|| "ask".to_string());
+        let mut screen =
+            crate::picker::Screen::new(crate::picker::Kind::Plan, "Carry out the plan?");
+        let rows = [
+            ("ask", "Yes, asking before changes", "ask mode"),
+            ("full-access", "Yes, with full access", "full-access mode"),
+            (PLAN, "No, keep planning", "say what to change"),
+        ];
+        screen.set_rows(
+            rows.iter()
+                .filter(|(id, ..)| *id == PLAN || self.modes.iter().any(|(m, ..)| m == id))
+                .map(|(id, title, detail)| crate::picker::Row {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    detail: detail.to_string(),
+                    group: String::new(),
+                    current: *id == before,
+                    deletable: false,
+                })
+                .collect(),
+        );
+        self.picker.push(screen);
+    }
+
+    /// Goes back to the message at `index`, with its files or without. The agent sends the history anew before
+    /// it answers, so the transcript is cleared first.
+    pub(super) fn rewind(&mut self, index: usize, files: bool) {
+        self.picker.clear();
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        self.entries = vec![Entry::Banner];
+        self.pending = None;
+        self.scroll_up.set(0);
+        self.going_back = true;
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_REWIND,
+                    json!({"sessionId": sid, "index": index, "files": files}),
+                )
+                .await;
+            let _ = tx.send(Done::Rewound(true, r));
+        });
+    }
+
+    /// Shows the answer to going back (`back`) or to redoing.
+    pub(super) fn rewound(&mut self, back: bool, r: Result<Value, RpcError>) {
+        match r {
+            Ok(v) => {
+                let files = v["paths"].as_array().map_or(0, Vec::len);
+                let files = match files {
+                    0 => "no file changed".to_string(),
+                    1 => "1 file changed".to_string(),
+                    n => format!("{n} files changed"),
+                };
+                if back {
+                    // What was typed while waiting stays; the message gone back to goes in only an empty input.
+                    let text = v["text"].as_str().unwrap_or_default();
+                    let put_back = self.input.trim().is_empty() && !text.is_empty();
+                    if put_back {
+                        self.set_input(text.to_string());
+                    }
+                    let where_ = if put_back {
+                        " · the message is in the input to send again"
+                    } else {
+                        ""
+                    };
+                    self.info(format!("went back; {files}{where_} · /redo undoes this"));
+                } else {
+                    self.info(format!("redone; {files}"));
+                }
+            }
+            Err(e) => {
+                let what = if back {
+                    "cannot go back"
+                } else {
+                    "cannot redo"
+                };
+                // The transcript was cleared for the history the agent would have sent; show it again.
+                if let Some(sid) = self.session.clone() {
+                    self.load(sid);
+                }
+                self.error(format!("{what}: {}", error_text(&e)));
+            }
+        }
+    }
+
+    /// Undoes the last rewind, if nothing was sent since.
+    pub(super) fn redo(&mut self) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            self.error("stop the turn first (Esc)");
+            return;
+        }
+        if self.going_back {
+            return;
+        }
+        self.entries = vec![Entry::Banner];
+        self.pending = None;
+        self.scroll_up.set(0);
+        self.going_back = true;
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(method::SESSION_REDO, json!({"sessionId": sid}))
+                .await;
+            let _ = tx.send(Done::Rewound(false, r));
+        });
+    }
+
+    pub(super) fn stop(&mut self) {
+        if let (true, Some(s)) = (self.busy, &self.session) {
+            self.client.cancel(s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_keeps_the_mode_chosen_before() {
+        assert_eq!(mode_to_keep("ask", "full-access"), Some("ask"));
+        // Already in it, or nothing chosen yet (the first session): nothing to switch.
+        assert_eq!(mode_to_keep("ask", "ask"), None);
+        assert_eq!(mode_to_keep("", "full-access"), None);
+    }
+
+    #[test]
+    fn the_session_left_is_closed_and_never_the_one_opened() {
+        assert_eq!(
+            session_left(Some("old".into()), Some("new")),
+            Some("old".into())
+        );
+        assert_eq!(session_left(None, Some("new")), None);
+        assert_eq!(session_left(Some("same".into()), Some("same")), None);
+    }
+
+    #[test]
+    fn a_session_that_does_not_open_goes_back_to_the_one_before() {
+        let before = || {
+            Some(Previous {
+                id: "old".into(),
+                entries: vec![Entry::Banner, Entry::User("hi".into())],
+                title: Some("Old".into()),
+            })
+        };
+        let p = back_to(before(), "new", Some("new")).unwrap();
+        assert_eq!(p.id, "old");
+        assert_eq!(p.entries.len(), 2);
+        assert_eq!(p.title.as_deref(), Some("Old"));
+        // Another session was chosen while this one was opening: that one stays.
+        assert!(back_to(before(), "new", Some("other")).is_none());
+        // Nothing to go back to: the first session at start, or the same one opened again.
+        assert!(back_to(None, "new", Some("new")).is_none());
+    }
+}
