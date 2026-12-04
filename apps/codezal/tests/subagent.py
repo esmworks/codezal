@@ -52,6 +52,7 @@ class Provider(BaseHTTPRequestHandler):
                 "tools": [t["function"]["name"] for t in body.get("tools", [])],
                 "results": [text(m) for m in msgs if m["role"] == "tool"],
                 "limit_said": "at most 3 model calls" in system,
+                "effort": body.get("reasoning_effort"),
             })
         if not child:
             last = users[-1]
@@ -198,6 +199,15 @@ for line in agent.stdout:
     elif m.get("id") == 2:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
+        # How hard the model thinks is set per session, as a client sets the model.
+        send({"jsonrpc": "2.0", "id": 20, "method": "session/set_config_option",
+              "params": {"sessionId": sid, "configId": "thinking", "value": "low"}})
+    elif m.get("id") == 20:
+        results[20] = m.get("result") or m.get("error")
+        send({"jsonrpc": "2.0", "id": 21, "method": "session/set_config_option",
+              "params": {"sessionId": sid, "configId": "thinking", "value": "hihg"}})
+    elif m.get("id") == 21:
+        results[21] = m
         prompt(3, "do two things")
     elif 100 <= (m.get("id") or 0) < 105:
         results[m["id"]] = m.get("result", m.get("error"))
@@ -218,6 +228,7 @@ for line in agent.stdout:
             prompt(4, f"CONTINUE {child_id}")
         elif m["id"] == 4:
             # Loading the session again forgets the subagents it ran; continuing one reads it from disk.
+            results["loaded_at"] = time.time()
             send({"jsonrpc": "2.0", "id": 7, "method": "session/load",
                   "params": {"sessionId": sid, "cwd": project, "mcpServers": []}})
         elif m["id"] == 7:
@@ -243,7 +254,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 100, 101, 102, 103, 104, "stops_took", "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 20, 21, "loaded_at", 100, 101, 102, 103, 104, "stops_took", "cancel_took", "list"}, f"not every request was answered: {results}")
 # The client is told which calls run subagents and which session each runs in, to read its work by.
 named = [(u.get("_meta") or {}).get("codezal", {}) for u in updates if u["toolCallId"] == "p1"]
 calls = [u for u in updates if u["toolCallId"] == "p1" and u["sessionUpdate"] == "tool_call"]
@@ -294,6 +305,14 @@ check(stopped[4] == "The tool call was cancelled by the user before it ran.", f"
 check(len(os.listdir(os.path.join(home, "sessions"))) == 9, "subagent sessions were not saved")
 # A subagent that would search for ever is told its limit, and on its last call to answer with what it has.
 loop = [r for r in REQUESTS if r["child"] and r["first"] == "LOOPCHILD"]
+thinking = [o for o in results[20].get("configOptions", []) if o.get("id") == "thinking"]
+check(thinking and thinking[0]["category"] == "thought_level" and thinking[0]["currentValue"] == "low",
+      f"the thinking option: {results[20]}")
+check("error" in results[21], f"a level that does not exist was taken: {results[21]}")
+# Until the session is opened again, which starts it over at the config's level.
+before = [r for r in REQUESTS if r["t"] < results["loaded_at"]]
+check(all(r["effort"] == "low" for r in before), f"efforts sent: {[r['effort'] for r in before]}")
+check(any(r["child"] for r in before), "no subagent request was seen")
 check(len(loop) == 3 and all(r["limit_said"] for r in loop), f"the searching subagent made {len(loop)} calls")
 check(loop[-1]["users"][-1].startswith("You have reached the last"), f"its last call: {loop[-1]['users']}")
 looped = [r["results"] for r in REQUESTS if not r["child"] and any("partial answer" in x for x in r["results"])]

@@ -461,6 +461,18 @@ async fn handle(
                     engine.remember_model(value);
                 }
                 "mode" => s.set_mode(value).await?,
+                "thinking" => {
+                    s.state.lock().await.thinking = match value {
+                        THINKING_DEFAULT => None,
+                        l if crate::config::THINKING_LEVELS.contains(&l) => Some(l.to_string()),
+                        other => {
+                            return Err(RpcError::invalid_params(format!(
+                                "unknown thinking level `{other}`; use {THINKING_DEFAULT} or {}",
+                                crate::config::THINKING_LEVELS.join(", ")
+                            )))
+                        }
+                    }
+                }
                 other => {
                     return Err(RpcError::invalid_params(format!(
                         "unknown config option `{other}`"
@@ -810,6 +822,14 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
         let label = crate::split_model(&current).map_or(current.as_str(), |(_, m)| m);
         options.insert(0, json!({"value": current, "name": label}));
     }
+    // The thought_level category is how a client finds where to set how hard the model thinks.
+    let thinking = s.state.lock().await.thinking.clone();
+    let mut levels = vec![json!({"value": THINKING_DEFAULT, "name": "Default"})];
+    levels.extend(
+        crate::config::THINKING_LEVELS
+            .iter()
+            .map(|l| json!({"value": l, "name": l})),
+    );
     json!([{
         "id": "model",
         "name": "Model",
@@ -817,8 +837,18 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
         "type": "select",
         "currentValue": current,
         "options": options
+    }, {
+        "id": "thinking",
+        "name": "Thinking",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": thinking.as_deref().unwrap_or(THINKING_DEFAULT),
+        "options": levels
     }])
 }
+
+/// The thinking choice that leaves it to the config's `thinking`, or to the model when that is not set.
+const THINKING_DEFAULT: &str = "default";
 
 async fn session_state(engine: &Engine, s: &Session) -> Value {
     let mode = s.state.lock().await.mode.clone();

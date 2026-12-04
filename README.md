@@ -229,7 +229,9 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
 
 `codezal acp` implements ACP v1: `initialize`, `session/new`, `session/load` (replays the history),
 `session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`,
-`session/set_mode`, `session/set_config_option` (`model`, `mode`), `session/request_permission`, and the provider
+`session/set_mode`, `session/set_config_option` (`model`, `mode`, and `thinking`, of the `thought_level` category:
+`default` or one of the `thinking` levels above, for the session until it is opened again, its subagents included),
+`session/request_permission`, and the provider
 methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `_codezal/session/checkpoints`
 (`{sessionId}` → your messages, each with whether its files can be restored), `_codezal/session/rewind`
 (`{sessionId, index, files}` → the message text and the paths put back) and `_codezal/session/redo` (→ the paths

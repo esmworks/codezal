@@ -55,6 +55,9 @@ pub struct State {
     pub items: Vec<Item>,
     pub title: Option<String>,
     pub model: Option<String>,
+    /// How hard the model thinks in this session, one of [`crate::config::THINKING_LEVELS`]; None leaves it to the
+    /// config. A client sets it per session, as it does the model.
+    pub thinking: Option<String>,
     pub mode: String,
     /// Tools the user allowed for the rest of the session.
     pub always_allow: HashSet<String>,
@@ -374,6 +377,7 @@ impl Session {
                 compacted: false,
                 nested_instructions: HashSet::new(),
                 redo: None,
+                thinking: None,
             }),
             registry: StdMutex::new(Registry::builtin()),
             turn: StdMutex::new(None),
@@ -944,6 +948,14 @@ impl Session {
                 .await;
 
             let registry = self.registry();
+            // Read on its own: the history below is read under the same lock, held to the end of the statement.
+            let effort = self
+                .state
+                .lock()
+                .await
+                .thinking
+                .clone()
+                .or_else(|| eng.config.thinking.clone());
             let req = ModelRequest {
                 model: model.clone(),
                 system: self.system_prompt(eng),
@@ -951,7 +963,7 @@ impl Session {
                 tools: registry.specs(),
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
-                effort: eng.config.thinking.clone(),
+                effort,
             };
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
@@ -1798,6 +1810,7 @@ mod tests {
             compacted: false,
             nested_instructions: HashSet::new(),
             redo: None,
+            thinking: None,
         }
     }
 
