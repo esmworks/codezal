@@ -525,9 +525,6 @@ fn skipped_note(lines: &[usize]) -> String {
     )
 }
 
-/// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
-/// read and the MCP servers that could not be connected. A session already open is reused unless a turn is
-/// running in it.
 /// Sends the session's history to the client as updates, as `session/load` does; also after a rewind or redo
 /// changed it, for the client to show anew.
 async fn replay_history(client: &Arc<dyn Client>, s: &Session) {
@@ -540,6 +537,9 @@ async fn replay_history(client: &Arc<dyn Client>, s: &Session) {
     }
 }
 
+/// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
+/// read and the MCP servers that could not be connected. A session already open is reused unless a turn is
+/// running in it.
 async fn open_session(
     engine: &Arc<Engine>,
     req: &LoadSessionRequest,

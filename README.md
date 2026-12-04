@@ -107,15 +107,17 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the config changes this:
   `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still happens when a
   request is refused as too long).
-- **Rewind.** Before each of your messages the files of the project are recorded, so `/rewind` (or Esc twice on an
-  empty input) can take you back to an earlier message: choose "Conversation and files" to put the files back as they
-  were when you sent it, or "Conversation only" to keep them. The conversation from that message on is removed and
-  the message goes back into the input, to send again or change. `/redo` undoes the last rewind, files included,
-  until you send the next message. Files are recorded only inside a git repository (not in your home folder or `/`),
-  in a separate git store under `~/.codezal/snapshots/` that leaves your repository's own history, index and stash
-  alone; what `.gitignore` ignores is not recorded, nor are changes outside the repository. A recording that fails
-  or takes longer than 20 seconds turns recording off for the rest of the session, and the conversation can still be
-  rewound. Subagents record nothing, and a rewind is refused while a turn is running.
+- **Rewind.** Before each of your messages and when its turn ends, the files of the project are recorded, so
+  `/rewind` (or Esc twice on an empty input) can take you back to an earlier message: choose "Conversation and
+  files" to put back what the turns since then changed, or "Conversation only" to keep the files. What you or
+  another session changed between turns stays as it is. The conversation from that message on is removed and the
+  message goes back into the input, to send again or change. `/redo` undoes the last rewind, files included,
+  until you send the next message. Files are recorded only inside a git repository (not in your home folder or
+  `/`), in a separate git store under `~/.codezal/snapshots/` that leaves your repository's own history, index and
+  stash alone; what the repository ignores (`.gitignore`, `.git/info/exclude`) is not recorded, nor are changes
+  outside the repository. Recordings are kept 30 days. A recording that fails or takes longer than 20 seconds
+  turns recording off for the rest of the session, and the conversation can still be rewound. Subagents record
+  nothing, and a rewind is refused while a turn is running.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the

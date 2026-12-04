@@ -81,9 +81,9 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub struct Redo {
     items: Vec<Item>,
-    /// The snapshot of the files taken just before the rewind put older ones back; `None` when it left the
-    /// files alone.
-    files: Option<String>,
+    /// The snapshot of the files taken just before the rewind put older ones back, and the files it changed;
+    /// `None` when it left the files alone.
+    files: Option<(String, Vec<String>)>,
 }
 
 /// A message of the user's that the session can go back to.
@@ -249,6 +249,43 @@ pub struct Session {
     snapshots_off: AtomicBool,
 }
 
+/// The turns from a message on, as the snapshots each began and ended with, for going back to put back only what
+/// changed during them. A turn whose end is not known (it failed to be taken, or snapshots were turned off later)
+/// runs to the next message's snapshot, the last one to now.
+fn turn_spans(
+    items: &[Item],
+    ends: &HashMap<String, String>,
+    snapshots_off: bool,
+) -> crate::snapshot::Scope {
+    let starts: Vec<&String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::User {
+                checkpoint: Some(c),
+                ..
+            } => Some(c),
+            _ => None,
+        })
+        .collect();
+    let spans = starts
+        .iter()
+        .enumerate()
+        .map(|(n, start)| {
+            let last = n + 1 == starts.len();
+            // With snapshots off, messages after the last one with a snapshot have none: their turns run to now.
+            let end = if last && snapshots_off {
+                None
+            } else {
+                ends.get(*start)
+                    .or_else(|| starts.get(n + 1).copied())
+                    .cloned()
+            };
+            ((*start).clone(), end)
+        })
+        .collect();
+    crate::snapshot::Scope::Turns(spans)
+}
+
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
@@ -403,7 +440,8 @@ impl Session {
             return None;
         }
         let s = self.snapshots(eng)?;
-        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, s.capture()).await {
+        let capture = s.capture(&self.id, None, "start");
+        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, capture).await {
             Ok(Ok(tree)) => return Some(tree),
             Ok(Err(e)) => e,
             Err(_) => "it took too long".into(),
@@ -414,6 +452,38 @@ impl Session {
         );
         self.snapshots_off.store(true, Ordering::Relaxed);
         None
+    }
+
+    /// A snapshot of the files as the turn that began with snapshot `start` ends, so that going back puts back
+    /// only what changed during turns, not what the user or another session changed between them. Once a day it
+    /// also drops the snapshots too old to be kept, after the turn has answered.
+    async fn turn_ended(&self, eng: &Engine, start: &str) {
+        if self.snapshots_off.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(s) = self.snapshots(eng) else {
+            return;
+        };
+        let capture = s.capture(&self.id, Some(start), "end");
+        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, capture).await {
+            Ok(Ok(_)) => {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = s.prune_if_due().await {
+                        tracing::warn!("cannot prune old file snapshots: {e}");
+                    }
+                });
+                return;
+            }
+            Ok(Err(e)) => e,
+            Err(_) => "it took too long".into(),
+        };
+        tracing::warn!(
+            "session {}: no snapshot of the files at the end of the turn ({why}); going back to its message \
+             will put back what changed until then",
+            self.id
+        );
+        self.snapshots_off.store(true, Ordering::Relaxed);
     }
 
     /// The user's messages in the history, oldest first, as places to go back to.
@@ -468,7 +538,17 @@ impl Session {
             let s = self
                 .snapshots(eng)
                 .ok_or_else(|| RpcError::invalid_params("this folder keeps no file snapshots"))?;
-            Some(s.restore(&tree).await.map_err(RpcError::internal)?)
+            let ends = s.turn_ends(&self.id).await.map_err(RpcError::internal)?;
+            let scope = turn_spans(
+                &st.items[index..],
+                &ends,
+                self.snapshots_off.load(Ordering::Relaxed),
+            );
+            Some(
+                s.restore(&self.id, &tree, &scope)
+                    .await
+                    .map_err(RpcError::internal)?,
+            )
         } else {
             None
         };
@@ -476,7 +556,9 @@ impl Session {
         st.items = before[..index].to_vec();
         st.redo = Some(Redo {
             items: before,
-            files: restored.as_ref().map(|r| r.before.clone()),
+            files: restored
+                .as_ref()
+                .map(|r| (r.before.clone(), r.paths.clone())),
         });
         self.history_replaced(eng, &mut st);
         Ok(Rewound {
@@ -496,9 +578,10 @@ impl Session {
             return Err(RpcError::invalid_request("there is nothing to redo"));
         };
         let mut paths = Vec::new();
-        if let Some(tree) = &redo.files {
+        if let Some((tree, changed)) = &redo.files {
+            let scope = crate::snapshot::Scope::Paths(changed.clone());
             let restored = match self.snapshots(eng) {
-                Some(s) => s.restore(tree).await,
+                Some(s) => s.restore(&self.id, tree, &scope).await,
                 None => Err("this folder keeps no file snapshots".into()),
             };
             match restored {
@@ -755,10 +838,25 @@ impl Session {
             eng,
             vec![Item::User {
                 content: parts,
-                checkpoint,
+                checkpoint: checkpoint.clone(),
             }],
         )
         .await;
+        let result = self.turn_loop(eng, client, cancel, steer_rx).await;
+        if let Some(start) = &checkpoint {
+            self.turn_ended(eng, start).await;
+        }
+        result
+    }
+
+    /// The model's answers and tool calls for the message just added, until the turn ends.
+    async fn turn_loop(
+        self: &Arc<Self>,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        cancel: &CancellationToken,
+        steer_rx: &mut mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<PromptResponse, RpcError> {
         let mut usage = Usage {
             input_tokens: 0,
             output_tokens: 0,
@@ -1759,5 +1857,41 @@ mod tests {
         cat.unknown = true;
         assert!(!st.allows("bash", &cat));
         assert_eq!(Remember::offer(&cat), None);
+    }
+
+    #[test]
+    fn a_turn_without_a_known_end_runs_to_the_next_message() {
+        let user = |c: Option<&str>| Item::User {
+            content: Vec::new(),
+            checkpoint: c.map(String::from),
+        };
+        let items = [
+            user(Some("t1")),
+            Item::Assistant { text: "a".into() },
+            // A message steered into the turn has no snapshot of its own.
+            user(None),
+            user(Some("t2")),
+            user(Some("t3")),
+        ];
+        let ends = HashMap::from([("t1".to_string(), "e1".to_string())]);
+        let spans = |off| match turn_spans(&items, &ends, off) {
+            crate::snapshot::Scope::Turns(s) => s,
+            crate::snapshot::Scope::Paths(_) => unreachable!(),
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            spans(false),
+            [
+                ("t1".into(), some("e1")),
+                ("t2".into(), some("t3")),
+                ("t3".into(), None)
+            ]
+        );
+        let ends = HashMap::from([("t3".to_string(), "e3".to_string())]);
+        let off = match turn_spans(&items, &ends, true) {
+            crate::snapshot::Scope::Turns(s) => s,
+            crate::snapshot::Scope::Paths(_) => unreachable!(),
+        };
+        assert_eq!(off.last(), Some(&("t3".to_string(), None)));
     }
 }

@@ -3,8 +3,9 @@
 Usage: rewind.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
 A turn in a git repository changes a file and makes another with a command. Going back to its message with the
-files puts the folder back as it was and cuts the history; redo puts both forward again. Going back without
-the files leaves them as they are.
+files puts back what the turn changed and cuts the history, while what was changed after the turn (by the user
+or another session) stays; redo puts both forward again. Going back without the files leaves them as they
+are.
 """
 
 import json
@@ -70,6 +71,7 @@ os.makedirs(codezal_home)
 os.makedirs(project)
 subprocess.run(["git", "init", "-q", project], check=True)
 open(os.path.join(project, "kept.txt"), "w").write("one\n")
+open(os.path.join(project, "notes.txt"), "w").write("n1\n")
 json.dump({"model": "m", "defaultMode": "full-access",
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(codezal_home, "config.json"), "w"))
@@ -102,12 +104,17 @@ r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text"
 check(r.get("result", {}).get("stopReason") == "end_turn", r)
 check(read("kept.txt") == "two" and read("made.txt") == "new", "the command did not run")
 
+# Someone else changes a file and makes one after the turn.
+open(os.path.join(project, "notes.txt"), "w").write("n2\n")
+open(os.path.join(project, "other.txt"), "w").write("mine\n")
+
 cps = call("_codezal/session/checkpoints", {"sessionId": sid})["result"]["checkpoints"]
 check([(c["index"], c["text"], c["files"]) for c in cps] == [(0, "change the files", True)], cps)
 
 r = call("_codezal/session/rewind", {"sessionId": sid, "index": 0, "files": True})
 check(r.get("result") == {"text": "change the files", "paths": ["kept.txt", "made.txt"]}, r)
 check(read("kept.txt") == "one" and read("made.txt") is None, "the files were not put back")
+check(read("notes.txt") == "n2" and read("other.txt") == "mine", "changes made after the turn were undone")
 check(call("_codezal/session/checkpoints", {"sessionId": sid})["result"]["checkpoints"] == [], "history not cut")
 session_file = os.path.join(codezal_home, "sessions", sid + ".jsonl")
 records = [json.loads(l) for l in open(session_file) if l.strip()]
@@ -128,7 +135,7 @@ check("error" in r, f"going back past the start did something: {r}")
 
 # The user's own repository is left alone: nothing staged, no commit made.
 status = subprocess.run(["git", "-C", project, "status", "--porcelain"], capture_output=True, text=True).stdout
-check(status.splitlines() == ["?? kept.txt", "?? made.txt"], status)
+check(status.splitlines() == ["?? kept.txt", "?? made.txt", "?? notes.txt", "?? other.txt"], status)
 timer.cancel()
 agent.terminate()
 agent.wait()
