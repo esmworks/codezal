@@ -507,6 +507,10 @@ pub fn draw(f: &mut Frame, app: &App) {
             app.menu_first,
         );
     }
+    // A permission question wins over a picker: the picker waits under it.
+    if app.permission.is_none() && !app.picker.is_empty() {
+        draw_picker(f, area, &app.picker, &app.picker_rows);
+    }
 
     let [first_line, second_line] =
         Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(status);
@@ -669,6 +673,137 @@ fn draw_menu(
     Paragraph::new(lines.split_off(skip)).render(area, buf);
 }
 
+/// The picker on top of the stack, in a window a quarter of the way down the screen: the path of pickers that
+/// led to it, a search line, the list with group names, and a last line with an error, a question or the keys.
+fn draw_picker(
+    f: &mut Frame,
+    area: Rect,
+    stack: &[crate::picker::Screen],
+    rows_drawn: &std::cell::Cell<usize>,
+) {
+    use crate::picker::{Kind, Line as L};
+    let Some(s) = stack.last() else {
+        return;
+    };
+    let p = palette();
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let shown = s.shown();
+    let lines = s.lines(&shown);
+    // Borders, the search line and the gap under it, and the last line.
+    let chrome = 5usize;
+    let room = (area.height as usize * 7 / 10)
+        .saturating_sub(chrome)
+        .max(3);
+    let list_rows = lines.len().clamp(1, room);
+    rows_drawn.set(list_rows);
+    let width = area.width.saturating_sub(4).min(84);
+    let height = ((list_rows + chrome) as u16).min(area.height);
+    let x = area.x + (area.width - width) / 2;
+    let y = area.y + (area.height / 4).min(area.height - height);
+    let rect = Rect::new(x, y, width, height);
+
+    let path: Vec<&str> = stack.iter().map(|s| s.title.as_str()).collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(dim)
+        .title(Span::styled(format!(" {} ", path.join(" › ")), bold))
+        .title(Line::styled(" esc ", dim).right_aligned());
+    let inner = block.inner(rect);
+    Clear.render(rect, f.buffer_mut());
+    block.render(rect, f.buffer_mut());
+    if inner.height < 4 || inner.width < 4 {
+        return;
+    }
+
+    let search = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
+    if s.query.is_empty() {
+        Paragraph::new(Line::styled("Type to search", dim)).render(search, f.buffer_mut());
+    } else {
+        Paragraph::new(s.query.clone()).render(search, f.buffer_mut());
+    }
+    let typed = s.query.chars().count() as u16;
+    f.set_cursor_position(Position::new(
+        search.x + typed.min(search.width.saturating_sub(1)),
+        search.y,
+    ));
+
+    let list = Rect::new(
+        inner.x,
+        inner.y + 2,
+        inner.width,
+        (inner.height - 3).min(list_rows as u16),
+    );
+    let selected = shown.get(s.selected).copied();
+    if lines.is_empty() {
+        let empty = if s.loading {
+            "loading…"
+        } else if !s.query.is_empty() {
+            "nothing matches"
+        } else if s.kind == (Kind::Sessions { all: false }) {
+            "no sessions in this folder · Tab lists all folders"
+        } else {
+            "nothing here yet"
+        };
+        Paragraph::new(Line::styled(format!("  {empty}"), dim)).render(list, f.buffer_mut());
+    }
+    let first = s.scroll(list.height as usize);
+    for (n, line) in lines
+        .iter()
+        .skip(first)
+        .take(list.height as usize)
+        .enumerate()
+    {
+        let row = Rect::new(list.x, list.y + n as u16, list.width, 1);
+        let text = match *line {
+            L::Group(i) => Line::styled(format!(" {}", s.rows[i].group), bold.fg(Color::Cyan)),
+            L::Row(i) => {
+                let r = &s.rows[i];
+                if selected == Some(i) {
+                    f.buffer_mut().set_style(row, Style::default().bg(p.user));
+                }
+                let doomed = s.confirm.as_deref() == Some(r.id.as_str());
+                let title_style = if doomed {
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                } else if selected == Some(i) {
+                    bold
+                } else {
+                    Style::default()
+                };
+                let mark = if r.current { " ● " } else { "   " };
+                let width = row.width as usize;
+                let detail = r.detail.chars().count();
+                let title = cut(&r.title, width.saturating_sub(3 + detail + 2));
+                let pad = width.saturating_sub(3 + title.chars().count() + detail + 1);
+                Line::from(vec![
+                    Span::styled(mark, Style::default().fg(Color::Green)),
+                    Span::styled(title, title_style),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(r.detail.clone(), dim),
+                ])
+            }
+        };
+        Paragraph::new(text).render(row, f.buffer_mut());
+    }
+
+    let last = Rect::new(inner.x + 1, inner.y + inner.height - 1, inner.width - 2, 1);
+    let line = if let Some(note) = &s.note {
+        Line::styled(note.clone(), Style::default().fg(Color::Red))
+    } else if s.confirm.is_some() {
+        Line::styled(
+            "Ctrl+D again deletes this session for good · any other key keeps it",
+            Style::default().fg(Color::Red),
+        )
+    } else {
+        let mut hints = s.hints();
+        if shown.len() > list.height as usize {
+            hints = format!("{}/{} · {hints}", s.selected + 1, shown.len());
+        }
+        Line::styled(hints, dim)
+    };
+    Paragraph::new(line).render(last, f.buffer_mut());
+}
+
 /// Context use as tokens and a share of the window. Tokens are shown because a short conversation stays under 1%
 /// of a large window for a while, and a bare "0%" reads as if nothing were counted.
 fn context_label(used: u64, size: u64) -> String {
@@ -699,7 +834,7 @@ fn tokens(n: u64) -> String {
 }
 
 /// Writes the home folder as `~`.
-fn home_relative(path: &str) -> String {
+pub fn home_relative(path: &str) -> String {
     let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned()) else {
         return path.to_string();
     };
@@ -766,7 +901,7 @@ mod tests {
         // Eight rows and a count, ending on the row above the input.
         assert_eq!(row(15), format!("   (10/{})", items.len()));
         assert!(row(14).starts_with(" › /skill:s2"), "{}", row(14));
-        assert!(row(7).starts_with("   /load <n|id>"), "{}", row(7));
+        assert!(row(7).starts_with("   /load <id>"), "{}", row(7));
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, palette().user);

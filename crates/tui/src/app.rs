@@ -87,7 +87,9 @@ enum Done {
     Prompt(Result<Value, RpcError>),
     Steer(Result<Value, RpcError>),
     Loaded(String, Result<Value, RpcError>),
-    Listed(Result<Value, RpcError>),
+    /// Sessions for the picker: of every folder, or of this one.
+    Listed(bool, Result<Value, RpcError>),
+    Deleted(String, Result<Value, RpcError>),
 }
 
 pub struct App {
@@ -125,6 +127,8 @@ pub struct App {
     pub model: String,
     pub context: Option<(u64, u64)>,
     pub selection: Option<Selection>,
+    /// List rows the picker had room for when last drawn: what PgUp and PgDn move.
+    pub picker_rows: std::cell::Cell<usize>,
     /// The command list's selected row and the first row it shows.
     pub menu_selected: usize,
     pub menu_first: usize,
@@ -136,7 +140,10 @@ pub struct App {
     pub copied: std::cell::RefCell<Option<String>>,
     /// A short note in the input's border, and when it goes away.
     pub flash: Option<(String, tokio::time::Instant)>,
-    listed: Vec<String>,
+    /// Models the agent offers, from its `configOptions`.
+    pub models: Vec<String>,
+    /// Open pickers, the one on screen last.
+    pub picker: Vec<crate::picker::Screen>,
     quit: bool,
     /// Set when the agent's output ended; the UI then exits and says where the agent's log is.
     agent_gone: bool,
@@ -145,7 +152,7 @@ pub struct App {
 
 pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
 wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output · drag to copy text\n\
-/new  new session · /sessions  list sessions · /load <n|id>  open one · /mode ask|full-access · /model <name> · /quit";
+/ lists commands · /sessions  find a session · /model  choose a model · /new · /mode ask|full-access · /quit";
 
 pub async fn run(opts: Options) -> Result<()> {
     let (client, mut events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
@@ -177,6 +184,7 @@ pub async fn run(opts: Options) -> Result<()> {
         model: opts.model.clone().unwrap_or_default(),
         context: None,
         selection: None,
+        picker_rows: std::cell::Cell::new(8),
         menu_selected: 0,
         menu_first: 0,
         menu_hidden: false,
@@ -184,7 +192,8 @@ pub async fn run(opts: Options) -> Result<()> {
         copied: Default::default(),
         flash: None,
         commands: Vec::new(),
-        listed: Vec::new(),
+        models: Vec::new(),
+        picker: Vec::new(),
         quit: false,
         agent_gone: false,
         done_tx,
@@ -386,6 +395,13 @@ impl App {
                     if let Some(m) = o.get("currentValue").and_then(Value::as_str) {
                         self.model = m.into();
                     }
+                    if let Some(list) = o.get("options").and_then(Value::as_array) {
+                        self.models = list
+                            .iter()
+                            .filter_map(|m| m.get("value").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect();
+                    }
                 }
             }
         }
@@ -535,26 +551,13 @@ impl App {
                 self.new_session().await;
                 self.info("new session");
             }
-            "/sessions" => {
-                let (client, tx, cwd) =
-                    (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
-                tokio::spawn(async move {
-                    let r = client
-                        .request(method::SESSION_LIST, json!({"cwd": cwd}))
-                        .await;
-                    let _ = tx.send(Done::Listed(r));
-                });
-            }
+            "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
             "/load" | "/resume" => {
-                let id = match arg.parse::<usize>() {
-                    Ok(n) if n >= 1 && n <= self.listed.len() => self.listed[n - 1].clone(),
-                    _ if !arg.is_empty() => arg,
-                    _ => {
-                        self.error("usage: /load <number from /sessions or session id>");
-                        return;
-                    }
-                };
-                self.load(id);
+                if arg.is_empty() {
+                    self.error("usage: /load <session id>; /sessions lists them");
+                    return;
+                }
+                self.load(arg);
             }
             "/mode" => {
                 let Some(sid) = self.session.clone() else {
@@ -577,7 +580,7 @@ impl App {
             }
             "/model" => {
                 if arg.is_empty() {
-                    self.info(format!("model: {}", self.model));
+                    self.open_models();
                 } else {
                     self.set_model(arg).await;
                 }
@@ -599,7 +602,149 @@ impl App {
         }
     }
 
+    fn open_models(&mut self) {
+        let mut models = self.models.clone();
+        if !self.model.is_empty() && !models.contains(&self.model) {
+            models.insert(0, self.model.clone());
+        }
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Model, "Models");
+        screen.set_rows(
+            models
+                .into_iter()
+                .map(|m| crate::picker::Row {
+                    current: m == self.model,
+                    title: m.clone(),
+                    id: m,
+                    detail: String::new(),
+                    group: String::new(),
+                })
+                .collect(),
+        );
+        self.picker.push(screen);
+    }
+
+    /// Opens the session picker, or switches the open one between this folder and all of them.
+    fn open_sessions(&mut self, all: bool) {
+        let kind = crate::picker::Kind::Sessions { all };
+        let title = if all {
+            "Sessions · all folders"
+        } else {
+            "Sessions · this folder"
+        };
+        let screen = crate::picker::Screen::new(kind, title);
+        match self.picker.last_mut() {
+            Some(top) if matches!(top.kind, crate::picker::Kind::Sessions { .. }) => *top = screen,
+            _ => self.picker.push(screen),
+        }
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        let params = if all {
+            json!({})
+        } else {
+            json!({"cwd": self.cwd})
+        };
+        tokio::spawn(async move {
+            let r = client.request(method::SESSION_LIST, params).await;
+            let _ = tx.send(Done::Listed(all, r));
+        });
+    }
+
+    fn session_rows(&self, v: &Value, all: bool) -> Vec<crate::picker::Row> {
+        let now = chrono::Local::now();
+        v["sessions"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| {
+                let id = s["sessionId"].as_str()?.to_string();
+                let when = s["updatedAt"]
+                    .as_str()
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                    .map(|t| t.with_timezone(&chrono::Local));
+                // Right-aligned to the same width, so the ages line up whatever is beside them.
+                let mut detail = format!(
+                    "{:>3}",
+                    when.map(|t| crate::picker::age((now - t).num_seconds()))
+                        .unwrap_or_default()
+                );
+                if all {
+                    if let Some(cwd) = s["cwd"].as_str() {
+                        detail = format!("{}  {detail}", crate::view::home_relative(cwd));
+                    }
+                }
+                let group = when
+                    .map(|t| (now.date_naive() - t.date_naive()).num_days())
+                    .map(crate::picker::day_group)
+                    .unwrap_or("Earlier");
+                Some(crate::picker::Row {
+                    current: self.session.as_deref() == Some(id.as_str()),
+                    title: s["title"].as_str().unwrap_or("(untitled)").to_string(),
+                    id,
+                    detail,
+                    group: group.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// Keys while a picker is open: the picker takes them all.
+    async fn on_picker_key(&mut self, key: KeyEvent) {
+        use crate::picker::{Action, Kind};
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.picker.clear();
+            return;
+        }
+        let page = self.picker_rows.get();
+        let Some(top) = self.picker.last_mut() else {
+            return;
+        };
+        let kind = top.kind;
+        match top.key(key, page) {
+            Action::None => {}
+            Action::Back => {
+                self.picker.pop();
+            }
+            Action::Toggle => {
+                if let Kind::Sessions { all } = kind {
+                    self.open_sessions(!all);
+                }
+            }
+            Action::Delete(id) => {
+                let (client, tx) = (self.client.clone(), self.done_tx.clone());
+                tokio::spawn(async move {
+                    let r = client
+                        .request(method::SESSION_DELETE, json!({"sessionId": id}))
+                        .await;
+                    let _ = tx.send(Done::Deleted(id, r));
+                });
+            }
+            Action::Pick(id) => match kind {
+                Kind::Model => {
+                    self.picker.clear();
+                    if id != self.model {
+                        self.set_model(id).await;
+                    }
+                }
+                Kind::Sessions { .. } => {
+                    self.picker.clear();
+                    if self.session.as_deref() != Some(id.as_str()) {
+                        self.load(id);
+                    }
+                }
+            },
+        }
+    }
+
     async fn on_term(&mut self, ev: TermEvent) {
+        if let (TermEvent::Mouse(m), Some(top)) = (&ev, self.picker.last_mut()) {
+            let code = match m.kind {
+                MouseEventKind::ScrollUp => KeyCode::Up,
+                MouseEventKind::ScrollDown => KeyCode::Down,
+                _ => return,
+            };
+            top.key(KeyEvent::new(code, KeyModifiers::NONE), 0);
+            return;
+        }
         if let TermEvent::Mouse(m) = &ev {
             let at = Position::new(m.column, m.row);
             match m.kind {
@@ -733,6 +878,10 @@ impl App {
     }
 
     async fn on_key(&mut self, key: KeyEvent) {
+        if !self.picker.is_empty() {
+            self.on_picker_key(key).await;
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if !ctrl && self.on_menu_key(&key) {
             return;
@@ -863,37 +1012,41 @@ impl App {
                     self.error(format!("cannot open {id}: {}", error_text(&e)));
                 }
             },
-            Done::Listed(r) => match r {
-                Ok(v) => {
-                    self.listed.clear();
-                    let mut lines =
-                        vec!["sessions in this folder (open with /load <n>):".to_string()];
-                    for (i, s) in v["sessions"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .iter()
-                        .take(30)
-                        .enumerate()
-                    {
-                        let id = s["sessionId"].as_str().unwrap_or_default().to_string();
-                        let title = s["title"].as_str().unwrap_or("(untitled)");
-                        let when = s["updatedAt"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .get(..16)
-                            .unwrap_or_default()
-                            .replace('T', " ");
-                        lines.push(format!("{:>3}. {when}  {title}", i + 1));
-                        self.listed.push(id);
+            Done::Listed(all, r) => {
+                let rows = r.as_ref().ok().map(|v| self.session_rows(v, all));
+                // The answer is for the picker on screen only if it still lists the same sessions.
+                let Some(top) = self
+                    .picker
+                    .last_mut()
+                    .filter(|t| t.kind == crate::picker::Kind::Sessions { all })
+                else {
+                    return;
+                };
+                match (rows, r) {
+                    (Some(rows), _) => top.set_rows(rows),
+                    (None, Err(e)) => {
+                        top.loading = false;
+                        top.note = Some(error_text(&e));
                     }
-                    if self.listed.is_empty() {
-                        lines.push("  none yet".into());
-                    }
-                    self.info(lines.join("\n"));
+                    (None, Ok(_)) => top.loading = false,
                 }
-                Err(e) => self.error(error_text(&e)),
-            },
+            }
+            Done::Deleted(id, r) => {
+                let top = self
+                    .picker
+                    .last_mut()
+                    .filter(|t| matches!(t.kind, crate::picker::Kind::Sessions { .. }));
+                match (r, top) {
+                    (Ok(_), Some(top)) => {
+                        top.rows.retain(|row| row.id != id);
+                        let len = top.shown().len();
+                        top.selected = top.selected.min(len.saturating_sub(1));
+                    }
+                    (Ok(_), None) => {}
+                    (Err(e), Some(top)) => top.note = Some(error_text(&e)),
+                    (Err(e), None) => self.error(error_text(&e)),
+                }
+            }
         }
     }
 

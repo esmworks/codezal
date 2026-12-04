@@ -6,6 +6,7 @@
 mod app;
 mod clipboard;
 mod markdown;
+mod picker;
 mod slash;
 mod stream;
 mod view;

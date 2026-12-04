@@ -13,9 +13,9 @@ pub struct Item {
 /// The TUI's own commands, in the order the list shows them before you type a letter.
 const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("new", None, "start a new session"),
-    ("sessions", None, "list this folder's sessions"),
-    ("load", Some("<n|id>"), "open a session from /sessions"),
-    ("model", None, "show the model; add a name to switch"),
+    ("sessions", None, "find, open or delete a session"),
+    ("load", Some("<id>"), "open a session by its id"),
+    ("model", None, "choose the model; or /model <name>"),
     (
         "mode",
         Some("ask|full-access"),
@@ -69,7 +69,7 @@ pub fn matches(input: &str, agent: &[(String, String)]) -> Vec<Item> {
 
 /// How well `query` matches `name`, lower is better: a prefix beats a run of letters further in, which beats
 /// letters scattered in order. None when the letters do not all appear in order.
-fn score(query: &str, name: &str) -> Option<u32> {
+pub fn score(query: &str, name: &str) -> Option<u32> {
     if name.starts_with(query) {
         return Some(0);
     }
