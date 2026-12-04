@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
 use crate::convert::{blocks_to_parts, clip, title_from};
 use crate::folders::{self, Folders};
-use crate::snapshot::Snapshots;
+use crate::snapshot::{CaptureError, Snapshots};
 use crate::{Client, Engine};
 
 /// A steering message waiting to go into the turn; `ack` is answered once it is in the history.
@@ -440,11 +440,16 @@ impl Session {
             return None;
         }
         let s = self.snapshots(eng)?;
-        let capture = s.capture(&self.id, None, "start");
-        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, capture).await {
-            Ok(Ok(tree)) => return Some(tree),
-            Ok(Err(e)) => e,
-            Err(_) => "it took too long".into(),
+        let why = match s.capture(&self.id, None, "start").await {
+            Ok(tree) => return Some(tree),
+            Err(CaptureError::Busy) => {
+                tracing::warn!(
+                    "session {}: no snapshot of the files for this message: the store stayed busy",
+                    self.id
+                );
+                return None;
+            }
+            Err(CaptureError::Failed(e)) => e,
         };
         tracing::warn!(
             "session {}: no snapshot of the files ({why}); going back will restore the conversation only",
@@ -464,9 +469,8 @@ impl Session {
         let Some(s) = self.snapshots(eng) else {
             return;
         };
-        let capture = s.capture(&self.id, Some(start), "end");
-        let why = match tokio::time::timeout(crate::snapshot::CAPTURE_TIMEOUT, capture).await {
-            Ok(Ok(_)) => {
+        let why = match s.capture(&self.id, Some(start), "end").await {
+            Ok(_) => {
                 let s = s.clone();
                 tokio::spawn(async move {
                     if let Err(e) = s.prune_if_due().await {
@@ -475,8 +479,9 @@ impl Session {
                 });
                 return;
             }
-            Ok(Err(e)) => e,
-            Err(_) => "it took too long".into(),
+            // The turn then runs to the next message's snapshot when going back.
+            Err(CaptureError::Busy) => return,
+            Err(CaptureError::Failed(e)) => e,
         };
         tracing::warn!(
             "session {}: no snapshot of the files at the end of the turn ({why}); going back to its message \

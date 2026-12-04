@@ -77,6 +77,16 @@ pub enum Scope {
     Paths(Vec<String>),
 }
 
+/// Why no snapshot was taken.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaptureError {
+    /// The store stayed locked by another command (another session's snapshot, or pruning) for
+    /// [`CAPTURE_TIMEOUT`]: worth trying again for the next message.
+    Busy,
+    /// Git failed or took longer than [`CAPTURE_TIMEOUT`].
+    Failed(String),
+}
+
 /// What putting a snapshot back did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Restored {
@@ -126,18 +136,28 @@ impl Snapshots {
     }
 
     /// Takes a snapshot of the folder for `session` and keeps it as `name` under the message whose snapshot is
-    /// `start` (the new one itself when `None`). Returns its id.
+    /// `start` (the new one itself when `None`). Returns its id. Waiting for the store and the snapshot itself
+    /// each get [`CAPTURE_TIMEOUT`]; a git stopped for taking too long is killed.
     pub async fn capture(
         &self,
         session: &str,
         start: Option<&str>,
         name: &str,
-    ) -> Result<String, String> {
-        let _held = self.lock().await?;
-        let tree = self.capture_locked().await?;
-        self.keep_locked(session, start.unwrap_or(&tree), name, &tree)
-            .await?;
-        Ok(tree)
+    ) -> Result<String, CaptureError> {
+        let _held = tokio::time::timeout(CAPTURE_TIMEOUT, self.lock())
+            .await
+            .map_err(|_| CaptureError::Busy)?
+            .map_err(CaptureError::Failed)?;
+        let work = async {
+            let tree = self.capture_locked().await?;
+            self.keep_locked(session, start.unwrap_or(&tree), name, &tree)
+                .await?;
+            Ok(tree)
+        };
+        tokio::time::timeout(CAPTURE_TIMEOUT, work)
+            .await
+            .map_err(|_| CaptureError::Failed("it took too long".into()))?
+            .map_err(CaptureError::Failed)
     }
 
     /// The snapshots taken when `session`'s turns ended, by the snapshot taken when each began.
@@ -650,6 +670,31 @@ mod tests {
         std::fs::write(s.git_dir.join("index.lock"), b"").unwrap();
         write(&repo.join("a.txt"), "2");
         s.capture("s1", None, "start").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_waits_while_another_process_holds_the_store() {
+        if !git_present() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, s) = repo(tmp.path());
+        write(&repo.join("a.txt"), "1");
+        s.capture("s1", None, "start").await.unwrap();
+        // Another process's lock is a lock on another handle of the same file.
+        let other = std::fs::OpenOptions::new()
+            .write(true)
+            .open(s.git_dir.join("codezal.lock"))
+            .unwrap();
+        other.lock().unwrap();
+        let waiting = tokio::spawn({
+            let s = s.clone();
+            async move { s.capture("s1", None, "start").await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished(), "the snapshot did not wait");
+        other.unlock().unwrap();
+        assert!(waiting.await.unwrap().is_ok());
     }
 
     #[tokio::test]
