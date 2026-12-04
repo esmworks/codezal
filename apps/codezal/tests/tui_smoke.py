@@ -1,4 +1,4 @@
-"""Drives the terminal UI in a pseudo-terminal: chat, a permission question, a tool call, the session list, stopping
+"""Drives the terminal UI in a pseudo-terminal: chat, a permission question, a tool call, the session picker, stopping
 a turn with Esc and quitting with Ctrl-D. Usage: tui_smoke.py <scratch dir> <fake provider port> <codezal binary>.
 Prints one "<needle>: yes|NO" line per expected text and the exit status."""
 import os, pty, sys, time, select, re, subprocess, json, signal
@@ -28,7 +28,8 @@ pump(2)
 send("hello\r", 2)
 send("run the shell command please\r", 2)
 send("y", 2)        # allow the permission question
-send("/sessions\r", 1.5)
+send("/sessions\r", 1.5)  # opens the session picker
+send("\x1b", 1)     # Esc with an empty search closes it; what follows goes to the chat again
 send("slow answer please\r", 2)
 send("\x1b", 2)     # Esc stops the turn
 send("\x04", 2)     # Ctrl-D quits
@@ -37,6 +38,6 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # Answers are drawn a few characters a frame, and the terminal is sent only the cells that changed, so a sentence
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
-for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "sessions in this folder", "stopped", "Done."]:
+for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done."]:
     print(f"{needle!r}: {'yes' if re.sub(r'\s+', '', needle) in text else 'NO'}")
 print("exit status", os.waitstatus_to_exitcode(status))
