@@ -16,7 +16,9 @@ jobs:
       matrix:
         include:
           - { runner: macos-14, target: aarch64-apple-darwin, os: darwin, cpu: arm64 }
-          - { runner: macos-13, target: x86_64-apple-darwin, os: darwin, cpu: x64 }
+          # Built on an Apple Silicon runner: GitHub no longer starts the Intel macOS runners this used, so the job
+          # waited in the queue for good.
+          - { runner: macos-14, target: x86_64-apple-darwin, os: darwin, cpu: x64, cross: true }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, os: linux, cpu: arm64 }
           - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os: linux, cpu: x64 }
           - { runner: windows-latest, target: x86_64-pc-windows-msvc, os: win32, cpu: x64, exe: .exe }
@@ -37,6 +39,10 @@ jobs:
       - run: cargo build --release --locked -p codezal --target ${{ matrix.target }}
       - run: node npm/scripts/platform-package.mjs ${{ matrix.os }} ${{ matrix.cpu }} target/${{ matrix.target }}/release/codezal${{ matrix.exe }} dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
       - run: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal${{ matrix.exe }} --version
+        if: ${{ !matrix.cross }}
+      # A binary for another processor may not start on the runner; its architecture is checked instead.
+      - run: lipo -archs dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal | grep -qx x86_64
+        if: ${{ matrix.cross }}
       - run: npm pack --pack-destination ../
         working-directory: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
       - uses: actions/upload-artifact@v4
