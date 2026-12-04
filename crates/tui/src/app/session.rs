@@ -231,7 +231,7 @@ impl App {
 
     /// Tab during a turn: the message waits for the turn to end. A command cannot wait and is refused.
     pub(super) fn queue(&mut self) {
-        let text = self.input.trim().to_string();
+        let text = self.composer.input.trim().to_string();
         if text.is_empty() || self.going_back() {
             return;
         }
@@ -239,9 +239,9 @@ impl App {
             self.error("a command cannot wait for the turn; stop it with Esc first");
             return;
         }
-        let text = self.pastes.expand(&text);
-        self.clear_input();
-        self.history.add(&text);
+        let text = self.composer.pastes.expand(&text);
+        self.composer.clear();
+        self.composer.history.add(&text);
         self.queued.push(text);
     }
 
@@ -255,8 +255,12 @@ impl App {
         }
         if stopped {
             let mut back = std::mem::take(&mut self.queued);
-            if !self.input.trim().is_empty() {
-                back.push(self.pastes.expand(&std::mem::take(&mut self.input)));
+            if !self.composer.input.trim().is_empty() {
+                back.push(
+                    self.composer
+                        .pastes
+                        .expand(&std::mem::take(&mut self.composer.input)),
+                );
             }
             self.set_input(back.join("\n"));
             self.info("the waiting messages are back in the input");
@@ -275,7 +279,10 @@ impl App {
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
         }
-        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let input = self
+            .composer
+            .pastes
+            .expand(&std::mem::take(&mut self.composer.input));
         let joined = if input.trim().is_empty() {
             text
         } else {
@@ -297,7 +304,10 @@ impl App {
             ));
             return;
         }
-        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let input = self
+            .composer
+            .pastes
+            .expand(&std::mem::take(&mut self.composer.input));
         let joined = if input.trim().is_empty() {
             text
         } else {
@@ -312,7 +322,7 @@ impl App {
 
     /// A message as it is sent: its text with the labels as typed, then the picture of each label it holds.
     pub(super) fn prompt(&self, text: String) -> Vec<ContentBlock> {
-        let pictures = self.images.blocks(&text);
+        let pictures = self.composer.images.blocks(&text);
         std::iter::once(ContentBlock::text(text))
             .chain(pictures)
             .collect()
@@ -456,7 +466,7 @@ impl App {
                 if back {
                     // What was typed while waiting stays; the message gone back to goes in only an empty input.
                     let text = v["text"].as_str().unwrap_or_default();
-                    let put_back = self.input.trim().is_empty() && !text.is_empty();
+                    let put_back = self.composer.input.trim().is_empty() && !text.is_empty();
                     if put_back {
                         self.set_input(text.to_string());
                     }

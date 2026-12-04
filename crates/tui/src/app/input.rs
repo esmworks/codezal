@@ -53,28 +53,30 @@ impl App {
     /// input, or while going through them), or else the start of the input. The transcript scrolls with the wheel
     /// and PgUp/PgDn only.
     pub(super) fn up(&mut self) {
-        if let Some(to) = line_above(&self.input, self.cursor) {
-            self.cursor = to;
-        } else if self.input.is_empty() || self.history.browsing(&self.input) {
-            if let Some(text) = self.history.older(&self.input) {
+        if let Some(to) = line_above(&self.composer.input, self.composer.cursor) {
+            self.composer.cursor = to;
+        } else if self.composer.input.is_empty()
+            || self.composer.history.browsing(&self.composer.input)
+        {
+            if let Some(text) = self.composer.history.older(&self.composer.input) {
                 self.recall(text);
             }
         } else {
-            self.cursor = 0;
+            self.composer.cursor = 0;
         }
     }
 
     /// ↓: the line below in a message of several lines; on the last line, the message typed after the one shown,
     /// or else the end of the input.
     pub(super) fn down(&mut self) {
-        if let Some(to) = line_below(&self.input, self.cursor) {
-            self.cursor = to;
-        } else if let Some(text) = self.history.newer(&self.input) {
+        if let Some(to) = line_below(&self.composer.input, self.composer.cursor) {
+            self.composer.cursor = to;
+        } else if let Some(text) = self.composer.history.newer(&self.composer.input) {
             self.recall(text);
-        } else if self.input.is_empty() && self.entries.iter().any(Entry::is_subagent) {
+        } else if self.composer.input.is_empty() && self.entries.iter().any(Entry::is_subagent) {
             self.open_agents();
         } else {
-            self.cursor = self.input.chars().count();
+            self.composer.cursor = self.composer.input.chars().count();
         }
     }
 
@@ -82,7 +84,7 @@ impl App {
     /// ↑ or ↓; typing opens the list again.
     pub(super) fn recall(&mut self, text: String) {
         self.set_input(text);
-        self.menu_hidden = true;
+        self.composer.menu_hidden = true;
     }
 
     pub(super) async fn on_term(&mut self, ev: TermEvent) {
@@ -208,38 +210,33 @@ impl App {
     /// What is listed above the input: the commands that match the `/` word being typed, or the files that match
     /// the `@` word the cursor is in, or nothing.
     pub fn menu(&self) -> Vec<crate::slash::Item> {
-        if self.menu_hidden {
+        if self.composer.menu_hidden {
             return Vec::new();
         }
-        if !self.input.contains('\n') {
-            let commands = crate::slash::matches(&self.input, &self.commands);
+        if !self.composer.input.contains('\n') {
+            let commands = crate::slash::matches(&self.composer.input, &self.commands);
             if !commands.is_empty() {
                 return commands;
             }
         }
-        match (self.mention(), &self.files) {
+        match (self.composer.mention(), &self.composer.files) {
             (Some((_, query)), Some(files)) => crate::mention::matches(query, files),
             _ => Vec::new(),
         }
-    }
-
-    /// The `@` word the cursor is in: where it starts, in bytes, and what is typed after the `@`.
-    pub(super) fn mention(&self) -> Option<(usize, &str)> {
-        crate::mention::token(&self.input, self.byte_at(self.cursor))
     }
 
     /// Lists the working folder's files in the background when an `@` word is being typed and they were not
     /// listed a moment ago.
     pub(super) fn want_files(&mut self) {
         const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
-        if self.mention().is_none() {
+        if self.composer.mention().is_none() {
             return;
         }
         let now = tokio::time::Instant::now();
-        if self.files_asked.is_some_and(|t| now - t < FRESH) {
+        if self.composer.files_asked.is_some_and(|t| now - t < FRESH) {
             return;
         }
-        self.files_asked = Some(now);
+        self.composer.files_asked = Some(now);
         let (root, tx) = (std::path::PathBuf::from(&self.cwd), self.done_tx.clone());
         tokio::task::spawn_blocking(move || {
             let _ = tx.send(Done::Files(crate::mention::list(&root)));
@@ -248,16 +245,16 @@ impl App {
 
     /// Puts `path` in place of the `@` word the cursor is in; false when the word already is that path.
     pub(super) fn choose_file(&mut self, path: &str) -> bool {
-        let Some((start, _)) = self.mention() else {
+        let Some((start, _)) = self.composer.mention() else {
             return false;
         };
-        let end = crate::mention::word_end(&self.input, start);
+        let end = crate::mention::word_end(&self.composer.input, start);
         let text = crate::mention::insertion(path);
-        if self.input[start..end] == *text.trim_end() {
+        if self.composer.input[start..end] == *text.trim_end() {
             return false;
         }
-        self.input.replace_range(start..end, &text);
-        self.cursor = self.input[..start + text.len()].chars().count();
+        self.composer.input.replace_range(start..end, &text);
+        self.composer.cursor = self.composer.input[..start + text.len()].chars().count();
         self.edited();
         true
     }
@@ -269,15 +266,16 @@ impl App {
         if items.is_empty() {
             return false;
         }
-        let selected = self.menu_selected.min(items.len() - 1);
+        let selected = self.composer.menu_selected.min(items.len() - 1);
         if items[selected].sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
             // A path already typed out, such as a folder's, leaves the key to do what it does without the list:
             // Enter sends the message.
             return self.choose_file(&items[selected].name);
         }
         let mut moved = |to: usize| {
-            self.menu_selected = to;
-            self.menu_first = crate::slash::window(self.menu_first, to, items.len());
+            self.composer.menu_selected = to;
+            self.composer.menu_first =
+                crate::slash::window(self.composer.menu_first, to, items.len());
         };
         match key.code {
             KeyCode::Up => moved(selected.checked_sub(1).unwrap_or(items.len() - 1)),
@@ -292,7 +290,7 @@ impl App {
                     return false;
                 }
             }
-            KeyCode::Esc => self.menu_hidden = true,
+            KeyCode::Esc => self.composer.menu_hidden = true,
             _ => return false,
         }
         true
@@ -300,17 +298,13 @@ impl App {
 
     /// Puts `text` in the input in place of what was there, labels included.
     pub(super) fn set_input(&mut self, text: String) {
-        self.pastes.clear();
-        self.input = text;
-        self.cursor = self.input.chars().count();
+        self.composer.set(text);
         self.edited();
     }
 
     /// The input changed: the command list opens again at its top.
     pub(super) fn edited(&mut self) {
-        self.menu_hidden = false;
-        self.menu_selected = 0;
-        self.menu_first = 0;
+        self.composer.reopen_menu();
         self.want_files();
     }
 
@@ -324,14 +318,14 @@ impl App {
             KeyCode::Char('c') if ctrl => {
                 if self.busy() {
                     self.stop();
-                } else if !self.input.is_empty() {
-                    self.clear_input();
+                } else if !self.composer.input.is_empty() {
+                    self.composer.clear();
                 } else {
                     self.quit = true;
                 }
             }
             KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() && !self.busy() {
+                if self.composer.input.is_empty() && !self.busy() {
                     self.quit = true;
                 }
             }
@@ -349,8 +343,8 @@ impl App {
                 let last = self.last_esc.take();
                 if self.busy() {
                     self.stop();
-                } else if !self.input.is_empty() {
-                    self.clear_input();
+                } else if !self.composer.input.is_empty() {
+                    self.composer.clear();
                 } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
                     self.open_rewind();
                 } else {
@@ -358,7 +352,7 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                let text = self.input.trim().to_string();
+                let text = self.composer.input.trim().to_string();
                 if text.is_empty() {
                     return;
                 }
@@ -366,9 +360,9 @@ impl App {
                     self.error("going back is not done yet; send this once it is");
                     return;
                 }
-                let text = self.pastes.expand(&text);
-                self.clear_input();
-                self.history.add(&text);
+                let text = self.composer.pastes.expand(&text);
+                self.composer.clear();
+                self.composer.history.add(&text);
                 if text.starts_with('/') {
                     self.command(&text).await;
                 } else if self.busy() {
@@ -380,44 +374,60 @@ impl App {
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace => {
-                if self.cursor > 0 {
+                if self.composer.cursor > 0 {
                     // A paste's label goes whole: a label missing a character would be sent as typed.
-                    let end = self.byte_at(self.cursor);
-                    let before = &self.input[..end];
-                    let label = self.pastes.ending(before).or(self.images.ending(before));
+                    let end = self.composer.byte_at(self.composer.cursor);
+                    let before = &self.composer.input[..end];
+                    let label = self
+                        .composer
+                        .pastes
+                        .ending(before)
+                        .or(self.composer.images.ending(before));
                     let len = label.map_or_else(
                         || {
-                            self.input[..end]
+                            self.composer.input[..end]
                                 .chars()
                                 .next_back()
                                 .map_or(0, char::len_utf8)
                         },
                         str::len,
                     );
-                    self.cursor -= self.input[end - len..end].chars().count();
-                    self.input.replace_range(end - len..end, "");
+                    self.composer.cursor -= self.composer.input[end - len..end].chars().count();
+                    self.composer.input.replace_range(end - len..end, "");
                     self.edited();
                 }
             }
             KeyCode::Delete => {
-                if self.cursor < self.input.chars().count() {
-                    let at = self.byte_at(self.cursor);
-                    let after = &self.input[at..];
-                    let label = self.pastes.starting(after).or(self.images.starting(after));
+                if self.composer.cursor < self.composer.input.chars().count() {
+                    let at = self.composer.byte_at(self.composer.cursor);
+                    let after = &self.composer.input[at..];
+                    let label = self
+                        .composer
+                        .pastes
+                        .starting(after)
+                        .or(self.composer.images.starting(after));
                     let len = label.map_or_else(
-                        || self.input[at..].chars().next().map_or(0, char::len_utf8),
+                        || {
+                            self.composer.input[at..]
+                                .chars()
+                                .next()
+                                .map_or(0, char::len_utf8)
+                        },
                         str::len,
                     );
-                    self.input.replace_range(at..at + len, "");
+                    self.composer.input.replace_range(at..at + len, "");
                     self.edited();
                 }
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
+            KeyCode::Left => self.composer.cursor = self.composer.cursor.saturating_sub(1),
+            KeyCode::Right => {
+                self.composer.cursor =
+                    (self.composer.cursor + 1).min(self.composer.input.chars().count())
+            }
             KeyCode::Home if ctrl => self.scroll_up.set(usize::MAX),
             KeyCode::End if ctrl => self.scroll_up.set(0),
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.chars().count(),
+            KeyCode::Home => self.composer.cursor = 0,
+            KeyCode::End => self.composer.cursor = self.composer.input.chars().count(),
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
             KeyCode::Tab if self.busy() => self.queue(),
@@ -428,25 +438,13 @@ impl App {
         }
     }
 
-    pub(super) fn byte_at(&self, chars: usize) -> usize {
-        self.input
-            .char_indices()
-            .nth(chars)
-            .map(|(i, _)| i)
-            .unwrap_or(self.input.len())
-    }
-
     pub(super) fn insert(&mut self, c: char) {
-        let at = self.byte_at(self.cursor);
-        self.input.insert(at, c);
-        self.cursor += 1;
+        self.composer.insert(c);
         self.edited();
     }
 
     pub(super) fn insert_str(&mut self, text: &str) {
-        let at = self.byte_at(self.cursor);
-        self.input.insert_str(at, text);
-        self.cursor += text.chars().count();
+        self.composer.insert_str(text);
         self.edited();
     }
 
@@ -456,7 +454,7 @@ impl App {
         if let Some(path) = crate::images::pasted_file(text) {
             match crate::images::read_file(&path) {
                 Ok((mime, data)) => {
-                    let label = self.images.add(mime, data);
+                    let label = self.composer.images.add(mime, data);
                     self.insert_str(&label);
                 }
                 Err(e) => {
@@ -466,23 +464,19 @@ impl App {
             }
             return;
         }
-        if let Some((label, whole)) = self.pastes.take_same(&self.input, text) {
-            let at = self.input.find(&label).unwrap_or_default();
-            self.input.replace_range(at..at + label.len(), &whole);
-            self.cursor = self.input[..at + whole.len()].chars().count();
+        if let Some((label, whole)) = self.composer.pastes.take_same(&self.composer.input, text) {
+            let at = self.composer.input.find(&label).unwrap_or_default();
+            self.composer
+                .input
+                .replace_range(at..at + label.len(), &whole);
+            self.composer.cursor = self.composer.input[..at + whole.len()].chars().count();
             self.edited();
             return;
         }
-        match self.pastes.add(text) {
+        match self.composer.pastes.add(text) {
             Some(label) => self.insert_str(&label),
             None => self.insert_str(text),
         }
-    }
-
-    pub(super) fn clear_input(&mut self) {
-        self.input.clear();
-        self.cursor = 0;
-        self.pastes.clear();
     }
 
     /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
