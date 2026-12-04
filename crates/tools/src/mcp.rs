@@ -442,6 +442,68 @@ for line in sys.stdin:
         conn.close().await;
     }
 
+    /// A streamable HTTP server that needs the Authorization header and answers one call as SSE.
+    #[tokio::test]
+    async fn http_server_round_trip_with_header() {
+        let Ok(python) = which("python3") else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("srv.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_DELETE(self):
+        self.send_response(204); self.end_headers()
+    def do_POST(self):
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer secret":
+            self.send_response(401); self.end_headers(); return
+        if "id" not in m:
+            self.send_response(202); self.end_headers(); return
+        meth = m["method"]
+        if meth == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "h", "version": "1"}}
+        elif meth == "tools/list": r = {"tools": [{"name": "add", "inputSchema": {"type": "object"}}]}
+        else: r = {"content": [{"type": "text", "text": "sum " + str(sum(m["params"]["arguments"].values()))}]}
+        if meth == "tools/call":
+            body = ("data: " + json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n\n").encode()
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        else:
+            body = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            if meth == "initialize": self.send_header("Mcp-Session-Id", "s1")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+srv = HTTPServer(("127.0.0.1", 0), H)
+print(srv.server_address[1], flush=True)
+srv.serve_forever()
+"#,
+        )
+        .unwrap();
+        let mut child = tokio::process::Command::new(&python)
+            .arg("-I")
+            .arg(&script)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut port).await.unwrap();
+        let server = McpServer::Http {
+            kind: "http".into(),
+            name: "h".into(),
+            url: format!("http://127.0.0.1:{}/mcp", port.trim()),
+            headers: vec![codezal_protocol::acp::HttpHeader { name: "Authorization".into(), value: "Bearer secret".into() }],
+        };
+        let conn = Connection::connect(&server, tmp.path(), &[], None, reqwest::Client::new()).await.unwrap();
+        assert_eq!(conn.list_tools().await.unwrap()[0].name, "add");
+        let out = conn.call_tool("add", json!({"a": 1, "b": 2})).await;
+        assert_eq!(out.text, "sum 3");
+        conn.close().await;
+        let _ = child.kill().await;
+    }
+
     fn which(bin: &str) -> Result<String> {
         for dir in std::env::var("PATH").unwrap_or_default().split(':') {
             let p = Path::new(dir).join(bin);
