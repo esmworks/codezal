@@ -9,6 +9,25 @@ are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
 
+## Why Codezal
+
+- **One agent, any front end.** The terminal UI, `codezal exec` and editors all drive the same agent over ACP, so an
+  editor gets the whole agent, not a reduced one. Its ACP behaviour is checked against recordings of other ACP agents
+  (see [ACP](#acp)).
+- **Mistakes can be undone.** In a git repository, `/rewind` takes the conversation and the files back to an earlier
+  message, and `/redo` brings them forward again. The recordings live in a store of their own, so your repository's
+  history, index and stash are left alone (see Rewind under [Behaviour worth knowing](#behaviour-worth-knowing)).
+- **Long sessions keep their thread.** Compaction updates the notes of the last compaction instead of summarising a
+  summary, keeps the request being worked on word for word, and carries the list of files read and changed.
+- **Your provider, your keys, nothing else.** OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, with
+  prompt caching where the provider offers it. No telemetry and no update checks; keys stay out of session files, and
+  commands run with variables that look like secrets removed from their environment.
+- **Guards that explain themselves.** In `ask` mode, "always allow" covers the command's leading words, which the
+  question shows, and reads outside the project are asked about because they go to the provider. A recursive or
+  forced `rm` that reaches outside the project is asked about in every mode.
+- **One binary.** Written in Rust; npm or cargo installs a single executable, with no runtime beside it (on Windows,
+  commands run in Git Bash).
+
 ## Install
 
 With npm:
