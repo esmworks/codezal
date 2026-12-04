@@ -23,7 +23,8 @@ From source (Rust 1.85 or newer):
 cargo install --path apps/codezal
 ```
 
-Builds target macOS and Linux on arm64 and x64.
+Builds target macOS and Linux on arm64 and x64, and Windows on x64. On Windows, commands run in Git Bash, so Git
+for Windows must be installed (or `CODEZAL_GIT_BASH_PATH` set to its `bash.exe`).
 
 ## Use
 

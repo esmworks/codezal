@@ -12,6 +12,7 @@ codezal exec "explain this repository"
 codezal acp                    # for editors and other ACP clients
 ```
 
-Builds exist for macOS and Linux on arm64 and x64. See https://github.com/esmworks/codezal for documentation.
+Builds exist for macOS and Linux on arm64 and x64, and for Windows on x64. On Windows, commands run in Git Bash,
+so Git for Windows must be installed. See https://github.com/esmworks/codezal for documentation.
 
 MIT licensed. "Codezal" is a trademark of Esmworks.

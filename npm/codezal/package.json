@@ -16,12 +16,13 @@
   "engines": {
     "node": ">=18"
   },
-  "os": ["darwin", "linux"],
+  "os": ["darwin", "linux", "win32"],
   "cpu": ["arm64", "x64"],
   "optionalDependencies": {
     "@esmworks/codezal-darwin-arm64": "0.1.0",
     "@esmworks/codezal-darwin-x64": "0.1.0",
     "@esmworks/codezal-linux-arm64": "0.1.0",
-    "@esmworks/codezal-linux-x64": "0.1.0"
+    "@esmworks/codezal-linux-x64": "0.1.0",
+    "@esmworks/codezal-win32-x64": "0.1.0"
   }
 }

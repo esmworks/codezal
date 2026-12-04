@@ -10,6 +10,7 @@ const PACKAGES = {
   "darwin x64": "@esmworks/codezal-darwin-x64",
   "linux arm64": "@esmworks/codezal-linux-arm64",
   "linux x64": "@esmworks/codezal-linux-x64",
+  "win32 x64": "@esmworks/codezal-win32-x64",
 };
 
 function fail(message) {
@@ -27,7 +28,7 @@ function binaryPath() {
     fail(`there is no build for ${key} yet; supported: ${Object.keys(PACKAGES).join(", ")}`);
   }
   try {
-    return require.resolve(`${pkg}/bin/codezal`);
+    return require.resolve(`${pkg}/bin/codezal${process.platform === "win32" ? ".exe" : ""}`);
   } catch {
     fail(
       `${pkg} is not installed. Reinstall without --no-optional or --omit=optional, ` +

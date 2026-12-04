@@ -19,7 +19,12 @@ jobs:
           - { runner: macos-13, target: x86_64-apple-darwin, os: darwin, cpu: x64 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, os: linux, cpu: arm64 }
           - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os: linux, cpu: x64 }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, os: win32, cpu: x64, exe: .exe }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        # The same commands on every runner, Windows included.
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -30,8 +35,8 @@ jobs:
           node-version: 22
       - run: node npm/scripts/check-versions.mjs
       - run: cargo build --release --locked -p codezal --target ${{ matrix.target }}
-      - run: node npm/scripts/platform-package.mjs ${{ matrix.os }} ${{ matrix.cpu }} target/${{ matrix.target }}/release/codezal dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
-      - run: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal --version
+      - run: node npm/scripts/platform-package.mjs ${{ matrix.os }} ${{ matrix.cpu }} target/${{ matrix.target }}/release/codezal${{ matrix.exe }} dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
+      - run: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal${{ matrix.exe }} --version
       - run: npm pack --pack-destination ../
         working-directory: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
       - uses: actions/upload-artifact@v4

@@ -1,6 +1,7 @@
 // Builds the npm package that carries the codezal binary for one platform.
 // Usage: node platform-package.mjs <os> <cpu> <binary> <out-dir>
-//   os: darwin | linux, cpu: arm64 | x64. The version is taken from npm/codezal/package.json.
+//   os: darwin | linux | win32, cpu: arm64 | x64 (win32: x64 only). The version is taken from
+//   npm/codezal/package.json.
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,8 @@ if (!os || !cpu || !binary || !out) {
   console.error("usage: node platform-package.mjs <os> <cpu> <binary> <out-dir>");
   process.exit(2);
 }
-if (!["darwin", "linux"].includes(os) || !["arm64", "x64"].includes(cpu)) {
+const supported = { darwin: ["arm64", "x64"], linux: ["arm64", "x64"], win32: ["x64"] };
+if (!supported[os]?.includes(cpu)) {
   console.error(`unsupported platform ${os} ${cpu}`);
   process.exit(2);
 }
@@ -21,9 +23,11 @@ if (main.optionalDependencies?.[name] !== main.version) {
   console.error(`${name} ${main.version} is not listed in @esmworks/codezal's optionalDependencies`);
   process.exit(1);
 }
+// Windows starts a program by its extension, so the binary keeps it there.
+const file = `bin/codezal${os === "win32" ? ".exe" : ""}`;
 mkdirSync(join(out, "bin"), { recursive: true });
-copyFileSync(binary, join(out, "bin", "codezal"));
-chmodSync(join(out, "bin", "codezal"), 0o755);
+copyFileSync(binary, join(out, file));
+chmodSync(join(out, file), 0o755);
 copyFileSync(join(here, "..", "codezal", "LICENSE"), join(out, "LICENSE"));
 writeFileSync(
   join(out, "README.md"),
@@ -38,7 +42,7 @@ const pkg = {
   repository: main.repository,
   os: [os],
   cpu: [cpu],
-  files: ["bin/codezal"],
+  files: [file],
   preferUnplugged: true,
 };
 writeFileSync(join(out, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
