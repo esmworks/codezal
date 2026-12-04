@@ -1,26 +1,11 @@
-//! End-to-end checks of `codezal acp` against a scripted provider (tools/acp-record). They need python3 and are
-//! skipped without it.
+//! End-to-end checks of `codezal acp` against a scripted provider (tools/acp-record). They need python3.
+
+mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
-fn have_python() -> bool {
-    Command::new("python3")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
 
 /// Every scenario matches at least one reference agent, and the session files hold no trace of the API key.
 #[test]
@@ -35,11 +20,10 @@ fn scenarios_match_over_the_anthropic_api() {
 }
 
 fn run_scenarios(fake_api: Option<&str>) {
-    if !have_python() {
-        eprintln!("python3 not found; skipping");
+    if !common::python() {
         return;
     }
-    let repo = repo();
+    let repo = common::repo();
     let rec = repo.join("tools/acp-record");
     let out = tempfile::tempdir().unwrap();
     let status = Command::new("bash")
@@ -154,11 +138,10 @@ fn processes_matching(needle: &str) -> Vec<String> {
 /// Killing codezal with SIGKILL, when none of its own cleanup runs, still ends the command it started.
 #[test]
 fn killing_codezal_kills_its_running_command() {
-    if !have_python() {
-        eprintln!("python3 not found; skipping");
+    if !common::python() {
         return;
     }
-    let rec = repo().join("tools/acp-record");
+    let rec = common::repo().join("tools/acp-record");
     let iso = tempfile::tempdir().unwrap();
     let mut fake = Command::new("python3")
         .arg("-I")
@@ -249,11 +232,10 @@ fn killing_codezal_kills_its_running_command() {
 /// A cancel written right behind its prompt still stops the turn: the turn is reserved in message order.
 #[test]
 fn cancel_sent_with_the_prompt_stops_the_turn() {
-    if !have_python() {
-        eprintln!("python3 not found; skipping");
+    if !common::python() {
         return;
     }
-    let rec = repo().join("tools/acp-record");
+    let rec = common::repo().join("tools/acp-record");
     let iso = tempfile::tempdir().unwrap();
     let mut fake = Command::new("python3")
         .arg("-I")

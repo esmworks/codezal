@@ -271,10 +271,11 @@ cargo test -p codezal-core          # one crate
 cargo test -p codezal --test conformance
 ```
 
-The end-to-end tests need `python3`. `tools/acp-record` holds scripted providers and a recorder that runs fixed
-scenarios against an ACP agent; `fixtures/` holds recordings of two other ACP agents. The conformance test runs the
-same scenarios against `codezal acp` and checks that the order of messages, tool status changes, stop reasons,
-errors and session replay match what those agents do.
+The end-to-end tests need `python3`, and fail without it; `CODEZAL_SKIP_PYTHON_TESTS=1` skips them.
+`tools/acp-record` holds scripted providers and a recorder that runs fixed scenarios against an ACP agent;
+`fixtures/` holds recordings of two other ACP agents. The conformance test runs the same scenarios against
+`codezal acp` and checks that the order of messages, tool status changes, stop reasons, errors and session replay
+match what those agents do.
 
 | Path | What |
 | --- | --- |
