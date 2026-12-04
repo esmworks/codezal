@@ -13,15 +13,13 @@ use ratatui::Frame;
 use crate::app::{App, Entry, Page, Top};
 use crate::markdown::{clean, plain, render_cached, Blocks};
 
-/// Output lines shown for a tool call until the output is expanded.
-const TOOL_PREVIEW_LINES: usize = 10;
+/// Output lines shown under a tool call until the output is expanded.
+const TOOL_PREVIEW_LINES: usize = 3;
 
-/// Background colours of the panels that hold your messages and tool calls.
+/// Background colours of the panels that hold your messages and the command list.
 struct Palette {
     user: Color,
-    running: Color,
-    done: Color,
-    failed: Color,
+    panel: Color,
 }
 
 /// Panels need a background that differs from the terminal's a little. Terminals that say so in `COLORFGBG`
@@ -36,16 +34,12 @@ fn palette() -> &'static Palette {
         if light {
             Palette {
                 user: Color::Rgb(226, 232, 244),
-                running: Color::Rgb(232, 232, 236),
-                done: Color::Rgb(226, 238, 232),
-                failed: Color::Rgb(244, 230, 226),
+                panel: Color::Rgb(232, 232, 236),
             }
         } else {
             Palette {
                 user: Color::Rgb(30, 41, 59),
-                running: Color::Rgb(44, 46, 54),
-                done: Color::Rgb(24, 58, 44),
-                failed: Color::Rgb(70, 36, 28),
+                panel: Color::Rgb(44, 46, 54),
             }
         }
     })
@@ -278,15 +272,7 @@ fn entry_lines(
         Entry::User(t) => (plain(t, Style::default()), Some(palette().user)),
         Entry::Agent(t) => (render_cached(t, blocks), None),
         Entry::Thought(t) => (plain(t, dim.add_modifier(Modifier::ITALIC)), None),
-        Entry::Tool { status, .. } => {
-            let p = palette();
-            let bg = match status {
-                ToolCallStatus::Pending | ToolCallStatus::InProgress => p.running,
-                ToolCallStatus::Completed => p.done,
-                ToolCallStatus::Failed => p.failed,
-            };
-            (tool_lines(e, expanded), Some(bg))
-        }
+        Entry::Tool { .. } => (tool_lines(e, expanded), None),
         Entry::Plan(entries) => {
             let lines = entries
                 .iter()
@@ -370,9 +356,10 @@ fn help_lines(text: &str, width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// A tool call: a title line, its output, and how long it took. A command shows the end of its output, where
-/// results and errors are; a file that was read is hidden, since the model read it, not you; other output shows
-/// its start. Ctrl+O shows all of it.
+/// A tool call on one line, its mark, title and how long it took, with a few lines of its output under it. A
+/// command shows the end of its output, where results and errors are, and so does a call that failed; reading,
+/// searching and fetching show only how much they got, since the model read it, not you; other output shows its
+/// start. Ctrl+O shows all of it.
 fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     let Entry::Tool {
         title,
@@ -388,17 +375,85 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         return Vec::new();
     };
     let dim = Style::default().fg(Color::DarkGray);
+    let output = clean(output);
+    let out: Vec<&str> = output.lines().collect();
+    let failed = *status == ToolCallStatus::Failed;
+    let quiet = !failed && is_exploring(*kind);
+
+    let mut head = tool_head(title, *kind, *status);
+    if !detail.is_empty() {
+        head.push(Span::styled(detail.clone(), dim));
+    }
+    let mut note = Vec::new();
+    if quiet && !expanded && !out.is_empty() {
+        let n = out.len();
+        note.push(format!("{n} {}", if n == 1 { "line" } else { "lines" }));
+    }
+    if let Some(t) = took {
+        note.push(took_label(*t));
+    }
+    if !note.is_empty() {
+        head.push(Span::styled(format!(" · {}", note.join(" · ")), dim));
+    }
+    let mut lines = vec![Line::from(head)];
+    lines.extend(subagent_lines(children, *status, expanded));
+
+    if out.is_empty() || (quiet && !expanded) {
+        return lines;
+    }
+    let tail = failed || *kind == Some(ToolKind::Execute);
+    let (shown, hidden): (&[&str], Option<String>) = if expanded || out.len() <= TOOL_PREVIEW_LINES
+    {
+        (&out, None)
+    } else if tail {
+        let skipped = out.len() - TOOL_PREVIEW_LINES;
+        (&out[skipped..], Some(format!("… {skipped} earlier lines")))
+    } else {
+        let more = out.len() - TOOL_PREVIEW_LINES;
+        (
+            &out[..TOOL_PREVIEW_LINES],
+            Some(format!("… {more} more lines")),
+        )
+    };
+    // Lines left out are counted where they were: above the end of a command's output, below the start of the rest.
+    let mut body: Vec<Line<'static>> = Vec::new();
+    if let (true, Some(h)) = (tail, &hidden) {
+        body.push(Line::styled(h.clone(), dim));
+    }
+    // A preview is drawn dim, as it is a glimpse; the whole output in the terminal's own colour.
+    let style = if expanded { Style::default() } else { dim };
+    body.extend(shown.iter().map(|l| Line::styled(l.to_string(), style)));
+    if let (false, Some(h)) = (tail, hidden) {
+        body.push(Line::styled(h, dim));
+    }
+    for (i, mut line) in body.into_iter().enumerate() {
+        line.spans
+            .insert(0, Span::styled(if i == 0 { "  └ " } else { "    " }, dim));
+        lines.push(line);
+    }
+    lines
+}
+
+/// Whether a call only looks around: reads a file, searches or fetches.
+fn is_exploring(kind: Option<ToolKind>) -> bool {
+    matches!(
+        kind,
+        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch)
+    )
+}
+
+/// A call's mark and title: the verb in bold, or a command after `$`.
+fn tool_head(title: &str, kind: Option<ToolKind>, status: ToolCallStatus) -> Vec<Span<'static>> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let title = clean(title);
-    let mut head = Vec::new();
-    match status {
+    let mut head = vec![match status {
         ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-            head.push(Span::styled("◐ ", Style::default().fg(Color::Yellow)))
+            Span::styled("◐ ", Style::default().fg(Color::Yellow))
         }
-        ToolCallStatus::Failed => head.push(Span::styled("✗ ", Style::default().fg(Color::Red))),
-        ToolCallStatus::Completed => {}
-    }
-    if *kind == Some(ToolKind::Execute) {
+        ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
+        ToolCallStatus::Completed => Span::styled("• ", Style::default().fg(Color::Green)),
+    }];
+    if kind == Some(ToolKind::Execute) {
         head.push(Span::styled(format!("$ {title}"), bold));
     } else {
         match title.split_once(' ') {
@@ -409,54 +464,15 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
             None => head.push(Span::styled(title, bold)),
         }
     }
-    if !detail.is_empty() {
-        head.push(Span::styled(detail.clone(), dim));
-    }
-    let mut lines = vec![Line::from(head)];
-    lines.extend(subagent_lines(children, *status, expanded));
+    head
+}
 
-    let output = clean(output);
-    let out: Vec<&str> = output.lines().collect();
-    let hide_read = *kind == Some(ToolKind::Read) && *status != ToolCallStatus::Failed;
-    let shown: Vec<Line<'static>> = if out.is_empty() || (hide_read && !expanded) {
-        Vec::new()
-    } else if expanded || out.len() <= TOOL_PREVIEW_LINES {
-        out.iter().map(|l| Line::raw(l.to_string())).collect()
-    } else if *kind == Some(ToolKind::Execute) {
-        let skipped = out.len() - TOOL_PREVIEW_LINES;
-        std::iter::once(Line::styled(
-            format!("… {skipped} earlier lines (ctrl+o to expand)"),
-            dim,
-        ))
-        .chain(out[skipped..].iter().map(|l| Line::raw(l.to_string())))
-        .collect()
+fn took_label(t: std::time::Duration) -> String {
+    if t.as_millis() < 1000 {
+        format!("{}ms", t.as_millis())
     } else {
-        out[..TOOL_PREVIEW_LINES]
-            .iter()
-            .map(|l| Line::raw(l.to_string()))
-            .chain(std::iter::once(Line::styled(
-                format!(
-                    "… {} more lines (ctrl+o to expand)",
-                    out.len() - TOOL_PREVIEW_LINES
-                ),
-                dim,
-            )))
-            .collect()
-    };
-    if !shown.is_empty() {
-        lines.push(Line::default());
-        lines.extend(shown);
+        format!("{:.1}s", t.as_secs_f64())
     }
-    if let Some(t) = took {
-        lines.push(Line::default());
-        let took = if t.as_millis() < 1000 {
-            format!("Took {}ms", t.as_millis())
-        } else {
-            format!("Took {:.1}s", t.as_secs_f64())
-        };
-        lines.push(Line::styled(took, dim));
-    }
-    lines
 }
 
 /// Most of a running subagent's calls shown under its title; the earlier ones are counted.
@@ -1092,7 +1108,7 @@ fn draw_menu(
         .enumerate()
         .map(|(row, item)| {
             let on = first + row == selected;
-            let bg = if on { p.user } else { p.running };
+            let bg = if on { p.user } else { p.panel };
             let name = Style::default().bg(bg);
             let name = if on {
                 name.add_modifier(Modifier::BOLD)
@@ -1115,7 +1131,7 @@ fn draw_menu(
     let skip = lines.len().saturating_sub(height as usize);
     Clear.render(area, buf);
     // The panel and the selected row fill the full width, not just their text.
-    buf.set_style(area, Style::default().bg(p.running));
+    buf.set_style(area, Style::default().bg(p.panel));
     if let Some(y) = (selected - first).checked_sub(skip) {
         let row = Rect::new(area.x, area.y + y as u16, area.width, 1);
         buf.set_style(row, Style::default().bg(p.user));
@@ -1514,7 +1530,7 @@ mod tests {
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, palette().user);
-        assert_eq!(buf[(59, 13)].bg, palette().running);
+        assert_eq!(buf[(59, 13)].bg, palette().panel);
     }
 
     #[test]
@@ -1792,7 +1808,7 @@ mod tests {
     }
 
     #[test]
-    fn commands_show_their_last_lines_and_expand() {
+    fn a_command_is_one_line_with_the_end_of_its_output_under_it() {
         let out: Vec<String> = (1..=15).map(|i| format!("line {i}")).collect();
         let e = tool(
             ToolKind::Execute,
@@ -1800,35 +1816,75 @@ mod tests {
             &out.join("\n"),
             ToolCallStatus::Completed,
         );
-        let shown = texts(&tool_lines(&e, false));
-        assert_eq!(shown[0], "$ ls");
-        assert_eq!(shown[2], "… 5 earlier lines (ctrl+o to expand)");
-        assert_eq!(shown[3], "line 6");
-        assert_eq!(shown[12], "line 15");
-        assert_eq!(shown.last().unwrap(), "Took 1.2s");
-        assert_eq!(tool_lines(&e, true).len(), 1 + 1 + 15 + 2);
+        assert_eq!(
+            texts(&tool_lines(&e, false)),
+            [
+                "• $ ls · 1.2s",
+                "  └ … 12 earlier lines",
+                "    line 13",
+                "    line 14",
+                "    line 15"
+            ]
+        );
+        assert_eq!(tool_lines(&e, true).len(), 1 + 15);
+        // A short output is shown whole, a command with none is its title alone.
+        let short = tool(ToolKind::Execute, "ls", "a\nb", ToolCallStatus::Completed);
+        assert_eq!(
+            texts(&tool_lines(&short, false)),
+            ["• $ ls · 1.2s", "  └ a", "    b"]
+        );
+        let quiet = tool(ToolKind::Execute, "true", "", ToolCallStatus::Completed);
+        assert_eq!(texts(&tool_lines(&quiet, false)), ["• $ true · 1.2s"]);
+        // Other output shows its start.
+        let other = tool(
+            ToolKind::Other,
+            "Ask docs",
+            &out.join("\n"),
+            ToolCallStatus::Completed,
+        );
+        let shown = texts(&tool_lines(&other, false));
+        assert_eq!(shown[1], "  └ line 1");
+        assert_eq!(shown[4], "    … 12 more lines");
+        // Nothing of it sits on a panel.
+        let mut cache = DrawCache::default();
+        assert_eq!(cache.update(&[e], 40, false), [6]);
+        assert_eq!(cache.drawn[0].panel, None);
     }
 
     #[test]
-    fn a_finished_read_hides_the_file_until_expanded() {
+    fn reading_searching_and_fetching_count_what_they_got() {
         let e = tool(
             ToolKind::Read,
             "Read src/a.rs",
-            "fn a() {}",
+            "fn a() {}\nfn b() {}",
             ToolCallStatus::Completed,
         );
         assert_eq!(
             texts(&tool_lines(&e, false)),
-            ["Read src/a.rs", "", "Took 1.2s"]
+            ["• Read src/a.rs · 2 lines · 1.2s"]
         );
-        assert!(texts(&tool_lines(&e, true)).contains(&"fn a() {}".to_string()));
+        assert!(texts(&tool_lines(&e, true)).contains(&"    fn b() {}".to_string()));
+        let fetch = tool(
+            ToolKind::Fetch,
+            "Fetch https://example.com",
+            "x",
+            ToolCallStatus::Completed,
+        );
+        assert_eq!(
+            texts(&tool_lines(&fetch, false)),
+            ["• Fetch https://example.com · 1 line · 1.2s"]
+        );
+        // A failure shows why, at the end of what it said.
         let failed = tool(
             ToolKind::Read,
             "Read x",
             "no such file",
             ToolCallStatus::Failed,
         );
-        assert!(texts(&tool_lines(&failed, false)).contains(&"no such file".to_string()));
+        assert_eq!(
+            texts(&tool_lines(&failed, false)),
+            ["✗ Read x · 1.2s", "  └ no such file"]
+        );
     }
 
     #[test]
