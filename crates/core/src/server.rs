@@ -220,12 +220,18 @@ where
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
-/// Tells the client which `/skill:<name>` commands the session's folder has.
+/// Tells the client which commands the session takes: `/compact` and the `/skill:<name>` commands of the
+/// session's folder.
 fn announce_commands(engine: &Engine, peer: &Arc<Peer>, s: &Session) {
-    let commands = crate::prompt::skill_commands(&crate::prompt::skills(&s.cwd, engine.home()));
-    if commands.is_empty() {
-        return;
-    }
+    let mut commands = vec![json!({
+        "name": "compact",
+        "description": "Summarise the conversation so far to free context",
+        "input": {"hint": "what the summary should concentrate on (optional)"},
+    })];
+    commands.extend(crate::prompt::skill_commands(&crate::prompt::skills(
+        &s.cwd,
+        engine.home(),
+    )));
     peer.notify(SessionNotification {
         session_id: s.id.clone(),
         update: SessionUpdate::AvailableCommandsUpdate {

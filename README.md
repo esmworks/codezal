@@ -91,7 +91,8 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   15% of the window or a full answer plus 4096 tokens, whichever is larger. The summariser gets the old part as a
   transcript and updates the notes of an earlier compaction rather than summarising them again; a request still
   being worked on is kept word for word, and the files read and changed with `read`, `write` and `edit` are listed
-  after the notes, carried from one compaction to the next. `compaction` in the config changes this:
+  after the notes, carried from one compaction to the next. `/compact` compacts at once; words after it tell the
+  summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the config changes this:
   `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still happens when a
   request is refused as too long).
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and

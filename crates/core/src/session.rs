@@ -221,11 +221,13 @@ const SUMMARY_MAX_TOKENS: u32 = 16_384;
 
 /// Why a compaction runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Why {
+pub(crate) enum Why<'a> {
     /// Checked before every model call; runs only when the context is full enough.
     Full,
     /// The provider refused a request as too long.
     TooLong,
+    /// The user asked, with what the summary should concentrate on.
+    Asked { focus: Option<&'a str> },
 }
 
 /// What a compaction did.
@@ -426,16 +428,80 @@ impl Session {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
         let mut parts = blocks_to_parts(&blocks);
-        let result = match self.expand_skill_command(eng, &mut parts) {
-            Err(e) => Err(e),
-            Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
-            Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+        let result = if let Some(focus) = self.compact_command(&parts) {
+            self.compact_on_request(eng, client, &cancel, focus.as_deref())
+                .await
+        } else {
+            match self.expand_skill_command(eng, &mut parts) {
+                Err(e) => Err(e),
+                Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
+                Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+            }
         };
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
         rx.close();
         while rx.try_recv().is_ok() {}
         result
+    }
+
+    /// The focus of a `/compact [focus]` message, `Some(None)` for a bare `/compact`; `None` for any other
+    /// message. A subagent's task is never taken as the command: it comes from a model, not from the user.
+    fn compact_command(&self, parts: &[Part]) -> Option<Option<String>> {
+        if self.parent.is_some() || parts.len() != 1 {
+            return None;
+        }
+        let Some(Part::Text { text }) = parts.first() else {
+            return None;
+        };
+        let rest = text.trim().strip_prefix("/compact")?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let focus = rest.trim();
+        Some((!focus.is_empty()).then(|| focus.to_string()))
+    }
+
+    /// Compacts because the user asked, and answers with what it did. Nothing goes into the history, so the
+    /// request does not take the room it frees.
+    async fn compact_on_request(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        cancel: &CancellationToken,
+        focus: Option<&str>,
+    ) -> Result<PromptResponse, RpcError> {
+        let model_override = self.state.lock().await.model.clone();
+        let (provider, model) = eng.resolve(model_override.as_deref())?;
+        let outcome = self
+            .compact(eng, client, &provider, &model, cancel, Why::Asked { focus })
+            .await;
+        if cancel.is_cancelled() {
+            return Ok(PromptResponse {
+                stop_reason: StopReason::Cancelled,
+                usage: None,
+            });
+        }
+        let text = match outcome {
+            Compacted::Done { before, after } => {
+                format!("Conversation compacted: about {before} → {after} tokens.")
+            }
+            Compacted::NotNeeded | Compacted::NothingToCut => {
+                "There is nothing to compact yet.".to_string()
+            }
+            Compacted::Failed(e) => format!("Compaction failed: {e}"),
+        };
+        self.notify(
+            client,
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::text(text),
+                message_id: None,
+            },
+        );
+        Ok(PromptResponse {
+            stop_reason: StopReason::EndTurn,
+            usage: None,
+        })
     }
 
     /// Replaces a `/skill:<name>` message with the skill's text; see [`crate::prompt::expand_skill_command`].
@@ -1035,9 +1101,12 @@ impl Session {
         provider: &Arc<dyn codezal_providers::Provider>,
         model: &str,
         cancel: &CancellationToken,
-        why: Why,
+        why: Why<'_>,
     ) -> Compacted {
-        let focus = None;
+        let focus = match why {
+            Why::Asked { focus } => focus,
+            Why::Full | Why::TooLong => None,
+        };
         let (items, due) = {
             let st = self.state.lock().await;
             (
@@ -1123,16 +1192,26 @@ impl Session {
         st.context_len = 0;
         st.compacted = true;
         drop(st);
+        // The client's context meter would otherwise show the old size until the next call.
         self.notify(
             client,
-            SessionUpdate::AgentThoughtChunk {
-                content: ContentBlock::text(format!(
-                    "[Earlier conversation summarised to free context: about {} → {} tokens]",
-                    before, after
-                )),
-                message_id: None,
+            SessionUpdate::UsageUpdate {
+                used: after as u64,
+                size: eng.config.context_window,
             },
         );
+        // One the user asked for is reported by the caller, as the answer to the request.
+        if !matches!(why, Why::Asked { .. }) {
+            self.notify(
+                client,
+                SessionUpdate::AgentThoughtChunk {
+                    content: ContentBlock::text(format!(
+                        "[Earlier conversation summarised to free context: about {before} → {after} tokens]"
+                    )),
+                    message_id: None,
+                },
+            );
+        }
         Compacted::Done { before, after }
     }
 
@@ -1273,6 +1352,37 @@ mod tests {
             compacted: false,
             nested_instructions: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn reads_the_compact_command_and_its_focus() {
+        let mut s = Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        );
+        let text = |t: &str| vec![Part::Text { text: t.into() }];
+        assert_eq!(s.compact_command(&text("/compact")), Some(None));
+        assert_eq!(
+            s.compact_command(&text("  /compact  keep the parser plan \n")),
+            Some(Some("keep the parser plan".into()))
+        );
+        assert_eq!(s.compact_command(&text("/compaction please")), None);
+        assert_eq!(s.compact_command(&text("please /compact")), None);
+        let with_picture = vec![
+            Part::Text {
+                text: "/compact".into(),
+            },
+            Part::Image {
+                mime_type: "image/png".into(),
+                data: "AAAA".into(),
+            },
+        ];
+        assert_eq!(s.compact_command(&with_picture), None);
+        s.parent = Some("p".into());
+        assert_eq!(s.compact_command(&text("/compact")), None);
     }
 
     #[test]
