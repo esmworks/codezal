@@ -57,8 +57,13 @@ class Cell:
 class Screen:
     """A terminal's screen and modes, fed with what a program writes to it."""
 
-    def __init__(self, rows, cols, keyboard_protocol=False):
+    def __init__(self, rows, cols, keyboard_protocol=False, background=None, answers=True):
         self.rows, self.cols = rows, cols
+        # How the terminal answers questions: whether it speaks the kitty keyboard protocol, its background colour
+        # (r, g, b) if it tells it, and whether it answers anything at all.
+        self.background = background
+        self.answers = answers
+        self.pushes = 0  # times the keyboard protocol was turned on
         self.grid = [[Cell() for _ in range(cols)] for _ in range(rows)]
         self.x = self.y = 0
         self.wrap = False
@@ -132,6 +137,9 @@ class Screen:
                 return None
             if k == "]":
                 self.osc.append(body)
+                if body == "11;?" and self.background and self.answers:
+                    r, g, b = self.background
+                    self.replies += f"\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\".encode()
             elif k != "P" or not body.startswith(("+q", "$q")):
                 fail(f"string sequence ESC {k} {body[:40]!r} not known to the test terminal")
             return end
@@ -146,7 +154,7 @@ class Screen:
         elif k == "M":
             self.y = max(0, self.y - 1)
         elif k == "c":
-            self.__init__(self.rows, self.cols, self.keyboard_protocol)
+            self.__init__(self.rows, self.cols, self.keyboard_protocol, self.background, self.answers)
         else:
             fail(f"escape sequence ESC {k!r} not known to the test terminal")
         return i + 2
@@ -166,10 +174,11 @@ class Screen:
             return  # cursor shape
         if final == "u":
             if private == "?":
-                if self.keyboard_protocol:
+                if self.keyboard_protocol and self.answers:
                     self.replies += f"\x1b[?{self.keyboard[-1] if self.keyboard else 0}u".encode()
             elif private == ">":
                 self.keyboard.append(n(0, 0))
+                self.pushes += 1
             elif private == "<":
                 for _ in range(n(0, 1)):
                     if self.keyboard:
@@ -224,6 +233,8 @@ class Screen:
             self.x = min(self.cols, n(0)) - 1
         elif final == "d":
             self.y = min(self.rows, n(0)) - 1
+        elif not self.answers and final in "nc":
+            pass
         elif final == "n":
             if n(0, 0) == 6:
                 self.replies += f"\x1b[{self.y + 1};{self.x + 1}R".encode()
@@ -345,8 +356,8 @@ class Screen:
 class Tui:
     """A program in a pseudo-terminal, with the screen it draws."""
 
-    def __init__(self, argv, env, cwd, rows=30, cols=100, keyboard_protocol=False):
-        self.screen = Screen(rows, cols, keyboard_protocol)
+    def __init__(self, argv, env, cwd, rows=30, cols=100, keyboard_protocol=False, background=None, answers=True):
+        self.screen = Screen(rows, cols, keyboard_protocol, background, answers)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)

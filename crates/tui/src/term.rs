@@ -4,6 +4,10 @@
 //! colour shows them wrong or not at all (macOS Terminal, tmux without its `RGB` feature, the Linux console), so
 //! each frame's colours are brought down to what the terminal says it takes before it is written; `NO_COLOR`
 //! takes them away. Nothing that draws needs to know.
+//!
+//! Some things only the terminal can tell, so it is asked once at start ([`ask`]): its background colour, for
+//! panels that suit a light or a dark one, and whether it speaks the kitty keyboard protocol, in which Shift+Enter
+//! is told apart from Enter.
 
 use std::sync::OnceLock;
 
@@ -54,6 +58,179 @@ pub fn depth_from(env: &dyn Fn(&str) -> Option<String>) -> Depth {
         return Depth::Indexed;
     }
     Depth::Basic
+}
+
+/// What the terminal answered at start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answers {
+    /// It speaks the kitty keyboard protocol.
+    pub keyboard: bool,
+    /// Its background colour.
+    pub background: Option<(u8, u8, u8)>,
+}
+
+static ANSWERS: OnceLock<Answers> = OnceLock::new();
+
+/// Text typed while the terminal was being asked, which the asking read with the answers.
+static TYPED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// How long to wait for a terminal that answers nothing, not even the question every terminal answers.
+const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Asks the terminal its background colour and whether it speaks the kitty keyboard protocol. Done once, as early
+/// as the screen is ours and before anything else reads the keyboard, as the answers arrive with the keys; raw mode
+/// is left on. The last question, the device attributes, is one every terminal answers, so the wait ends when its
+/// answer comes rather than at a timeout. Text typed meanwhile is kept for [`typed_early`].
+pub fn ask() -> Answers {
+    *ANSWERS.get_or_init(|| {
+        let (answers, typed) = ask_terminal();
+        if let Ok(mut t) = TYPED.lock() {
+            *t = typed;
+        }
+        answers
+    })
+}
+
+/// Text typed while the terminal was being asked, once: keys other than text (arrows, Enter) are dropped.
+pub fn typed_early() -> String {
+    TYPED
+        .lock()
+        .map(|mut t| std::mem::take(&mut *t))
+        .unwrap_or_default()
+}
+
+/// Whether the terminal's background is light, when it said what it is.
+pub fn light_background() -> Option<bool> {
+    let (r, g, b) = ANSWERS.get()?.background?;
+    Some(0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32 > 128.0)
+}
+
+#[cfg(unix)]
+fn ask_terminal() -> (Answers, String) {
+    use std::io::{IsTerminal, Write};
+    use std::os::fd::AsRawFd;
+    let none = || (Answers::default(), String::new());
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return none();
+    }
+    if ratatui::crossterm::terminal::enable_raw_mode().is_err() {
+        return none();
+    }
+    let mut out = std::io::stdout();
+    if out
+        .write_all(b"\x1b]11;?\x1b\\\x1b[?u\x1b[c")
+        .and_then(|_| out.flush())
+        .is_err()
+    {
+        return none();
+    }
+    let fd = std::io::stdin().as_raw_fd();
+    let end = std::time::Instant::now() + WAIT;
+    let mut got = Vec::new();
+    loop {
+        let p = parse_answers(&got);
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if p.done || left.is_zero() {
+            return (p.answers, p.typed);
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, and a buffer of the length given to read.
+        let ready = unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as libc::c_int) };
+        if ready <= 0 {
+            continue;
+        }
+        let mut buf = [0u8; 256];
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            let p = parse_answers(&got);
+            return (p.answers, p.typed);
+        }
+        got.extend_from_slice(&buf[..n as usize]);
+    }
+}
+
+#[cfg(not(unix))]
+fn ask_terminal() -> (Answers, String) {
+    (Answers::default(), String::new())
+}
+
+/// What the terminal sent while being asked.
+#[derive(Debug, Default, PartialEq)]
+struct Parsed {
+    answers: Answers,
+    /// Its answer to the device attributes, the last question, has come.
+    done: bool,
+    /// Text typed in between, without other keys.
+    typed: String,
+}
+
+fn parse_answers(b: &[u8]) -> Parsed {
+    let mut p = Parsed::default();
+    let mut plain = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != 0x1b {
+            plain.push(b[i]);
+            i += 1;
+            continue;
+        }
+        match b.get(i + 1) {
+            Some(b'[') => {
+                // CSI: parameters and intermediates, then a final byte. `?…u` is the keyboard protocol's flags
+                // and `?…c` the device attributes; others are keys, dropped.
+                let mut j = i + 2;
+                while j < b.len() && !(0x40..=0x7e).contains(&b[j]) {
+                    j += 1;
+                }
+                let question = b.get(i + 2) == Some(&b'?');
+                match b.get(j) {
+                    Some(b'u') if question => p.answers.keyboard = true,
+                    Some(b'c') if question => p.done = true,
+                    _ => {}
+                }
+                i = j + 1;
+            }
+            Some(b']') => {
+                // OSC 11 ; rgb:RRRR/GGGG/BBBB, ended by BEL or ST.
+                let rest = &b[i + 2..];
+                let end = rest
+                    .iter()
+                    .position(|&c| c == 0x07 || c == 0x1b)
+                    .unwrap_or(rest.len());
+                if let Some(color) = std::str::from_utf8(&rest[..end])
+                    .ok()
+                    .and_then(|s| s.strip_prefix("11;"))
+                    .and_then(parse_rgb)
+                {
+                    p.answers.background = Some(color);
+                }
+                let st = rest.get(end) == Some(&0x1b);
+                i += 2 + end + if st { 2 } else { 1 };
+            }
+            // Alt and a key, or Esc alone.
+            _ => i += 2,
+        }
+    }
+    p.typed = String::from_utf8_lossy(&plain)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    p
+}
+
+/// `rgb:R/G/B` with one to four hex digits a component, as X11 writes colours.
+fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let mut parts = s.strip_prefix("rgb:")?.split('/').map(|p| {
+        let v = u32::from_str_radix(p, 16).ok()?;
+        let max = 16u32.checked_pow(p.len() as u32)? - 1;
+        (p.len() <= 4 && max > 0).then(|| (v * 255 / max) as u8)
+    });
+    let rgb = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(rgb)
 }
 
 /// Brings every colour in `buf` down to what `depth` shows.
@@ -178,6 +355,36 @@ mod tests {
             depth_with(&[full[0], full[1], ("NO_COLOR", "")]),
             Depth::Rgb
         );
+    }
+
+    #[test]
+    fn the_terminals_answers_are_read() {
+        let p = parse_answers(b"\x1b]11;rgb:ffff/ffff/f0f0\x1b\\\x1b[?1u\x1b[?62;22c");
+        assert!(p.done);
+        assert_eq!(
+            p.answers,
+            Answers {
+                keyboard: true,
+                background: Some((255, 255, 240)),
+            }
+        );
+        assert_eq!(p.typed, "");
+        // A terminal that knows neither question answers only the last one; one not done answering yet.
+        assert_eq!(parse_answers(b"\x1b[?6c").answers, Answers::default());
+        assert!(!parse_answers(b"\x1b]11;rgb:00/00/00\x07\x1b[?0u").done);
+        assert_eq!(
+            parse_answers(b"\x1b]11;rgb:1/2/3\x07").answers.background,
+            Some((17, 34, 51))
+        );
+        assert_eq!(parse_rgb("rgb:12345/0/0"), None);
+        assert_eq!(parse_rgb("rgb:ff/ff"), None);
+    }
+
+    #[test]
+    fn text_typed_while_asking_is_kept_and_other_keys_dropped() {
+        let p = parse_answers("hé\x1b[Al\x1b]11;rgb:0/0/0\x07lo\r\x1bx\x1b[?62c!".as_bytes());
+        assert!(p.done);
+        assert_eq!(p.typed, "héllo!");
     }
 
     #[test]

@@ -29,10 +29,13 @@ struct Palette {
 fn palette() -> &'static Palette {
     static P: OnceLock<Palette> = OnceLock::new();
     P.get_or_init(|| {
-        let light = std::env::var("COLORFGBG")
-            .ok()
-            .and_then(|v| v.rsplit(';').next().map(str::to_string))
-            .is_some_and(|bg| bg == "7" || bg == "15");
+        // The colour the terminal gave when asked comes first: most terminals do not set COLORFGBG.
+        let light = crate::term::light_background().unwrap_or_else(|| {
+            std::env::var("COLORFGBG")
+                .ok()
+                .and_then(|v| v.rsplit(';').next().map(str::to_string))
+                .is_some_and(|bg| bg == "7" || bg == "15")
+        });
         if light {
             Palette {
                 user: Color::Rgb(226, 232, 244),
