@@ -125,6 +125,8 @@ fn main() -> Result<()> {
             }) => exec::run(cwd, model, ask, prompt).await,
             None => {
                 let home = codezal_store::default_home();
+                // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
+                codezal_core::Config::load(&home)?;
                 codezal_tui::run(codezal_tui::Options {
                     exe: std::env::current_exe()?,
                     cwd: std::env::current_dir()?,

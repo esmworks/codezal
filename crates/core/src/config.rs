@@ -67,15 +67,27 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileConfig::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        Ok(Self::from_parts(home, file, &|k| {
+        Self::from_parts(home, file, &|k| {
             std::env::var(k).ok().filter(|v| !v.is_empty())
-        }))
+        })
+        .with_context(|| format!("in {}", path.display()))
     }
 
-    fn from_parts(home: &Path, file: FileConfig, env: &dyn Fn(&str) -> Option<String>) -> Config {
+    /// A misspelt `apiType` or `defaultMode` is an error rather than a guess: a wrong API sends requests the
+    /// server does not understand, and a misspelt `ask` would otherwise run commands without asking.
+    fn from_parts(
+        home: &Path,
+        file: FileConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Config> {
         let (provider, provider_model) = match &file.provider {
             Some(p) => {
-                let api = ApiType::from_acp(&p.api_type).unwrap_or(ApiType::Chat);
+                let api = ApiType::from_acp(&p.api_type).with_context(|| {
+                    format!(
+                        "unknown provider apiType `{}`; use openai, _openai-responses or anthropic",
+                        p.api_type
+                    )
+                })?;
                 let key = p.api_key_env.as_deref().and_then(env);
                 let id = p.id.clone().unwrap_or_else(|| "default".into());
                 let cfg = match key {
@@ -97,9 +109,12 @@ impl Config {
         let model = env("CODEZAL_MODEL").or(file.model).or(provider_model);
         let default_mode = match file.default_mode.as_deref() {
             Some(MODE_ASK) => MODE_ASK.to_string(),
-            _ => MODE_FULL_ACCESS.to_string(),
+            Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
+            Some(other) => {
+                anyhow::bail!("unknown defaultMode `{other}`; use {MODE_ASK} or {MODE_FULL_ACCESS}")
+            }
         };
-        Config {
+        Ok(Config {
             home: home.into(),
             model,
             provider,
@@ -109,7 +124,7 @@ impl Config {
             max_iterations: file.max_iterations.unwrap_or(200),
             default_mode,
             image_input: file.image_input.unwrap_or(true),
-        }
+        })
     }
 }
 
@@ -154,7 +169,7 @@ mod tests {
             "CODEZAL_MODEL" => Some("m1".to_string()),
             _ => None,
         };
-        let c = Config::from_parts(Path::new("/h"), FileConfig::default(), &env);
+        let c = Config::from_parts(Path::new("/h"), FileConfig::default(), &env).unwrap();
         let p = c.provider.unwrap();
         assert_eq!(p.api, ApiType::Responses);
         assert_eq!(p.headers["Authorization"], "Bearer sk-x");
@@ -169,10 +184,37 @@ mod tests {
         )
         .unwrap();
         let env = |k: &str| (k == "MY_KEY").then(|| "k1".to_string());
-        let c = Config::from_parts(Path::new("/h"), file, &env);
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
         let p = c.provider.unwrap();
         assert_eq!(p.headers["x-api-key"], "k1");
         assert_eq!(p.base_url, "http://h");
         assert_eq!(c.default_mode, MODE_ASK);
+    }
+
+    #[test]
+    fn misspelt_api_types_and_modes_are_errors() {
+        let env = |_: &str| None;
+        let file = |json: &str| serde_json::from_str::<FileConfig>(json).unwrap();
+        let e = Config::from_parts(
+            Path::new("/h"),
+            file(r#"{"provider":{"apiType":"anthropik","baseUrl":"http://h"}}"#),
+            &env,
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("unknown provider apiType `anthropik`"),
+            "{e}"
+        );
+        let e = Config::from_parts(Path::new("/h"), file(r#"{"defaultMode":"Ask"}"#), &env)
+            .unwrap_err();
+        assert!(e.to_string().contains("unknown defaultMode `Ask`"), "{e}");
+        let c = Config::from_parts(
+            Path::new("/h"),
+            file(r#"{"defaultMode":"full-access"}"#),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(c.default_mode, MODE_FULL_ACCESS);
     }
 }
