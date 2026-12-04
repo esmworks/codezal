@@ -11,7 +11,7 @@ pub struct Item {
 }
 
 /// The TUI's own commands, in the order the list shows them before you type a letter.
-const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
+pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("new", None, "start a new session"),
     ("sessions", None, "find, open or delete a session"),
     ("resume", None, "open a session; or /resume <id>"),

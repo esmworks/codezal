@@ -203,9 +203,57 @@ pub struct App {
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
-pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop · Esc Esc go back\n\
-wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output · drag to copy text\n\
-/ lists commands · /sessions  find a session · /model  models and providers · /new · /mode ask|full-access · /quit";
+/// The line under the word on a new screen: enough to send a first message, and where the rest is. One short line
+/// fits a narrow pane whole; the full list would be cut off at its end, where the commands are.
+pub const START: &str = "Enter send · Ctrl+J new line · Esc stop · /help keys and commands";
+
+/// The keys `/help` lists, with what each does.
+const KEYS: &[(&str, &str)] = &[
+    ("Enter", "send; during a turn, add to it"),
+    ("Ctrl+J", "new line"),
+    ("Esc", "stop the turn, or clear the input"),
+    ("Esc Esc", "go back to an earlier message"),
+    ("Ctrl+C", "stop the turn, clear the input, or quit"),
+    ("Ctrl+D", "quit when the input is empty"),
+    ("wheel, ↑↓, PgUp/PgDn", "scroll"),
+    ("Ctrl+Home, Ctrl+End", "oldest, latest"),
+    ("Ctrl+O", "show whole tool output"),
+    ("drag", "copy text"),
+];
+
+/// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
+/// a name and its description are not read as one run of words.
+pub fn help_text(agent: &[(String, String)]) -> String {
+    let commands: Vec<(String, &str)> = crate::slash::BUILT_IN
+        .iter()
+        .map(|(name, args, description)| {
+            let name = match args {
+                Some(args) => format!("/{name} {args}"),
+                None => format!("/{name}"),
+            };
+            (name, *description)
+        })
+        .chain(agent.iter().map(|(n, d)| (format!("/{n}"), d.as_str())))
+        .collect();
+    let keys: Vec<(String, &str)> = KEYS.iter().map(|(k, d)| (k.to_string(), *d)).collect();
+    let mut text = String::new();
+    for (title, rows) in [("keys", keys), ("commands", commands)] {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(title);
+        let width = rows
+            .iter()
+            .map(|(n, _)| n.chars().count())
+            .max()
+            .unwrap_or(0);
+        for (name, description) in rows {
+            let pad = width - name.chars().count();
+            text.push_str(&format!("\n  {name}{}  {description}", " ".repeat(pad)));
+        }
+    }
+    text
+}
 
 pub async fn run(opts: Options) -> Result<()> {
     let (client, mut events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
@@ -619,13 +667,7 @@ impl App {
             return;
         }
         match cmd {
-            "/help" => {
-                let mut text = HELP.to_string();
-                for (name, description) in &self.commands {
-                    text.push_str(&format!("\n/{name}  {description}"));
-                }
-                self.info(text);
-            }
+            "/help" => self.info(help_text(&self.commands)),
             "/quit" | "/exit" => self.quit = true,
             "/new" => {
                 self.entries = vec![Entry::Banner];
@@ -645,6 +687,11 @@ impl App {
                 self.load(arg);
             }
             "/mode" => {
+                // Bare `/mode` would ask the agent for a mode with no name; say which one is on and the choices.
+                if arg.is_empty() {
+                    self.info(format!("mode: {} · /mode ask|full-access", self.mode));
+                    return;
+                }
                 let Some(sid) = self.session.clone() else {
                     return;
                 };
@@ -1919,6 +1966,39 @@ impl Permission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_lists_keys_then_commands_in_aligned_columns() {
+        let agent = vec![("skill:deploy".to_string(), "ship it".to_string())];
+        let text = help_text(&agent);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "keys");
+        let commands = lines.iter().position(|l| *l == "commands").unwrap();
+        assert_eq!(commands, KEYS.len() + 1);
+        assert!(text.contains("/mode ask|full-access"));
+        assert!(lines.last().unwrap().starts_with("  /skill:deploy"));
+        assert!(lines.last().unwrap().ends_with("  ship it"));
+        // Within a section every description starts in the same column, counted in characters.
+        let column = |line: &str, description: &str| {
+            line[..line.rfind(description).unwrap()].chars().count()
+        };
+        let keys: Vec<usize> = lines[1..commands]
+            .iter()
+            .zip(KEYS)
+            .map(|(l, (_, d))| column(l, d))
+            .collect();
+        assert!(keys.iter().all(|c| *c == keys[0]), "{keys:?}");
+        let descriptions = crate::slash::BUILT_IN
+            .iter()
+            .map(|(_, _, d)| *d)
+            .chain(["ship it"]);
+        let cmds: Vec<usize> = lines[commands + 1..]
+            .iter()
+            .zip(descriptions)
+            .map(|(l, d)| column(l, d))
+            .collect();
+        assert!(cmds.iter().all(|c| *c == cmds[0]), "{cmds:?}");
+    }
 
     fn option(id: &str, kind: &str) -> PermissionOption {
         PermissionOption {

@@ -258,11 +258,9 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
             bold,
         )]
     };
-    lines.extend(
-        crate::app::HELP
-            .lines()
-            .map(|l| Line::styled(cut(l, width), dim)),
-    );
+    // A blank row keeps the help from reading as part of the word.
+    lines.push(Line::default());
+    lines.push(Line::styled(cut(crate::app::START, width), dim));
     lines
 }
 
@@ -1076,13 +1074,15 @@ mod tests {
     fn the_banner_writes_the_word_then_the_help() {
         let text = |w| -> Vec<String> { banner_lines(w).iter().map(|l| l.to_string()).collect() };
         let wide = text(200);
-        assert_eq!(wide.len(), WORDMARK.len() + 3);
+        assert_eq!(wide.len(), WORDMARK.len() + 2);
         for (line, row) in wide.iter().zip(WORDMARK) {
             assert!(line.starts_with(row), "{line}");
         }
         assert!(wide[3].ends_with(env!("CARGO_PKG_VERSION")));
-        assert!(wide[4].contains("Enter send"));
-        assert!(wide[6].contains("/quit"));
+        assert_eq!(wide[4], "");
+        assert_eq!(wide[5], crate::app::START);
+        // The start line fits an 80-column terminal whole.
+        assert!(crate::app::START.chars().count() <= 80);
         // Every row of the word is as wide, so the version lines up at its foot.
         assert!(WORDMARK
             .iter()
@@ -1090,9 +1090,9 @@ mod tests {
         // Too narrow for the word: plain text, and help cut rather than wrapped.
         let narrow = text(30);
         assert_eq!(narrow[0], format!("codezal {}", env!("CARGO_PKG_VERSION")));
-        assert_eq!(narrow.len(), 4);
+        assert_eq!(narrow.len(), 3);
         assert!(narrow.iter().all(|l| l.chars().count() <= 30), "{narrow:?}");
-        assert!(narrow[1].ends_with('…'));
+        assert!(narrow[2].ends_with('…'));
     }
 
     #[test]
