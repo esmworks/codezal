@@ -8,7 +8,9 @@
 //! permission in the parent's current mode, starting from the parent's "always allow" answers; answers given for
 //! it stay with it. Its tool calls and permission questions reach the client under the parent session, with ids
 //! below the parent's call and `_meta.codezal.parentToolCallId`, so a client that knows only the parent session
-//! still shows them; its text does not, since only its last message is the answer.
+//! still shows them; its text does not, since only its last message is the answer. A client that wants the whole
+//! work asks for it: the call is marked `_meta.codezal.subagent`, with `subagentSessionId` once the subagent has a
+//! session, and `_codezal/session/history` gives that session's history.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};

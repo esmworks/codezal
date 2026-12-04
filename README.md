@@ -164,8 +164,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
   normal system prompt plus its agent's instructions; it has the session's tools except `subagent`, asks in the
   session's mode, and stops when you press Esc. The answer ends with the subagent's `session_id`, which the model
-  can pass to continue it. Its tool calls appear inside its call in the TUI (all of them with Ctrl+O), and its
-  permission questions are asked one at a time. Its session is saved but not listed.
+  can pass to continue it. In the TUI each subagent is one row, those called together in one list, with its state
+  and how many calls it made (each one's calls under it with Ctrl+O); a click on the row, or `/agents`, shows its
+  whole work, followed as it goes, and Esc goes back. Its permission questions are asked one at a time. Its session
+  is saved but not listed.
 
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
   Markdown files under `.agents/agents/` or `.claude/agents/` (from the working folder up to the repository root)
@@ -218,7 +220,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
 methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `_codezal/session/checkpoints`
 (`{sessionId}` → your messages, each with whether its files can be restored), `_codezal/session/rewind`
 (`{sessionId, index, files}` → the message text and the paths put back) and `_codezal/session/redo` (→ the paths
-put back); the last two replay the history as `session/update`s before they answer. Mid-turn messages use `_session/steering`
+put back); the last two replay the history as `session/update`s before they answer. A `subagent` tool call carries
+`_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
+(`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
+runs and after. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the

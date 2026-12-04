@@ -551,10 +551,21 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     };
     // The right side takes at most half the row; the name and then the task are cut to what is left.
     let lead = 2 + 2 + 2;
-    let right = cut(&right.join(" · "), width / 2);
-    let room_left = width.saturating_sub(lead + right.chars().count() + 2);
+    let mut right = cut(&right.join(" · "), width / 2);
+    // Too narrow for both sides with space between: the row keeps the name.
+    if lead + right.chars().count() + 2 > width {
+        right.clear();
+    }
+    let room_left =
+        width.saturating_sub(lead + right.chars().count() + 2 * usize::from(!right.is_empty()));
     let name = cut(&name, room_left);
-    let task = cut(&task, room_left.saturating_sub(name.chars().count() + 1));
+    // A task cut to its ellipsis alone says nothing; it is left out.
+    let room_task = room_left.saturating_sub(name.chars().count() + 1);
+    let task = if room_task < 2 {
+        String::new()
+    } else {
+        cut(&task, room_task)
+    };
     let used = lead
         + name.chars().count()
         + if task.is_empty() {
@@ -848,6 +859,9 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
 fn cut(s: &str, room: usize) -> String {
     if s.chars().count() <= room {
         return s.to_string();
+    }
+    if room == 0 {
+        return String::new();
     }
     let mut out: String = s.chars().take(room.saturating_sub(1)).collect();
     out.push('…');
@@ -1508,6 +1522,16 @@ mod tests {
         assert_eq!(cache.update(&more, 60, false), [2, 1, 2, 2]);
         assert!(texts(&cache.drawn[1].lines)[0].starts_with("  ├ ✓"));
         assert!(texts(&cache.drawn[2].lines)[0].ends_with("starting"));
+
+        // A narrow screen cuts the rows rather than wrapping them.
+        for width in [24, 12] {
+            assert_eq!(cache.update(&entries, width, false), [2, 2, 2]);
+            for d in &cache.drawn[..2] {
+                for l in texts(&d.lines) {
+                    assert!(l.chars().count() <= width as usize, "{l:?} at {width}");
+                }
+            }
+        }
 
         // Ctrl+O lists each one's calls under its row.
         let rows = cache.update(&entries, 60, true);

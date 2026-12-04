@@ -136,6 +136,7 @@ send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": proj
 sid = None
 child_id = None
 explore_id = None
+slow_id = None
 permissions = []
 updates = []
 cancel_sent = 0.0
@@ -157,15 +158,22 @@ for line in agent.stdout:
                 explore_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
             if u["toolCallId"] == "p2" and u.get("status") == "completed" and child_id is None:
                 child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
+            if u["toolCallId"] == "p4" and slow_id is None:
+                slow_id = ((u.get("_meta") or {}).get("codezal") or {}).get("subagentSessionId")
             if u["toolCallId"] == "p4/z1" and u.get("status") == "in_progress":
-                cancel_sent = time.time()
-                send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+                # Its work can be read while it runs, not only once it is done; then it is stopped.
+                send({"jsonrpc": "2.0", "id": 11, "method": "_codezal/session/history",
+                      "params": {"sessionId": sid, "subagentId": slow_id}})
     elif method:
         continue
     elif m.get("id") == 2:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
         prompt(3, "do two things")
+    elif m.get("id") == 11:
+        results[11] = m.get("result") or m.get("error")
+        cancel_sent = time.time()
+        send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
     elif m.get("id") in (3, 4, 5, 7, 8, 9, 10):
         results[m["id"]] = m.get("result") or m.get("error")
         if m["id"] == 3:
@@ -196,7 +204,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, 7, 8, 9, 10, "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, "cancel_took", "list"}, f"not every request was answered: {results}")
 # The client is told which calls run subagents and which session each runs in, to read its work by.
 named = [(u.get("_meta") or {}).get("codezal", {}) for u in updates if u["toolCallId"] == "p1"]
 calls = [u for u in updates if u["toolCallId"] == "p1" and u["sessionUpdate"] == "tool_call"]
@@ -206,6 +214,8 @@ kinds = [u["sessionUpdate"] for u in results[9]["updates"]]
 check(kinds[0] == "user_message_chunk" and "tool_call" in kinds, f"the explore subagent's work: {kinds}")
 users = [u["content"]["text"] for u in results[10]["updates"] if u["sessionUpdate"] == "user_message_chunk"]
 check(users == ["GENERAL run echo", "GENERAL follow-up"], f"the general subagent's work read from disk: {users}")
+running = [u["content"]["text"] for u in results[11].get("updates", []) if u["sessionUpdate"] == "user_message_chunk"]
+check(running == ["SLOWCHILD"], f"the running subagent's work: {results[11]}")
 parent_tools = next(r["tools"] for r in REQUESTS if not r["child"])
 check("subagent" in parent_tools, "the parent is not offered the subagent tool")
 explore = [r for r in REQUESTS if r["child"] and r["first"] == "EXPLORE"]
