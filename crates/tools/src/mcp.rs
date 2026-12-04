@@ -81,12 +81,17 @@ impl Connection {
                     Some(d) => cwd.join(d),
                     None => cwd.to_path_buf(),
                 };
-                let mut cmd = Command::new(codezal_exec::program(command));
+                // The server's own variables after the base ones, so they win, also when finding the program.
+                let child_env: Vec<(String, String)> = base_env
+                    .iter()
+                    .cloned()
+                    .chain(env.iter().map(|e| (e.name.clone(), e.value.clone())))
+                    .collect();
+                let mut cmd = Command::new(codezal_exec::program(command, &child_env));
                 cmd.args(args)
                     .current_dir(&dir)
                     .env_clear()
-                    .envs(base_env.iter().cloned())
-                    .envs(env.iter().map(|e| (e.name.clone(), e.value.clone())))
+                    .envs(child_env.iter().cloned())
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -511,12 +516,9 @@ mod tests {
         assert!(tool_name("s", &"x".repeat(100)).len() <= 64);
     }
 
-    /// A tiny stdio MCP server written in shell+python answers initialize, tools/list and tools/call.
-    #[tokio::test]
-    async fn stdio_server_round_trip() {
-        let Ok(python) = which("python3") else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("srv.py");
+    /// Writes a tiny stdio MCP server in Python that answers initialize, tools/list and tools/call.
+    fn write_stdio_server(dir: &Path) -> std::path::PathBuf {
+        let script = dir.join("srv.py");
         std::fs::write(
             &script,
             r#"
@@ -533,18 +535,13 @@ for line in sys.stdin:
 "#,
         )
         .unwrap();
-        let server = McpServer::Stdio {
-            name: "t".into(),
-            command: python,
-            args: vec!["-I".into(), script.display().to_string()],
-            env: vec![],
-            cwd: None,
-        };
-        let env = vec![(
-            "PATH".to_string(),
-            std::env::var("PATH").unwrap_or_default(),
-        )];
-        let conn = Connection::connect(&server, tmp.path(), &env, None, reqwest::Client::new())
+        script
+    }
+
+    async fn stdio_round_trip(server: &McpServer, dir: &Path) {
+        // As the agent gives it: Python on Windows does not start without variables such as SystemRoot.
+        let env = codezal_exec::scrubbed_env();
+        let conn = Connection::connect(server, dir, &env, None, reqwest::Client::new())
             .await
             .unwrap();
         let tools = conn.list_tools().await.unwrap();
@@ -554,10 +551,57 @@ for line in sys.stdin:
         conn.close().await;
     }
 
+    #[tokio::test]
+    async fn stdio_server_round_trip() {
+        let Some(python) = python() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let script = write_stdio_server(tmp.path());
+        let server = McpServer::Stdio {
+            name: "t".into(),
+            command: python,
+            args: vec!["-I".into(), script.display().to_string()],
+            env: vec![],
+            cwd: None,
+        };
+        stdio_round_trip(&server, tmp.path()).await;
+    }
+
+    /// Servers are often configured as `npx ...`, which on Windows is the script `npx.cmd`: it is found by its
+    /// bare name on the PATH the server's own settings give, not only on codezal's.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stdio_server_started_from_a_cmd_script_by_its_bare_name() {
+        let Some(python) = python() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let script = write_stdio_server(tmp.path());
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(
+            bin.join("fake-mcp.cmd"),
+            format!("@\"{python}\" -I \"{}\"\r\n", script.display()),
+        )
+        .unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let server = McpServer::Stdio {
+            name: "t".into(),
+            command: "fake-mcp".into(),
+            args: vec![],
+            env: vec![codezal_protocol::acp::EnvVariable {
+                name: "PATH".into(),
+                value: path.into_string().unwrap(),
+            }],
+            cwd: None,
+        };
+        stdio_round_trip(&server, tmp.path()).await;
+    }
+
     /// A streamable HTTP server that needs the Authorization header and answers one call as SSE.
     #[tokio::test]
     async fn http_server_round_trip_with_header() {
-        let Ok(python) = which("python3") else { return };
+        let Some(python) = python() else { return };
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("srv.py");
         std::fs::write(
@@ -624,13 +668,23 @@ srv.serve_forever()
         let _ = child.kill().await;
     }
 
-    fn which(bin: &str) -> Result<String> {
-        for dir in std::env::var("PATH").unwrap_or_default().split(':') {
-            let p = Path::new(dir).join(bin);
-            if p.is_file() {
-                return Ok(p.display().to_string());
-            }
-        }
-        bail!("not found")
+    /// Python for the test servers: `python3`, or `python` as Windows names it. Without one the tests are
+    /// skipped, except in CI, which has it: there a skip would pass for a run.
+    fn python() -> Option<String> {
+        let found = ["python3", "python"].iter().find_map(|name| {
+            let file = if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            };
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|d| d.join(&file))
+                .find(|p| p.is_file())
+        });
+        assert!(
+            found.is_some() || std::env::var_os("CI").is_none(),
+            "no python3 on PATH; the MCP tests need it"
+        );
+        found.map(|p| p.display().to_string())
     }
 }

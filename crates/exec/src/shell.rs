@@ -60,29 +60,45 @@ fn git_bash() -> Option<PathBuf> {
     next_to_git.or(installed)
 }
 
-/// The program a command name starts. On Windows a bare name such as `npx` is looked up on `PATH` with the
-/// extensions `PATHEXT` lists: starting a process by name finds only `.exe` files, and many tools installed with
-/// a package manager are `.cmd` scripts.
-pub fn program(name: &str) -> PathBuf {
+/// The program a command name starts, for a process that will run with `env`. On Windows a bare name such as
+/// `npx` is looked up on that environment's `Path` with the extensions `PATHEXT` lists: starting a process by
+/// name finds only `.exe` files, and many tools installed with a package manager are `.cmd` scripts.
+pub fn program(name: &str, env: &[(String, String)]) -> PathBuf {
     #[cfg(windows)]
     {
-        let bare = std::path::Path::new(name);
-        if bare.extension().is_none() && bare.components().count() == 1 {
-            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            let found = std::env::var_os("PATH").and_then(|path| {
-                std::env::split_paths(&path).find_map(|dir| {
-                    exts.split(';')
-                        .filter(|e| !e.is_empty())
-                        .map(|e| dir.join(format!("{name}{e}")))
-                        .find(|p| p.is_file())
-                })
-            });
-            if let Some(p) = found {
-                return p;
-            }
+        // Windows reads variable names without regard to case, and usually spells this one `Path`.
+        let var = |key: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| std::ffi::OsString::from(v))
+                .or_else(|| std::env::var_os(key))
+        };
+        let exts = var("PATHEXT")
+            .and_then(|e| e.into_string().ok())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        if let Some(p) = var("PATH").and_then(|path| find_on_path(name, &path, &exts)) {
+            return p;
         }
     }
+    #[cfg(not(windows))]
+    let _ = env;
     PathBuf::from(name)
+}
+
+/// The first `<dir>/<name><ext>` that exists, for a bare `name` without an extension.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(name: &str, path: &std::ffi::OsStr, exts: &str) -> Option<PathBuf> {
+    let bare = std::path::Path::new(name);
+    if bare.extension().is_some() || bare.components().count() != 1 {
+        return None;
+    }
+    std::env::split_paths(path).find_map(|dir| {
+        exts.split(';')
+            .filter(|e| !e.is_empty())
+            .map(|e| dir.join(format!("{name}{e}")))
+            .find(|p| p.is_file())
+    })
 }
 
 /// A path as the system reads it. Git for Windows' bash writes drive `C:` as `/c`, which Windows would read as
@@ -112,6 +128,29 @@ fn msys_drive(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_script_by_its_bare_name() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::write(second.path().join("tool.cmd"), "").unwrap();
+        std::fs::write(second.path().join("other.exe"), "").unwrap();
+        std::fs::write(first.path().join("other.cmd"), "").unwrap();
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        let exts = ".EXE;.cmd";
+        assert_eq!(
+            find_on_path("tool", &path, exts),
+            Some(second.path().join("tool.cmd"))
+        );
+        // The first folder wins over a better extension in a later one.
+        assert_eq!(
+            find_on_path("other", &path, exts),
+            Some(first.path().join("other.cmd"))
+        );
+        for name in ["tool.cmd", "missing", "sub/tool"] {
+            assert_eq!(find_on_path(name, &path, exts), None, "{name}");
+        }
+    }
 
     #[test]
     fn reads_a_bash_drive_path_as_a_drive() {
