@@ -113,7 +113,7 @@ mod tests {
             Item::user_text("hi"),
             Item::ToolCall {
                 call_id: "a".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{}".into(),
             },
             Item::ToolResult {
@@ -123,7 +123,7 @@ mod tests {
             },
             Item::ToolCall {
                 call_id: "b".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{}".into(),
             },
         ];
@@ -139,7 +139,7 @@ mod tests {
         let mut items = vec![
             Item::ToolCall {
                 call_id: "a".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{}".into(),
             },
             Item::user_text("next"),

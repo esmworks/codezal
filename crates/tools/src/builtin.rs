@@ -1,4 +1,8 @@
-//! Built-in tools: shell, read_file, write_file, edit_file and update_plan.
+//! Built-in tools: bash, read, edit, write and update_plan.
+//!
+//! The first four are the whole of what a coding agent needs to work in a project; models know them well under
+//! these names and argument shapes. update_plan adds nothing the model must use, but gives ACP clients a plan to
+//! show.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,10 +17,10 @@ use crate::{FileDiff, Tool, ToolContext, ToolOutput};
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(Shell),
-        Arc::new(ReadFile),
-        Arc::new(WriteFile),
-        Arc::new(EditFile),
+        Arc::new(ReadTool),
+        Arc::new(BashTool),
+        Arc::new(EditTool),
+        Arc::new(WriteTool),
         Arc::new(UpdatePlan),
     ]
 }
@@ -25,27 +29,31 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// Largest file read_file returns whole; longer files are cut and the model is told to page.
-const READ_LIMIT_BYTES: usize = 256 * 1024;
-const DEFAULT_READ_LINES: usize = 2000;
-const MAX_TIMEOUT_MS: u64 = 600_000;
+/// What a read or a command's output shows at most, whichever limit comes first.
+pub const MAX_LINES: usize = 2000;
+pub const MAX_BYTES: usize = codezal_exec::DEFAULT_MAX_OUTPUT;
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const MAX_TIMEOUT_SECS: u64 = 600;
 
-pub struct Shell;
+pub struct BashTool;
 
 #[async_trait::async_trait]
-impl Tool for Shell {
+impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "shell".into(),
-            description: "Run a shell command (bash -c) in the working directory and return its combined stdout and \
-                          stderr. Commands do not read stdin. Long output is shortened in the middle."
-                .into(),
+            name: "bash".into(),
+            description: format!(
+                "Execute a bash command in the current working directory. Returns stdout and stderr. Output is \
+                 truncated to the last {MAX_LINES} lines or {}KB (whichever is hit first). If truncated, full output \
+                 is saved to a temp file. Optionally provide a timeout in seconds (default {DEFAULT_TIMEOUT_SECS}, at \
+                 most {MAX_TIMEOUT_SECS}). Commands get no stdin.",
+                MAX_BYTES / 1024
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "The command line to run."},
-                    "description": {"type": "string", "description": "Five to ten words saying what the command does."},
-                    "timeout_ms": {"type": "integer", "description": "Time limit in milliseconds (default 120000, at most 600000)."}
+                    "command": {"type": "string", "description": "Bash command to execute"},
+                    "timeout": {"type": "number", "description": "Timeout in seconds (optional)"}
                 },
                 "required": ["command"]
             }),
@@ -58,9 +66,10 @@ impl Tool for Shell {
         true
     }
     fn title(&self, args: &Value) -> String {
-        str_arg(args, "description")
-            .or_else(|| str_arg(args, "command"))
-            .unwrap_or("shell")
+        str_arg(args, "command")
+            .and_then(|c| c.lines().find(|l| !l.trim().is_empty()))
+            .unwrap_or("bash")
+            .trim()
             .chars()
             .take(200)
             .collect()
@@ -69,30 +78,29 @@ impl Tool for Shell {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");
         };
-        let timeout = args
-            .get("timeout_ms")
-            .and_then(Value::as_u64)
-            .map(|ms| Duration::from_millis(ms.clamp(1000, MAX_TIMEOUT_MS)))
-            .unwrap_or(codezal_exec::DEFAULT_TIMEOUT);
+        let secs = args
+            .get("timeout")
+            .and_then(Value::as_f64)
+            .filter(|t| *t > 0.0)
+            .map(|t| t.clamp(1.0, MAX_TIMEOUT_SECS as f64))
+            .unwrap_or(DEFAULT_TIMEOUT_SECS as f64);
+        let timeout = Duration::from_secs_f64(secs);
         let spec = CommandSpec {
             command,
             cwd: &ctx.cwd,
             env: ctx.env.clone(),
             timeout,
-            max_output: codezal_exec::DEFAULT_MAX_OUTPUT,
+            max_output: MAX_BYTES,
         };
         match codezal_exec::run(spec, ctx.cancel.clone(), ctx.reaper.as_deref()).await {
             Err(e) => ToolOutput::error(format!("could not start the command: {e}")),
             Ok(out) => {
-                let mut text = out.output.clone();
+                let mut text = shown_output(&out);
                 let status = match out.outcome {
                     Outcome::Exited(0) => None,
                     Outcome::Exited(c) => Some(format!("exit code {c}")),
                     Outcome::Signalled(s) => Some(format!("killed by signal {s}")),
-                    Outcome::TimedOut => Some(format!(
-                        "timed out after {} ms and was killed",
-                        timeout.as_millis()
-                    )),
+                    Outcome::TimedOut => Some(format!("timed out after {secs} s and was killed")),
                     Outcome::Cancelled => Some("cancelled by the user".to_string()),
                 };
                 if let Some(s) = &status {
@@ -114,21 +122,51 @@ impl Tool for Shell {
     }
 }
 
-pub struct ReadFile;
+/// The end of a command's output, at most [`MAX_LINES`] lines, with a note saying what was left out and where
+/// the whole is.
+fn shown_output(out: &codezal_exec::CommandOutput) -> String {
+    let lines: Vec<&str> = out.output.lines().collect();
+    let keep = lines.len().min(MAX_LINES);
+    if !out.truncated && keep == lines.len() {
+        return out.output.clone();
+    }
+    let mut text = lines[lines.len() - keep..].join("\n");
+    let total = out.total_lines.max(lines.len());
+    // Output cut only for its line count is still whole in memory.
+    let saved = out
+        .full_output
+        .clone()
+        .unwrap_or_else(|| codezal_exec::save_output(&out.output));
+    let where_ = match saved {
+        Ok(path) => format!("Full output: {}", path.display()),
+        Err(e) => format!("Could not save the full output: {e}"),
+    };
+    text.push_str(&format!(
+        "\n\n[Showing lines {}-{total} of {total}. {where_}]",
+        total - keep + 1
+    ));
+    text
+}
+
+pub struct ReadTool;
 
 #[async_trait::async_trait]
-impl Tool for ReadFile {
+impl Tool for ReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "read_file".into(),
-            description: "Read a text file. Lines are numbered from 1. Use offset and limit to page through long files."
-                .into(),
+            name: "read".into(),
+            description: format!(
+                "Read the contents of a file. For text files, output is truncated to {MAX_LINES} lines or {}KB \
+                 (whichever is hit first). Use offset/limit for large files. When you need the full file, continue \
+                 with offset until complete.",
+                MAX_BYTES / 1024
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path, absolute or relative to the working directory."},
-                    "offset": {"type": "integer", "description": "First line to return, from 1."},
-                    "limit": {"type": "integer", "description": "Number of lines to return (default 2000)."}
+                    "path": {"type": "string", "description": "Path to the file to read (relative or absolute)"},
+                    "offset": {"type": "number", "description": "Line number to start reading from (1-indexed)"},
+                    "limit": {"type": "number", "description": "Maximum number of lines to read"}
                 },
                 "required": ["path"]
             }),
@@ -161,37 +199,24 @@ impl Tool for ReadFile {
         let text = String::from_utf8_lossy(&bytes);
         let offset = args
             .get("offset")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1) as usize;
+            .and_then(Value::as_f64)
+            .map(|o| o.max(1.0) as usize)
+            .unwrap_or(1);
         let limit = args
             .get("limit")
-            .and_then(Value::as_u64)
-            .map(|l| l as usize)
-            .unwrap_or(DEFAULT_READ_LINES)
-            .max(1);
-        let total = text.lines().count();
-        let mut out = String::new();
-        let mut shown = 0;
-        for (i, line) in text.lines().enumerate().skip(offset - 1).take(limit) {
-            if out.len() + line.len() > READ_LIMIT_BYTES {
-                break;
-            }
-            out.push_str(&format!("{:>6}\t{}\n", i + 1, line));
-            shown += 1;
-        }
-        let last = offset - 1 + shown;
-        if last < total {
-            out.push_str(&format!(
-                "[lines {offset}-{last} of {total}; read on with offset {}]\n",
-                last + 1
-            ));
-        }
-        if total == 0 {
-            out = "(empty file)".into();
+            .and_then(Value::as_f64)
+            .map(|l| l.max(1.0) as usize)
+            .unwrap_or(MAX_LINES)
+            .min(MAX_LINES);
+        let lines: Vec<&str> = text.lines().collect();
+        let total = lines.len();
+        let out = if total == 0 {
+            "(empty file)".to_string()
         } else if offset > total {
-            out = format!("[the file has {total} lines; offset {offset} is past the end]");
-        }
+            format!("[The file has {total} lines; offset {offset} is past the end.]")
+        } else {
+            page(&lines, offset, limit)
+        };
         ToolOutput {
             text: out,
             locations: vec![location(&path, Some(offset as u32))],
@@ -200,21 +225,51 @@ impl Tool for ReadFile {
     }
 }
 
-pub struct WriteFile;
+/// Lines from `offset` (1-indexed), at most `limit` of them and [`MAX_BYTES`], with a note on how to go on.
+fn page(lines: &[&str], offset: usize, limit: usize) -> String {
+    let total = lines.len();
+    let mut out = String::new();
+    let mut last = offset - 1;
+    for line in lines.iter().skip(offset - 1).take(limit) {
+        if !out.is_empty() && out.len() + line.len() + 1 > MAX_BYTES {
+            break;
+        }
+        if out.is_empty() && line.len() > MAX_BYTES {
+            return format!(
+                "[Line {offset} is {}KB, more than the {}KB a read returns. Use bash to look at part of it, e.g. \
+                 `sed -n '{offset}p' <file> | cut -c1-2000`.]",
+                line.len() / 1024,
+                MAX_BYTES / 1024
+            );
+        }
+        out.push_str(line);
+        out.push('\n');
+        last += 1;
+    }
+    if last < total {
+        out.push_str(&format!(
+            "\n[Showing lines {offset}-{last} of {total}. Use offset={} to continue.]",
+            last + 1
+        ));
+    }
+    out
+}
+
+pub struct WriteTool;
 
 #[async_trait::async_trait]
-impl Tool for WriteFile {
+impl Tool for WriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "write_file".into(),
-            description:
-                "Create or overwrite a file with the given content. Parent directories are created."
-                    .into(),
+            name: "write".into(),
+            description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. \
+                          Automatically creates parent directories."
+                .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string"},
-                    "content": {"type": "string"}
+                    "path": {"type": "string", "description": "Path to the file to write (relative or absolute)"},
+                    "content": {"type": "string", "description": "Content to write to the file"}
                 },
                 "required": ["path", "content"]
             }),
@@ -259,25 +314,127 @@ impl Tool for WriteFile {
     }
 }
 
-pub struct EditFile;
+pub struct EditTool;
+
+/// One replacement of an edit call.
+struct Replacement {
+    old: String,
+    new: String,
+}
+
+/// The replacements an edit call asks for: `edits[]`, or a single `oldText`/`newText` pair, which some models
+/// send instead.
+fn replacements(args: &Value) -> Result<Vec<Replacement>, String> {
+    let pair = |v: &Value| -> Option<Replacement> {
+        Some(Replacement {
+            old: str_arg(v, "oldText")?.to_string(),
+            new: str_arg(v, "newText")?.to_string(),
+        })
+    };
+    let list: Vec<Replacement> = match args.get("edits") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| pair(v).ok_or(format!("edits[{i}] needs `oldText` and `newText`")))
+            .collect::<Result<_, _>>()?,
+        _ => pair(args).into_iter().collect(),
+    };
+    if list.is_empty() {
+        return Err("`edits` must hold at least one {oldText, newText} pair".into());
+    }
+    if let Some(i) = list.iter().position(|r| r.old.is_empty()) {
+        return Err(format!(
+            "edits[{i}].oldText is empty; use write to create or replace a whole file"
+        ));
+    }
+    Ok(list)
+}
+
+/// Applies `edits` to `content`, each matched against the original: every `old` must occur exactly once and
+/// no two may overlap. Returns the new content and the byte offset of the first change.
+fn apply_edits(
+    content: &str,
+    edits: &[Replacement],
+    path: &Path,
+) -> Result<(String, usize), String> {
+    let name = |i: usize| {
+        if edits.len() == 1 {
+            "the text".to_string()
+        } else {
+            format!("edits[{i}]")
+        }
+    };
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, e) in edits.iter().enumerate() {
+        let mut at = content.match_indices(e.old.as_str()).map(|(p, _)| p);
+        let Some(pos) = at.next() else {
+            return Err(format!(
+                "Could not find {} in {}. The oldText must match exactly, including whitespace.",
+                name(i),
+                path.display()
+            ));
+        };
+        let more = at.count();
+        if more > 0 {
+            return Err(format!(
+                "Found {} occurrences of {} in {}. Each oldText must be unique; add more context.",
+                more + 1,
+                name(i),
+                path.display()
+            ));
+        }
+        found.push((pos, i, e.new.as_str()));
+    }
+    found.sort();
+    for w in found.windows(2) {
+        let (a, ai, _) = w[0];
+        let (b, bi, _) = w[1];
+        if a + edits[ai].old.len() > b {
+            return Err(format!(
+                "edits[{ai}] and edits[{bi}] overlap in {}. Merge them into one edit or target disjoint regions.",
+                path.display()
+            ));
+        }
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0;
+    for &(pos, i, new) in &found {
+        out.push_str(&content[cursor..pos]);
+        out.push_str(new);
+        cursor = pos + edits[i].old.len();
+    }
+    out.push_str(&content[cursor..]);
+    Ok((out, found[0].0))
+}
 
 #[async_trait::async_trait]
-impl Tool for EditFile {
+impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "edit_file".into(),
-            description: "Replace exact text in a file. `old_text` must occur exactly once unless `replace_all` is \
-                          true; include enough surrounding lines to make it unique."
+            name: "edit".into(),
+            description: "Edit a single file using exact text replacement. Every edits[].oldText must match a \
+                          unique, non-overlapping region of the original file. If two changes affect the same block \
+                          or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not \
+                          include large unchanged regions just to connect distant changes."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string"},
-                    "old_text": {"type": "string"},
-                    "new_text": {"type": "string"},
-                    "replace_all": {"type": "boolean"}
+                    "path": {"type": "string", "description": "Path to the file to edit (relative or absolute)"},
+                    "edits": {
+                        "type": "array",
+                        "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "oldText": {"type": "string", "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},
+                                "newText": {"type": "string", "description": "Replacement text for this targeted edit."}
+                            },
+                            "required": ["oldText", "newText"]
+                        }
+                    }
                 },
-                "required": ["path", "old_text", "new_text"]
+                "required": ["path", "edits"]
             }),
         }
     }
@@ -294,52 +451,55 @@ impl Tool for EditFile {
         path_location(args, cwd)
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
-        let (Some(p), Some(old), Some(new)) = (
-            str_arg(&args, "path"),
-            str_arg(&args, "old_text"),
-            str_arg(&args, "new_text"),
-        ) else {
-            return ToolOutput::error("`path`, `old_text` and `new_text` are required");
+        let Some(p) = str_arg(&args, "path") else {
+            return ToolOutput::error("missing `path`");
         };
-        if old.is_empty() {
-            return ToolOutput::error("`old_text` is empty; use write_file to create a file");
-        }
+        let edits = match replacements(&args) {
+            Ok(e) => e,
+            Err(e) => return ToolOutput::error(e),
+        };
         let path = ctx.resolve(p);
         let before = match tokio::fs::read_to_string(&path).await {
             Ok(t) => t,
             Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
         };
-        let count = before.matches(old).count();
-        let replace_all = args
-            .get("replace_all")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if count == 0 {
-            return ToolOutput::error(format!("`old_text` was not found in {}", path.display()));
-        }
-        if count > 1 && !replace_all {
-            return ToolOutput::error(format!(
-                "`old_text` occurs {count} times in {}; add context to make it unique or set replace_all",
-                path.display()
-            ));
-        }
-        let after = if replace_all {
-            before.replace(old, new)
-        } else {
-            before.replacen(old, new, 1)
+        // Models write LF. In a CRLF file, match and replace in its LF form and put the CRLFs back.
+        let applied = match apply_edits(&before, &edits, &path) {
+            Ok(r) => Ok(r),
+            Err(e) if before.contains("\r\n") => {
+                let lf = |t: &str| t.replace("\r\n", "\n");
+                let edits: Vec<Replacement> = edits
+                    .iter()
+                    .map(|r| Replacement {
+                        old: lf(&r.old),
+                        new: lf(&r.new),
+                    })
+                    .collect();
+                apply_edits(&lf(&before), &edits, &path)
+                    .map(|(after, at)| (after.replace('\n', "\r\n"), at))
+                    .map_err(|_| e)
+            }
+            Err(e) => Err(e),
+        };
+        let (after, first) = match applied {
+            Ok(r) => r,
+            Err(e) => return ToolOutput::error(e),
         };
         if let Err(e) = tokio::fs::write(&path, &after).await {
             return ToolOutput::error(format!("cannot write {}: {e}", path.display()));
         }
-        let line = (before[..before.find(old).unwrap_or(0)]
-            .matches('\n')
+        let first = first.min(before.len());
+        let line = (before.as_bytes()[..first]
+            .iter()
+            .filter(|&&b| b == b'\n')
             .count()
             + 1) as u32;
         ToolOutput {
             text: format!(
-                "Edited {} ({count} replacement{}).",
+                "Edited {} ({} replacement{}).",
                 path.display(),
-                if count == 1 { "" } else { "s" }
+                edits.len(),
+                if edits.len() == 1 { "" } else { "s" }
             ),
             diff: Some(FileDiff {
                 path: path.display().to_string(),
@@ -461,21 +621,28 @@ mod tests {
     async fn write_read_edit_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let c = ctx(tmp.path());
-        let w = WriteFile
+        let w = WriteTool
             .run(
                 json!({"path": "a/b.txt", "content": "one\ntwo\nthree\n"}),
                 &c,
             )
             .await;
         assert!(!w.is_error, "{}", w.text);
-        let r = ReadFile
+        let r = ReadTool
             .run(json!({"path": "a/b.txt", "offset": 2, "limit": 1}), &c)
             .await;
-        assert!(r.text.contains("     2\ttwo"), "{}", r.text);
-        assert!(r.text.contains("offset 3"));
-        let e = EditFile
+        assert_eq!(
+            r.text,
+            "two\n\n[Showing lines 2-2 of 3. Use offset=3 to continue.]"
+        );
+        let whole = ReadTool.run(json!({"path": "a/b.txt"}), &c).await;
+        assert_eq!(whole.text, "one\ntwo\nthree\n");
+        let e = EditTool
             .run(
-                json!({"path": "a/b.txt", "old_text": "two", "new_text": "2"}),
+                json!({"path": "a/b.txt", "edits": [
+                    {"oldText": "three", "newText": "3"},
+                    {"oldText": "two", "newText": "2"}
+                ]}),
                 &c,
             )
             .await;
@@ -483,21 +650,67 @@ mod tests {
         assert_eq!(e.locations[0].line, Some(2));
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("a/b.txt")).unwrap(),
-            "one\n2\nthree\n"
+            "one\n2\n3\n"
         );
-        let dup = EditFile
+        let single = EditTool
             .run(
-                json!({"path": "a/b.txt", "old_text": "e", "new_text": "E"}),
+                json!({"path": "a/b.txt", "oldText": "one", "newText": "1"}),
                 &c,
             )
             .await;
-        assert!(dup.is_error);
+        assert!(!single.is_error, "{}", single.text);
+        let dup = EditTool
+            .run(
+                json!({"path": "a/b.txt", "edits": [{"oldText": "\n", "newText": ""}]}),
+                &c,
+            )
+            .await;
+        assert!(
+            dup.is_error && dup.text.contains("occurrences"),
+            "{}",
+            dup.text
+        );
+        let overlap = EditTool
+            .run(
+                json!({"path": "a/b.txt", "edits": [
+                    {"oldText": "1\n2", "newText": "x"},
+                    {"oldText": "2\n3", "newText": "y"}
+                ]}),
+                &c,
+            )
+            .await;
+        assert!(overlap.is_error && overlap.text.contains("overlap"));
+        let missing = EditTool
+            .run(
+                json!({"path": "a/b.txt", "edits": [{"oldText": "zzz", "newText": ""}]}),
+                &c,
+            )
+            .await;
+        assert!(missing.is_error && missing.text.contains("Could not find"));
     }
 
     #[tokio::test]
-    async fn shell_reports_exit_code() {
+    async fn edits_keep_crlf_line_endings() {
         let tmp = tempfile::tempdir().unwrap();
-        let out = Shell
+        let c = ctx(tmp.path());
+        std::fs::write(tmp.path().join("w.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        let e = EditTool
+            .run(
+                json!({"path": "w.txt", "edits": [{"oldText": "a\nb", "newText": "a\nB\nb"}]}),
+                &c,
+            )
+            .await;
+        assert!(!e.is_error, "{}", e.text);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("w.txt")).unwrap(),
+            "a\r\nB\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_reports_exit_code_and_takes_seconds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = BashTool
             .run(json!({"command": "echo hi; exit 3"}), &ctx(tmp.path()))
             .await;
         assert!(out.is_error);
@@ -506,6 +719,38 @@ mod tests {
             "{}",
             out.text
         );
+        let slow = BashTool
+            .run(
+                json!({"command": "sleep 5", "timeout": 1}),
+                &ctx(tmp.path()),
+            )
+            .await;
+        assert!(slow.text.contains("timed out after 1 s"), "{}", slow.text);
+    }
+
+    #[tokio::test]
+    async fn long_command_output_shows_the_end_and_where_the_rest_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = BashTool
+            .run(json!({"command": "seq 1 5000"}), &ctx(tmp.path()))
+            .await;
+        assert!(!out.is_error);
+        assert!(
+            out.text
+                .contains("\n5000\n\n[Showing lines 3001-5000 of 5000. Full output: "),
+            "{}",
+            &out.text[out.text.len() - 200..]
+        );
+        assert!(!out.text.contains("\n3000\n"));
+        let path = out
+            .text
+            .rsplit("Full output: ")
+            .next()
+            .unwrap()
+            .trim_end_matches(']');
+        let full = std::fs::read_to_string(path).unwrap();
+        assert!(full.starts_with("1\n2\n") && full.ends_with("5000\n"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

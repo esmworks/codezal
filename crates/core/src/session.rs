@@ -581,7 +581,7 @@ impl Session {
             env: eng.env.clone(),
         };
         let mut out = tool.run(args, &ctx).await;
-        if c.name == "read_file" && !out.is_error {
+        if c.name == "read" && !out.is_error {
             if let Some(loc) = out.locations.first() {
                 let mut st = self.state.lock().await;
                 let extra = crate::prompt::nested_instructions(

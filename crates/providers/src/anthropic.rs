@@ -352,7 +352,7 @@ mod tests {
                 Item::Assistant { text: "Ok.".into() },
                 Item::ToolCall {
                     call_id: "t1".into(),
-                    name: "shell".into(),
+                    name: "bash".into(),
                     arguments: "{\"command\":\"ls\"}".into(),
                 },
                 Item::ToolResult {
@@ -383,7 +383,7 @@ mod tests {
                 Item::user_text("run"),
                 Item::ToolCall {
                     call_id: "t1".into(),
-                    name: "shell".into(),
+                    name: "bash".into(),
                     arguments: "{}".into(),
                 },
                 Item::ToolResult {
@@ -463,7 +463,7 @@ mod tests {
             ),
             (
                 "content_block_start",
-                r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"shell","input":{}}}"#,
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"bash","input":{}}}"#,
             ),
             (
                 "content_block_delta",
@@ -486,7 +486,7 @@ mod tests {
             evs[1],
             ModelEvent::ToolCall {
                 call_id: "t1".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{\"command\":\"ls\"}".into()
             }
         );

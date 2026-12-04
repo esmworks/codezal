@@ -11,7 +11,7 @@ mod reaper;
 pub use env::{is_secret_name, scrubbed_env};
 pub use reaper::{reaper_main, Reaper};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -19,8 +19,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-/// Upper bound on captured output; the middle of longer output is dropped.
-pub const DEFAULT_MAX_OUTPUT: usize = 64 * 1024;
+/// Output kept in memory: the last this many bytes. Longer output is written whole to a file as well.
+pub const DEFAULT_MAX_OUTPUT: usize = 50 * 1024;
 /// How long a command may run when the caller gives no timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Time between SIGTERM and SIGKILL.
@@ -49,9 +49,13 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub struct CommandOutput {
     pub outcome: Outcome,
-    /// stdout and stderr interleaved in arrival order.
+    /// stdout and stderr interleaved in arrival order; when `truncated`, only the end.
     pub output: String,
     pub truncated: bool,
+    /// Lines the command wrote in all.
+    pub total_lines: usize,
+    /// Where the whole output was saved when it did not fit, or why it could not be.
+    pub full_output: Option<Result<PathBuf, String>>,
 }
 
 impl CommandOutput {
@@ -190,12 +194,7 @@ pub async fn run(
         (None, Some(s)) => Outcome::Signalled(s),
         (None, None) => Outcome::Exited(-1),
     });
-    let (output, truncated) = out.finish();
-    Ok(CommandOutput {
-        outcome,
-        output,
-        truncated,
-    })
+    Ok(out.finish(outcome))
 }
 
 async fn terminate(pgid: i32) {
@@ -208,48 +207,113 @@ async fn terminate(pgid: i32) {
 }
 
 /// Keeps the head and the tail of long output.
+/// Keeps the last `max` bytes of output. Once the output outgrows that, everything (what came before included) is
+/// also written to a file, so the model can be shown the end and pointed at the rest.
 struct Capture {
     max: usize,
-    head: Vec<u8>,
     tail: std::collections::VecDeque<u8>,
-    dropped: usize,
+    total: usize,
+    newlines: usize,
+    last: Option<u8>,
+    file: Option<Result<(PathBuf, std::fs::File), String>>,
 }
 
 impl Capture {
     fn new(max: usize) -> Self {
         Self {
             max: max.max(16),
-            head: Vec::new(),
             tail: Default::default(),
-            dropped: 0,
+            total: 0,
+            newlines: 0,
+            last: None,
+            file: None,
         }
     }
+
     fn push(&mut self, bytes: &[u8]) {
-        let half = self.max / 2;
-        for &b in bytes {
-            if self.head.len() < half {
-                self.head.push(b);
-            } else {
-                self.tail.push_back(b);
-                if self.tail.len() > self.max - half {
-                    self.tail.pop_front();
-                    self.dropped += 1;
-                }
+        use std::io::Write;
+        if bytes.is_empty() {
+            return;
+        }
+        if self.file.is_none() && self.total + bytes.len() > self.max {
+            // Nothing has been dropped yet: the buffer still holds all output so far.
+            self.file = Some(spill_file().map(|(path, mut f)| {
+                let (a, b) = self.tail.as_slices();
+                let _ = f.write_all(a).and_then(|_| f.write_all(b));
+                (path, f)
+            }));
+        }
+        if let Some(Ok((_, f))) = &mut self.file {
+            if let Err(e) = f.write_all(bytes) {
+                self.file = Some(Err(e.to_string()));
             }
         }
+        self.total += bytes.len();
+        self.newlines += bytes.iter().filter(|&&b| b == b'\n').count();
+        self.last = bytes.last().copied();
+        self.tail.extend(bytes);
+        let excess = self.tail.len().saturating_sub(self.max);
+        self.tail.drain(..excess);
     }
-    fn finish(self) -> (String, bool) {
-        let mut s = String::from_utf8_lossy(&self.head).into_owned();
-        if self.dropped > 0 {
-            s.push_str(&format!(
-                "\n[... {} bytes of output omitted ...]\n",
-                self.dropped
-            ));
+
+    fn finish(self, outcome: Outcome) -> CommandOutput {
+        let truncated = self.total > self.max;
+        let mut bytes: Vec<u8> = self.tail.into_iter().collect();
+        if truncated {
+            // The kept part starts somewhere inside a line; start at the next whole one.
+            if let Some(nl) = bytes.iter().position(|&b| b == b'\n') {
+                bytes.drain(..=nl);
+            }
         }
-        let tail: Vec<u8> = self.tail.into_iter().collect();
-        s.push_str(&String::from_utf8_lossy(&tail));
-        (s, self.dropped > 0)
+        let total_lines = self.newlines + usize::from(self.last.is_some_and(|b| b != b'\n'));
+        CommandOutput {
+            outcome,
+            output: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+            total_lines,
+            full_output: self.file.map(|r| r.map(|(p, _)| p)),
+        }
     }
+}
+
+/// Saves output that was cut for another reason than its size (too many lines) to a file like the ones long
+/// output goes to.
+pub fn save_output(text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let (path, mut f) = spill_file()?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// A new file, readable only by this user, in a per-user folder under the temporary directory.
+fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // SAFETY: getuid has no failure mode.
+    let dir = std::env::temp_dir().join(format!("codezal-{}", unsafe { libc::getuid() }));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!(
+        "bash-{}-{stamp}-{}.log",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    Ok((path, file))
 }
 
 #[cfg(test)]
@@ -373,14 +437,26 @@ mod tests {
     }
 
     #[test]
-    fn long_output_keeps_head_and_tail() {
+    fn long_output_keeps_the_end_and_saves_the_whole() {
         let mut c = Capture::new(100);
-        c.push(&[b'a'; 50]);
-        c.push(&[b'b'; 500]);
-        c.push(&[b'c'; 50]);
-        let (s, truncated) = c.finish();
-        assert!(truncated);
-        assert!(s.starts_with(&"a".repeat(50)));
-        assert!(s.ends_with(&"c".repeat(50)));
+        let all: String = (0..60).map(|i| format!("line {i}\n")).collect();
+        for chunk in all.as_bytes().chunks(7) {
+            c.push(chunk);
+        }
+        let out = c.finish(Outcome::Exited(0));
+        assert!(out.truncated);
+        assert_eq!(out.total_lines, 60);
+        assert!(out.output.ends_with("line 59\n"));
+        assert!(out.output.starts_with("line "), "{}", out.output);
+        assert!(out.output.len() <= 100);
+        let path = out.full_output.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), all);
+        let _ = std::fs::remove_file(path);
+
+        let mut short = Capture::new(100);
+        short.push(b"a\nb");
+        let out = short.finish(Outcome::Exited(0));
+        assert!(!out.truncated && out.full_output.is_none());
+        assert_eq!((out.output.as_str(), out.total_lines), ("a\nb", 2));
     }
 }

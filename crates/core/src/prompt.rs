@@ -20,9 +20,9 @@ use serde_json::{json, Value};
 
 const BASE: &str = "You are Codezal, a coding agent working in the user's project through tools. \
 Work in the working directory unless told otherwise. Read files before changing them, keep changes focused on \
-what was asked, and check your work by running the project's own commands when that is cheap. Prefer edit_file \
-for small changes and write_file for new files. Use update_plan for work with several steps. When you are done, \
-answer briefly with what you changed and anything left open.";
+what was asked, and check your work by running the project's own commands when that is cheap. Use edit for \
+changes to existing files and write for new files or complete rewrites. Use update_plan for work with several \
+steps. When you are done, answer briefly with what you changed and anything left open.";
 
 /// Largest instruction file read; longer files are cut.
 const MAX_AGENTS_BYTES: usize = 32 * 1024;
@@ -314,7 +314,7 @@ fn system_prompt_in(cwd: &Path, home: &Path, user_home: Option<&Path>) -> String
     if !skills.is_empty() {
         p.push_str(
             "\n# Skills\nSkills hold instructions for particular tasks. When a task matches a skill's description, \
-             read its file with read_file before starting; paths in it are relative to the skill's folder.\n\n\
+             read its file with read before starting; paths in it are relative to the skill's folder.\n\n\
              <available_skills>\n",
         );
         for s in skills {

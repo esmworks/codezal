@@ -236,7 +236,7 @@ mod tests {
                 Item::Assistant { text: "".into() },
                 Item::ToolCall {
                     call_id: "c".into(),
-                    name: "shell".into(),
+                    name: "bash".into(),
                     arguments: "{}".into(),
                 },
                 Item::ToolResult {
@@ -267,10 +267,10 @@ mod tests {
             )
             .unwrap(),
         );
-        evs.extend(d.feed(None, r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"shell","arguments":"{\"command\":\"ls\"}"}}"#).unwrap());
+        evs.extend(d.feed(None, r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}}"#).unwrap());
         evs.extend(d.feed(None, r#"{"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":2}}}"#).unwrap());
         assert_eq!(evs[0], ModelEvent::TextDelta("Hi".into()));
-        assert!(matches!(&evs[1], ModelEvent::ToolCall { name, .. } if name == "shell"));
+        assert!(matches!(&evs[1], ModelEvent::ToolCall { name, .. } if name == "bash"));
         assert_eq!(
             evs.last(),
             Some(&ModelEvent::Finished(FinishReason::ToolCalls))

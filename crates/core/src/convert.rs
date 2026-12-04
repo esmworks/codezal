@@ -173,7 +173,7 @@ mod tests {
             Item::Assistant { text: "ok".into() },
             Item::ToolCall {
                 call_id: "c".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{\"command\":\"ls\"}".into(),
             },
             Item::ToolResult {

@@ -383,7 +383,7 @@ mod tests {
             },
             Item::ToolCall {
                 call_id: "c1".into(),
-                name: "shell".into(),
+                name: "bash".into(),
                 arguments: "{\"command\":\"ls\"}".into(),
             },
             Item::ToolResult {
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(m.len(), 4);
         assert_eq!(m[2]["role"], "assistant");
         assert_eq!(m[2]["content"], "Running.");
-        assert_eq!(m[2]["tool_calls"][0]["function"]["name"], "shell");
+        assert_eq!(m[2]["tool_calls"][0]["function"]["name"], "bash");
         assert_eq!(m[3]["role"], "tool");
     }
 
@@ -404,14 +404,11 @@ mod tests {
     fn tool_definitions_use_function_shape() {
         let mut r = req(vec![Item::user_text("x")]);
         r.tools.push(ToolSpec {
-            name: "shell".into(),
+            name: "bash".into(),
             description: "d".into(),
             parameters: json!({"type":"object"}),
         });
-        assert_eq!(
-            body(&r, "http://x")["tools"][0]["function"]["name"],
-            "shell"
-        );
+        assert_eq!(body(&r, "http://x")["tools"][0]["function"]["name"], "bash");
     }
 
     #[test]
@@ -420,7 +417,7 @@ mod tests {
         let mut evs = vec![];
         for line in [
             r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"Running it."},"finish_reason":null}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"bash","arguments":""}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
@@ -432,7 +429,7 @@ mod tests {
         assert_eq!(evs[0], ModelEvent::TextDelta("Running it.".into()));
         assert!(evs.contains(&ModelEvent::ToolCall {
             call_id: "call_1".into(),
-            name: "shell".into(),
+            name: "bash".into(),
             arguments: "{\"command\":\"ls\"}".into()
         }));
         assert!(evs.contains(&ModelEvent::Usage {
