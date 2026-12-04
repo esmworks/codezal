@@ -3,7 +3,7 @@
 Usage: tui_tmux.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the first
 that fails; without tmux it says so and passes.
 
-tmux runs on a server of its own (its socket under the scratch folder) with no configuration file but the few
+tmux runs on a server of its own (its socket in a short-lived folder under /tmp, as a socket's path must be short) with no configuration file but the few
 settings below, once with its mouse support off and once on. In each: keys reach codezal, a paste arrives as one
 paste, a click and a drag reach it, and the text dragged over is copied to tmux's buffer with `SSH_TTY` set, as
 on a remote machine where only the terminal can take it: tmux keeps the program's own clipboard sequence out
@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,14 +34,13 @@ provider = Provider(lambda body: WORDS)
 for mouse in ("off", "on"):
     name = f"mouse-{mouse}"
     _, project, env = setup(SCRATCH, provider, name=name)
-    sockets = os.path.join(SCRATCH, name, "tmux")
-    os.makedirs(sockets)
+    sockets = tempfile.mkdtemp(prefix="cz", dir="/tmp")
     conf = os.path.join(SCRATCH, name, "tmux.conf")
     with open(conf, "w") as f:
         f.write(f"set -g mouse {mouse}\nset -g status off\nset -s escape-time 10\n")
     env.pop("COLORTERM", None)
-    env.update({"TMUX_TMPDIR": sockets, "SSH_TTY": "/dev/ttyp9"})
-    tmux = [TMUX, "-L", "codezal-test", "-f", conf]
+    env["SSH_TTY"] = "/dev/ttyp9"
+    tmux = [TMUX, "-S", os.path.join(sockets, "s"), "-f", conf]
     tui = Tui(tmux + ["new-session", EXE], env, project, rows=30, cols=100)
     try:
         tui.wait_text("Enter send", timeout=15)
@@ -68,4 +68,5 @@ for mouse in ("off", "on"):
     finally:
         subprocess.run(tmux + ["kill-server"], env=env, capture_output=True)
         tui.kill()
+        shutil.rmtree(sockets, ignore_errors=True)
 print("exit status 0")
