@@ -3,7 +3,8 @@
 Usage: plan_mode.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
 The session offers plan mode beside the other two. In it, the model is told it is planning; write and the to-do
-list are refused; `ls` runs unasked as a command that only reads, and `touch` is asked about (and rejected here).
+list are refused; `ls` runs unasked as a command that only reads, and `touch` is asked about (and rejected
+here), also when it is to run in the background.
 Back in full access, the same write runs and the model is no longer told it is planning.
 """
 
@@ -39,6 +40,7 @@ class Provider(BaseHTTPRequestHandler):
             call(1, "bash", {"command": "ls"}),
             call(2, "bash", {"command": "touch made.txt"}),
             call(3, "update_plan", {"plan": [{"step": "one", "status": "pending"}]}),
+            call(4, "bash", {"command": "touch bg.txt", "run_in_background": True}),
         ]
         return self.stream([{"tool_calls": calls}], "tool_calls")
 
@@ -115,7 +117,7 @@ for line in agent.stdout:
         prompt(4, "plan it")
     elif m.get("id") == 4:
         results[4] = m.get("result") or m.get("error")
-        planned = {f: os.path.exists(os.path.join(project, f)) for f in ("a.txt", "made.txt")}
+        planned = {f: os.path.exists(os.path.join(project, f)) for f in ("a.txt", "made.txt", "bg.txt")}
         send({"jsonrpc": "2.0", "id": 5, "method": "session/set_mode",
               "params": {"sessionId": sid, "modeId": "full-access"}})
     elif m.get("id") == 5:
@@ -135,12 +137,13 @@ outputs = {msg["tool_call_id"].split("-")[1]: msg["content"] for msg in BODIES[1
 check("Plan mode is on" in outputs["0"], f"write was not refused: {outputs['0']}")
 check("README.md" in outputs["1"], f"ls did not run: {outputs['1']}")
 check("Plan mode is on" in outputs["3"], f"the to-do list was not refused: {outputs['3']}")
-check(len(asked) == 1 and "touch" in asked[0], f"asked about: {asked}")
+check(len(asked) == 2 and all("touch" in a for a in asked), f"asked about: {asked}")
 check(not planned["a.txt"], "write ran in plan mode")
 check(not planned["made.txt"], "the rejected touch ran")
+check(not planned["bg.txt"], "the rejected touch in the background ran")
 
 check(results[6].get("stopReason") == "end_turn", f"the second turn ended with {results[6]}")
 check("Plan mode is on" not in BODIES[2]["messages"][0]["content"], "the model was still told it plans")
 check(os.path.exists(os.path.join(project, "a.txt")), "write did not run in full access")
-check(len(asked) == 1, f"full access asked: {asked}")
+check(len(asked) == 2, f"full access asked: {asked}")
 print("ok")
