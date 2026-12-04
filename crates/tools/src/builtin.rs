@@ -189,6 +189,8 @@ impl Tool for ReadFile {
         }
         if total == 0 {
             out = "(empty file)".into();
+        } else if offset > total {
+            out = format!("[the file has {total} lines; offset {offset} is past the end]");
         }
         ToolOutput {
             text: out,

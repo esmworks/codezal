@@ -11,6 +11,8 @@ use crate::app::{App, Entry};
 
 /// Tool output lines shown under a tool call.
 const TOOL_PREVIEW_LINES: usize = 6;
+/// Transcript lines kept for drawing.
+const MAX_LINES: usize = 5000;
 
 fn transcript(app: &App) -> Text<'static> {
     let dim = Style::default().fg(Color::DarkGray);
@@ -78,6 +80,10 @@ fn transcript(app: &App) -> Text<'static> {
         }
         lines.push(Line::default());
     }
+    // Only the end of a long transcript is drawn: scrolling offsets are 16-bit, and nobody pages that far back.
+    if lines.len() > MAX_LINES {
+        lines.drain(..lines.len() - MAX_LINES);
+    }
     Text::from(lines)
 }
 
@@ -94,7 +100,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     .areas(area);
 
     let para = Paragraph::new(transcript(app)).wrap(Wrap { trim: false });
-    let total = para.line_count(main.width) as u16;
+    let total = para.line_count(main.width).min(u16::MAX as usize) as u16;
     let max_up = total.saturating_sub(main.height);
     let up = app.scroll_up.min(max_up);
     f.render_widget(para.scroll((max_up - up, 0)), main);

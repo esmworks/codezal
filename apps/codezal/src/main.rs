@@ -77,12 +77,23 @@ fn engine(home: PathBuf) -> Result<Arc<codezal_core::Engine>> {
 async fn run_acp() -> Result<()> {
     let engine = engine(codezal_store::default_home())?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    // serve runs as its own task so that on SIGTERM the turns are cancelled, not dropped: a cancelled turn
+    // stops its command and writes its results before codezal exits.
+    let mut server = tokio::spawn(codezal_core::server::serve(
+        engine.clone(),
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    ));
     tokio::select! {
-        _ = codezal_core::server::serve(engine.clone(), tokio::io::stdin(), tokio::io::stdout()) => {}
+        _ = &mut server => {}
         _ = term.recv() => {
-            // Stop turns (and with them their commands) and give them a moment to write their history.
             engine.cancel_all();
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            while engine.all_sessions().iter().any(|s| s.is_running())
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
         }
     }
     if let Some(r) = &engine.reaper {

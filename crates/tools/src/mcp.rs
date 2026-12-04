@@ -29,7 +29,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>;
 
 struct StdioConn {
-    stdin: Mutex<ChildStdin>,
+    stdin: Arc<Mutex<ChildStdin>>,
     child: Mutex<Option<Child>>,
     pgid: i32,
     pending: Pending,
@@ -102,12 +102,12 @@ impl Connection {
                 let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
                 let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
                 let conn = StdioConn {
-                    stdin: Mutex::new(stdin),
+                    stdin: Arc::new(Mutex::new(stdin)),
                     child: Mutex::new(Some(child)),
                     pgid,
                     pending: pending.clone(),
                 };
-                spawn_reader(stdout, pending);
+                spawn_reader(stdout, pending, conn.stdin.clone());
                 Transport::Stdio(Box::new(conn))
             }
             McpServer::Http {
@@ -333,15 +333,28 @@ async fn write_line(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<()> {
     Ok(())
 }
 
-fn spawn_reader(stdout: tokio::process::ChildStdout, pending: Pending) {
+fn spawn_reader(
+    stdout: tokio::process::ChildStdout,
+    pending: Pending,
+    stdin: Arc<Mutex<ChildStdin>>,
+) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            // Requests from the server (ping, roots) are not answered; servers treat that as unsupported.
-            if v.get("method").is_some() {
+            // Requests from the server: ping is answered, anything else (roots, sampling) is declined, so a
+            // server that waits for an answer is not left hanging.
+            if let Some(method) = v.get("method").and_then(Value::as_str) {
+                if let Some(id) = v.get("id") {
+                    let reply = if method == "ping" {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Method not found: {method}")}})
+                    };
+                    let _ = write_line(&stdin, &reply).await;
+                }
                 continue;
             }
             let Some(id) = v.get("id").and_then(Value::as_i64) else {

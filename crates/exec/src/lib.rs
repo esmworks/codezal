@@ -168,7 +168,11 @@ pub async fn run(
     if forced.is_some() {
         // A job that ignored SIGTERM may still hold the group; it has had its grace period.
         kill_group(pgid, libc::SIGKILL);
-        if let Some(r) = reaper {
+    }
+    // The group stays registered only while something in it still runs (a background job), so the reaper never
+    // signals a group number the system has since given to someone else's processes.
+    if let Some(r) = reaper {
+        if !group_alive(pgid) {
             r.unregister(pgid);
         }
     }

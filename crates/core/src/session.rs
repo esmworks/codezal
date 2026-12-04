@@ -36,6 +36,12 @@ pub struct Steer {
     ack: oneshot::Sender<()>,
 }
 
+/// A reserved turn: its cancel token and the receiving end of its steering queue.
+pub struct TurnStart {
+    cancel: CancellationToken,
+    rx: mpsc::UnboundedReceiver<Steer>,
+}
+
 struct TurnCtl {
     cancel: CancellationToken,
     steer: mpsc::UnboundedSender<Steer>,
@@ -155,13 +161,6 @@ impl Session {
         })
     }
 
-    pub fn mode(&self) -> String {
-        self.state
-            .try_lock()
-            .map(|s| s.mode.clone())
-            .unwrap_or_else(|_| MODE_FULL_ACCESS.into())
-    }
-
     fn notify(&self, client: &Arc<dyn Client>, update: SessionUpdate) {
         client.notify(SessionNotification {
             session_id: self.id.clone(),
@@ -181,34 +180,53 @@ impl Session {
     }
 
     /// Runs one prompt turn.
+    /// Marks a turn as running, so that a cancel or steering message that arrives before the turn's task has
+    /// started still reaches it. The server calls this in its read loop, in message order.
+    pub fn begin_turn(&self) -> Result<TurnStart, RpcError> {
+        let cancel = CancellationToken::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut t = self
+            .turn
+            .lock()
+            .map_err(|_| RpcError::internal("turn lock poisoned"))?;
+        if t.is_some() {
+            return Err(RpcError::invalid_request(
+                "a turn is already running in this session",
+            ));
+        }
+        *t = Some(TurnCtl {
+            cancel: cancel.clone(),
+            steer: tx,
+        });
+        Ok(TurnStart { cancel, rx })
+    }
+
+    /// Runs one prompt turn.
     pub async fn prompt(
         self: &Arc<Self>,
         eng: &Arc<Engine>,
         client: &Arc<dyn Client>,
         blocks: Vec<ContentBlock>,
     ) -> Result<PromptResponse, RpcError> {
+        let start = self.begin_turn()?;
+        self.run_prompt(eng, client, start, blocks).await
+    }
+
+    /// Runs a turn reserved with [`Session::begin_turn`].
+    pub async fn run_prompt(
+        self: &Arc<Self>,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        start: TurnStart,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<PromptResponse, RpcError> {
+        let TurnStart { cancel, mut rx } = start;
         let parts = blocks_to_parts(&blocks);
-        if parts.is_empty() {
-            return Err(RpcError::invalid_params("the prompt is empty"));
-        }
-        let cancel = CancellationToken::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        {
-            let mut t = self
-                .turn
-                .lock()
-                .map_err(|_| RpcError::internal("turn lock poisoned"))?;
-            if t.is_some() {
-                return Err(RpcError::invalid_request(
-                    "a turn is already running in this session",
-                ));
-            }
-            *t = Some(TurnCtl {
-                cancel: cancel.clone(),
-                steer: tx,
-            });
-        }
-        let result = self.run_turn(eng, client, parts, &cancel, &mut rx).await;
+        let result = if parts.is_empty() {
+            Err(RpcError::invalid_params("the prompt is empty"))
+        } else {
+            self.run_turn(eng, client, parts, &cancel, &mut rx).await
+        };
         if let Ok(mut t) = self.turn.lock() {
             *t = None;
         }
@@ -253,6 +271,9 @@ impl Session {
         cancel: &CancellationToken,
         steer_rx: &mut mpsc::UnboundedReceiver<Steer>,
     ) -> Result<PromptResponse, RpcError> {
+        // Fail before storing anything when no provider or model is set, so retries do not pile up messages.
+        let model_override = self.state.lock().await.model.clone();
+        eng.resolve(model_override.as_deref())?;
         self.set_title_from(eng, client, &parts).await;
         self.push(eng, vec![Item::User { content: parts }]).await;
         let mut usage = Usage {

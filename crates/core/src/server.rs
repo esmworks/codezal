@@ -24,6 +24,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
+
+/// How long a session waits for its MCP servers to start and list their tools.
+const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 use crate::convert::replay;
 use crate::{Client, Engine, Session};
 
@@ -152,6 +155,28 @@ where
             Ok(Message::Response { id, result }) => peer.resolve(&id, result),
             Ok(Message::Notification { method, params }) => {
                 handle_notification(&engine, &method, params)
+            }
+            Ok(Message::Request { id, method, params }) if method == method::SESSION_PROMPT => {
+                // The turn is reserved here, in message order, so a cancel sent right after the prompt finds it.
+                let started = parse::<PromptRequest>(params).and_then(|req| {
+                    let s = session(&engine, &req.session_id)?;
+                    let start = s.begin_turn()?;
+                    Ok((s, start, req.prompt))
+                });
+                match started {
+                    Err(e) => peer.send(Message::Response { id, result: Err(e) }),
+                    Ok((s, start, prompt)) => {
+                        let (engine, peer) = (engine.clone(), peer.clone());
+                        tasks.spawn(async move {
+                            let client: Arc<dyn Client> = peer.clone();
+                            let result = s
+                                .run_prompt(&engine, &client, start, prompt)
+                                .await
+                                .and_then(to_value);
+                            peer.send(Message::Response { id, result });
+                        });
+                    }
+                }
             }
             Ok(Message::Request { id, method, params }) => {
                 let (engine, peer) = (engine.clone(), peer.clone());
@@ -283,12 +308,6 @@ async fn handle(
                 .delete(&p.session_id)
                 .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?;
             Ok(json!({}))
-        }
-        method::SESSION_PROMPT => {
-            let req: PromptRequest = parse(params)?;
-            let s = session(engine, &req.session_id)?;
-            let resp = s.prompt(engine, &client, req.prompt).await?;
-            to_value(resp)
         }
         method::SESSION_STEERING => {
             let req: SteeringRequest = parse(params)?;
@@ -433,34 +452,48 @@ async fn open_session(
     Ok(s)
 }
 
+/// Connects the session's MCP servers in parallel. A server that fails or does not answer in time is left
+/// out with a warning: one broken server should not keep the session from starting.
 async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServer]) {
-    for server in servers {
-        match Connection::connect(
-            server,
-            &s.cwd,
-            &engine.env,
-            engine.reaper.clone(),
-            engine.http.clone(),
-        )
-        .await
-        {
-            Ok(conn) => {
-                match conn.list_tools().await {
-                    Ok(tools) => {
-                        for def in tools {
-                            s.add_tool(Arc::new(McpTool::new(conn.clone(), def)));
-                        }
-                    }
-                    Err(e) => tracing::warn!(
-                        "MCP server `{}`: listing tools failed: {e:#}",
-                        server.name()
-                    ),
-                }
-                s.mcp.lock().await.push(conn);
+    let connects = servers.iter().map(|server| async move {
+        let connect = async {
+            let conn = Connection::connect(
+                server,
+                &s.cwd,
+                &engine.env,
+                engine.reaper.clone(),
+                engine.http.clone(),
+            )
+            .await?;
+            let tools = conn.list_tools().await;
+            Ok::<_, anyhow::Error>((conn, tools))
+        };
+        match tokio::time::timeout(MCP_CONNECT_TIMEOUT, connect).await {
+            Ok(Ok(r)) => Some(r),
+            Ok(Err(e)) => {
+                tracing::warn!("MCP server `{}` is not available: {e:#}", server.name());
+                None
             }
-            // A broken server should not keep the session from starting; its tools are just missing.
-            Err(e) => tracing::warn!("MCP server `{}` is not available: {e:#}", server.name()),
+            Err(_) => {
+                tracing::warn!("MCP server `{}` did not start in time", server.name());
+                None
+            }
         }
+    });
+    for (conn, tools) in futures::future::join_all(connects)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        match tools {
+            Ok(tools) => {
+                for def in tools {
+                    s.add_tool(Arc::new(McpTool::new(conn.clone(), def)));
+                }
+            }
+            Err(e) => tracing::warn!("MCP server `{}`: listing tools failed: {e:#}", conn.name),
+        }
+        s.mcp.lock().await.push(conn);
     }
 }
 

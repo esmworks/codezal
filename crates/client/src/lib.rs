@@ -31,7 +31,8 @@ pub enum Event {
     Closed,
 }
 
-type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>;
+/// Requests waiting for an answer; `None` once the agent's output has ended, so later requests fail at once.
+type Pending = Arc<Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>>;
 
 pub struct AcpClient {
     out: mpsc::UnboundedSender<String>,
@@ -84,7 +85,7 @@ impl AcpClient {
         let client = Arc::new(AcpClient {
             out: out_tx,
             next_id: AtomicI64::new(1),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             child: tokio::sync::Mutex::new(Some(child)),
         });
         let pending = client.pending.clone();
@@ -94,7 +95,9 @@ impl AcpClient {
             while let Ok(Some(line)) = lines.next_line().await {
                 match Message::parse(&line) {
                     Ok(Message::Response { id, result }) => {
-                        let tx = id.as_i64().and_then(|id| pending.lock().ok()?.remove(&id));
+                        let tx = id
+                            .as_i64()
+                            .and_then(|id| pending.lock().ok()?.as_mut()?.remove(&id));
                         if let Some(tx) = tx {
                             let _ = tx.send(result);
                         }
@@ -141,7 +144,7 @@ impl AcpClient {
                 }
             }
             if let Ok(mut p) = pending.lock() {
-                p.clear();
+                *p = None;
             }
             let _ = ev_tx.send(Event::Closed);
         });
@@ -151,8 +154,14 @@ impl AcpClient {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        if let Ok(mut p) = self.pending.lock() {
-            p.insert(id, tx);
+        match self.pending.lock() {
+            Ok(mut p) => match p.as_mut() {
+                Some(map) => {
+                    map.insert(id, tx);
+                }
+                None => return Err(RpcError::internal("the agent exited")),
+            },
+            Err(_) => return Err(RpcError::internal("client lock poisoned")),
         }
         let _ = self.out.send(
             Message::Request {

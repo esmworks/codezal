@@ -211,3 +211,82 @@ fn killing_codezal_kills_its_running_command() {
         "left running after codezal was killed: {left:?}"
     );
 }
+
+/// A cancel written right behind its prompt still stops the turn: the turn is reserved in message order.
+#[test]
+fn cancel_sent_with_the_prompt_stops_the_turn() {
+    if !have_python() {
+        eprintln!("python3 not found; skipping");
+        return;
+    }
+    let rec = repo().join("tools/acp-record");
+    let iso = tempfile::tempdir().unwrap();
+    let mut fake = Command::new("python3")
+        .arg("-I")
+        .arg(rec.join("fake_provider.py"))
+        .arg("0")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(fake.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let work = iso.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_codezal"))
+        .arg("acp")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", iso.path())
+        .env("CODEZAL_HOME", iso.path().join(".codezal"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = agent.stdin.take().unwrap();
+    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+    let mut read_response = |id: i64| -> serde_json::Value {
+        loop {
+            let line = lines.next().expect("agent output ended").unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id && v.get("method").is_none() {
+                return v;
+            }
+        }
+    };
+    let init = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
+            "providerId":"fake","apiType":"openai","baseUrl":format!("http://127.0.0.1:{}/v1", port.trim()),
+            "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}),
+    );
+    stdin.write_all(init.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let sid = read_response(3)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let both = format!(
+        "{}\n{}\n",
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+            "sessionId":sid,"prompt":[{"type":"text","text":"slow answer please"}]}}),
+        serde_json::json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}}),
+    );
+    stdin.write_all(both.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let started = Instant::now();
+    let resp = read_response(4);
+    drop(stdin);
+    let _ = agent.wait();
+    let _ = fake.kill();
+    let _ = fake.wait();
+    assert_eq!(resp["result"]["stopReason"], "cancelled", "{resp}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the turn was not stopped promptly"
+    );
+}
