@@ -162,6 +162,9 @@ pub struct App {
     /// Cursor position in `input`, in chars.
     pub cursor: usize,
     pub busy: bool,
+    /// A rewind or redo is waiting for its answer: nothing is sent until it comes, as the agent would refuse it
+    /// and the message would be lost.
+    going_back: bool,
     pub permission: Option<Permission>,
     /// Lines scrolled up from the bottom of the transcript.
     pub scroll_up: std::cell::Cell<usize>,
@@ -242,6 +245,7 @@ pub async fn run(opts: Options) -> Result<()> {
         copied: Default::default(),
         flash: None,
         last_esc: None,
+        going_back: false,
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),
@@ -849,7 +853,6 @@ impl App {
             .push(crate::picker::Screen::key_field(id, &name, prompt));
     }
 
-    /// Opens the session picker, or switches the open one between this folder and all of them.
     /// Opens the list of the session's messages to go back to.
     fn open_rewind(&mut self) {
         let Some(sid) = self.session.clone() else {
@@ -858,6 +861,9 @@ impl App {
         };
         if self.busy {
             self.error("stop the turn first (Esc), then go back");
+            return;
+        }
+        if self.going_back {
             return;
         }
         self.picker.push(crate::picker::Screen::new(
@@ -908,6 +914,7 @@ impl App {
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
+        self.going_back = true;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -920,6 +927,48 @@ impl App {
         });
     }
 
+    /// Shows the answer to going back (`back`) or to redoing.
+    fn rewound(&mut self, back: bool, r: Result<Value, RpcError>) {
+        match r {
+            Ok(v) => {
+                let files = v["paths"].as_array().map_or(0, Vec::len);
+                let files = match files {
+                    0 => "no file changed".to_string(),
+                    1 => "1 file changed".to_string(),
+                    n => format!("{n} files changed"),
+                };
+                if back {
+                    // What was typed while waiting stays; the message gone back to goes in only an empty input.
+                    let text = v["text"].as_str().unwrap_or_default();
+                    let put_back = self.input.trim().is_empty() && !text.is_empty();
+                    if put_back {
+                        self.set_input(text.to_string());
+                    }
+                    let where_ = if put_back {
+                        " · the message is in the input to send again"
+                    } else {
+                        ""
+                    };
+                    self.info(format!("went back; {files}{where_} · /redo undoes this"));
+                } else {
+                    self.info(format!("redone; {files}"));
+                }
+            }
+            Err(e) => {
+                let what = if back {
+                    "cannot go back"
+                } else {
+                    "cannot redo"
+                };
+                // The transcript was cleared for the history the agent would have sent; show it again.
+                if let Some(sid) = self.session.clone() {
+                    self.load(sid);
+                }
+                self.error(format!("{what}: {}", error_text(&e)));
+            }
+        }
+    }
+
     /// Undoes the last rewind, if nothing was sent since.
     fn redo(&mut self) {
         let Some(sid) = self.session.clone() else {
@@ -929,9 +978,13 @@ impl App {
             self.error("stop the turn first (Esc)");
             return;
         }
+        if self.going_back {
+            return;
+        }
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
+        self.going_back = true;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -941,6 +994,7 @@ impl App {
         });
     }
 
+    /// Opens the session picker, or switches the open one between this folder and all of them.
     fn open_sessions(&mut self, all: bool) {
         let kind = crate::picker::Kind::Sessions { all };
         let title = if all {
@@ -1326,6 +1380,10 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
+                if self.going_back {
+                    self.error("going back is not done yet; send this once it is");
+                    return;
+                }
                 self.input.clear();
                 self.cursor = 0;
                 if text.starts_with('/') {
@@ -1438,38 +1496,10 @@ impl App {
                     }
                 }
             }
-            Done::Rewound(back, r) => match r {
-                Ok(v) => {
-                    let files = v["paths"].as_array().map_or(0, Vec::len);
-                    let files = match files {
-                        0 => "no file changed".to_string(),
-                        1 => "1 file changed".to_string(),
-                        n => format!("{n} files changed"),
-                    };
-                    if back {
-                        if let Some(text) = v["text"].as_str() {
-                            self.set_input(text.to_string());
-                        }
-                        self.info(format!(
-                            "went back; {files} · the message is in the input to send again · /redo undoes this"
-                        ));
-                    } else {
-                        self.info(format!("redone; {files}"));
-                    }
-                }
-                Err(e) => {
-                    let what = if back {
-                        "cannot go back"
-                    } else {
-                        "cannot redo"
-                    };
-                    // The transcript was cleared for the history the agent would have sent; show it again.
-                    if let Some(sid) = self.session.clone() {
-                        self.load(sid);
-                    }
-                    self.error(format!("{what}: {}", error_text(&e)));
-                }
-            },
+            Done::Rewound(back, r) => {
+                self.going_back = false;
+                self.rewound(back, r);
+            }
             Done::Listed(all, r) => {
                 let rows = r.as_ref().ok().map(|v| self.session_rows(v, all));
                 // The answer is for the picker on screen only if it still lists the same sessions.
