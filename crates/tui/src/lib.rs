@@ -7,6 +7,7 @@ mod app;
 mod clipboard;
 mod history;
 mod images;
+mod jobs;
 mod markdown;
 mod mention;
 mod paste;

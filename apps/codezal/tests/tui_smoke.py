@@ -1,4 +1,5 @@
-"""Drives the terminal UI in a pseudo-terminal: a paste, chat, a permission question, a tool call, the session picker,
+"""Drives the terminal UI in a pseudo-terminal: a paste, chat, a permission question, a tool call, a command in the
+background seen and stopped with /jobs, the session picker,
 stopping a turn with Esc and quitting with Ctrl-D. Usage: tui_smoke.py <scratch dir> <fake provider port> <codezal binary>.
 Prints one "<needle>: yes|NO" line per expected text and the exit status."""
 import os, pty, sys, time, select, re, subprocess, json, signal
@@ -30,6 +31,13 @@ send("\x03", 1)     # Ctrl-C clears the input
 send("hello\r", 2)
 send("run the shell command please\r", 2)
 send("y", 2)        # allow the permission question
+send("run a background shell command please\r", 2)
+send("y", 3)        # allow it; it starts in the background and the turn ends
+send("/jobs\r", 1.5)  # lists it
+send("\r", 2)       # opens its output
+send("\x1b", 0.3)   # Esc twice stops it
+send("\x1b", 2.5)
+send("\x1b", 1)     # once it has ended, Esc goes back
 send("/sessions\r", 1.5)  # opens the session picker
 send("\x1b", 1)     # Esc with an empty search closes it; what follows goes to the chat again
 send("slow answer please\r", 2)
@@ -40,7 +48,8 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # Answers are drawn a few characters a frame, and the terminal is sent only the cells that changed, so a sentence
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
-for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done."]:
+for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
+               "Background commands", "1 background command", "bg-fixture-out", "was stopped"]:
     # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
     found = re.sub(r"\s+", "", needle) in text
     print(f"{needle!r}: {'yes' if found else 'NO'}")

@@ -165,6 +165,13 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   `~/.codezal/skills/`, `~/.agents/skills/` and `~/.claude/skills/`; the nearest wins when names clash. The model
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
   directly; `disable-model-invocation: true` keeps a skill for that use only.
+- **Background commands.** `bash` with `run_in_background` starts a command that keeps running, such as a dev
+  server or a watcher, and answers at once with its id (`bg1`) and the file its output goes to. `bash_output` reads
+  what it wrote since the last read, and can wait until it ends or until a text appears in it (`until: "ready"`);
+  `bash_kill` stops it and everything it started. At most eight run at once. When one ends, the model is told so
+  before its next call. They stop when the session is closed or deleted, or the agent exits. In the TUI the status
+  line counts the running ones; `/jobs` lists them, Enter shows one's output as it grows, and Ctrl+D in the list, or
+  Esc twice in its output, stops it.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
@@ -239,7 +246,10 @@ put back); the last two replay the history as `session/update`s before they answ
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one
-call of the running turn, one still waiting for a place included, and leaves the turn going. Mid-turn messages use `_session/steering`
+call of the running turn, one still waiting for a place included, and leaves the turn going.
+`_codezal/session/jobs` (`{sessionId}` → `{jobs}`, each with `id`, `command`, `path`, `seconds`, `bytes`, and
+`ended` once it has) lists the session's background commands, and `_codezal/session/stop_job` (`{sessionId, id}` →
+`{ended}`) stops one. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the

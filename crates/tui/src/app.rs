@@ -200,6 +200,10 @@ pub struct Selection {
     pub copy: bool,
 }
 
+/// What the list of background commands says while there is none.
+const NO_JOBS: &str =
+    "none: the agent runs a command in the background when it should keep running, as a server";
+
 /// How long the note that text was copied stays on screen.
 const FLASH: Duration = Duration::from_secs(2);
 
@@ -235,8 +239,10 @@ enum Done {
     Checkpoints(Result<Value, RpcError>),
     /// A subagent's work so far, for the call it was asked for.
     History(String, Result<Value, RpcError>),
-    /// The answer to stopping one subagent.
+    /// The answer to stopping one subagent, or one background command.
     Stopped(Result<Value, RpcError>),
+    /// The background commands of a session.
+    Jobs(String, Result<Value, RpcError>),
     /// The answer to going back (`true`) or to redoing (`false`).
     Rewound(bool, Result<Value, RpcError>),
     /// The files and folders of the working folder, for `@`.
@@ -428,6 +434,14 @@ pub struct App {
     /// Lines scrolled up from the bottom of the subagent's work, and its rows when last drawn.
     pub sub_scroll: std::cell::Cell<usize>,
     pub sub_rows: std::cell::Cell<usize>,
+    /// A background command's output, shown in place of the transcript until Esc.
+    pub job_view: Option<crate::jobs::JobView>,
+    /// The background commands of `jobs_of`, as last listed; a list is on its way while `jobs_asked`.
+    pub jobs: Vec<codezal_protocol::Job>,
+    jobs_of: Option<String>,
+    jobs_asked: bool,
+    /// Seconds counted while something is watched, to list the commands every other one.
+    ticks: u64,
     /// For each row of the transcript on screen, the subagent call a click there opens.
     pub targets: std::cell::RefCell<Vec<Option<String>>>,
     /// Tool output shown whole instead of its first or last lines (Ctrl+O).
@@ -528,6 +542,10 @@ const KEYS: &[(&str, &str)] = &[
         "in its work",
         "←→ the others, ↑ back, ↓ the list, Esc Esc stop it",
     ),
+    (
+        "/jobs",
+        "commands running in the background: see one's output, Ctrl+D stop one",
+    ),
 ];
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
@@ -584,6 +602,11 @@ pub async fn run(opts: Options) -> Result<()> {
         pending: None,
         draw_cache: Default::default(),
         sub_view: None,
+        job_view: None,
+        jobs: Vec::new(),
+        jobs_of: None,
+        jobs_asked: false,
+        ticks: 0,
         sub_cache: Default::default(),
         sub_scroll: Default::default(),
         sub_rows: Default::default(),
@@ -715,7 +738,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 },
                 Some(d) = done_rx.recv() => app.on_done(d),
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
-                _ = seconds.tick(), if app.subagent_working() => {}
+                _ = seconds.tick(), if app.subagent_working() || app.watching_jobs() => app.on_second(),
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
                 _ = tokio::time::sleep_until(flash_end.unwrap_or(wake)), if flash_end.is_some() => {
                     app.flash = None;
@@ -1051,6 +1074,8 @@ impl App {
     /// When a turn ends: the next waiting message is sent, unless the turn was stopped or failed; then they all go
     /// back into the input, to be sent or changed by hand.
     fn after_turn(&mut self, stopped: bool) {
+        // The turn may have started a command in the background, or one may have ended.
+        self.fetch_jobs();
         if self.queued.is_empty() {
             return;
         }
@@ -1192,7 +1217,7 @@ impl App {
             }
             return;
         }
-        if self.busy && !matches!(cmd, "/help" | "/agents" | "/quit" | "/exit") {
+        if self.busy && !matches!(cmd, "/help" | "/agents" | "/jobs" | "/quit" | "/exit") {
             self.error("a turn is running; stop it with Esc first");
             return;
         }
@@ -1230,6 +1255,7 @@ impl App {
             }
             "/mode" if arg.is_empty() => self.open_modes(),
             "/agents" => self.open_agents(),
+            "/jobs" => self.open_jobs(),
             "/mode" => self.set_mode(arg).await,
             "/providers" | "/login" => self.open_providers(),
             "/model" => {
@@ -1696,6 +1722,7 @@ impl App {
                     self.open_sessions(!all);
                 }
             }
+            Action::Delete(id) if kind == Kind::Jobs => self.stop_job(id),
             Action::Delete(id) if kind == Kind::Providers => {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
@@ -1766,6 +1793,10 @@ impl App {
                 Kind::Agents => {
                     self.picker.clear();
                     self.open_subagent(id);
+                }
+                Kind::Jobs => {
+                    self.picker.clear();
+                    self.open_job(id);
                 }
                 Kind::Sessions { .. } => {
                     self.picker.clear();
@@ -2041,6 +2072,10 @@ impl App {
             self.on_view_key(key);
             return;
         }
+        if self.job_view.is_some() {
+            self.on_job_key(key);
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if !ctrl && self.on_menu_key(&key) {
             return;
@@ -2303,7 +2338,9 @@ impl App {
                     let note = format!("cannot stop it: {}", error_text(&e));
                     self.flash = Some((note, tokio::time::Instant::now() + FLASH));
                 }
+                self.fetch_jobs();
             }
+            Done::Jobs(session, r) => self.jobs_listed(session, r),
             Done::Files(files) => self.files = Some(files),
             Done::Clipboard(clip) => match clip {
                 Ok(crate::images::Clip::Picture(png)) => {
@@ -2483,7 +2520,7 @@ impl App {
     /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
     /// is not owed back before scrolling down moves anything.
     fn scroll(&mut self, by: isize) {
-        let at = if self.sub_view.is_some() {
+        let at = if self.sub_view.is_some() || self.job_view.is_some() {
             &self.sub_scroll
         } else {
             &self.scroll_up
@@ -2531,6 +2568,174 @@ impl App {
         }
     }
 
+    /// Keys while a background command's output is open: ↑, q or Ctrl+C back to the transcript, ↓ to the list of
+    /// them, and Esc twice stops it while it runs, once going back when it has ended.
+    fn on_job_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(id) = self.job_view.as_ref().map(|v| v.id.clone()) else {
+            return;
+        };
+        let last_esc = self.last_esc.take();
+        match key.code {
+            KeyCode::Esc => {
+                let now = tokio::time::Instant::now();
+                if !self.job_runs(&id) {
+                    self.job_view = None;
+                } else if last_esc.is_some_and(|t| now - t < FLASH) {
+                    self.flash = None;
+                    self.stop_job(id);
+                } else {
+                    self.last_esc = Some(now);
+                    self.flash = Some(("Esc again stops this command".into(), now + FLASH));
+                }
+            }
+            KeyCode::Char('q') | KeyCode::Up => self.job_view = None,
+            KeyCode::Char('c') if ctrl => self.job_view = None,
+            KeyCode::Down => self.open_jobs(),
+            KeyCode::PageUp => self.scroll(10),
+            KeyCode::PageDown => self.scroll(-10),
+            KeyCode::Home => self.sub_scroll.set(usize::MAX),
+            KeyCode::End => self.sub_scroll.set(0),
+            _ => {}
+        }
+    }
+
+    fn job(&self, id: &str) -> Option<&codezal_protocol::Job> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    fn job_runs(&self, id: &str) -> bool {
+        self.job(id).is_some_and(|j| j.ended.is_none())
+    }
+
+    /// Whether background commands are watched: the turn may start one, one runs, or one's output is open.
+    fn watching_jobs(&self) -> bool {
+        self.session.is_some()
+            && (self.busy || crate::jobs::running(&self.jobs) > 0 || self.job_view.is_some())
+    }
+
+    /// Each second while something is watched: the open output is read again, and every other second the
+    /// commands are listed again.
+    fn on_second(&mut self) {
+        if !self.watching_jobs() {
+            return;
+        }
+        self.ticks += 1;
+        self.read_job();
+        if self.ticks.is_multiple_of(2) {
+            self.fetch_jobs();
+        }
+    }
+
+    /// Asks the agent for the session's background commands, unless a list is on its way.
+    fn fetch_jobs(&mut self) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.jobs_asked {
+            return;
+        }
+        self.jobs_asked = true;
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(method::SESSION_JOBS, json!({"sessionId": session}))
+                .await;
+            let _ = tx.send(Done::Jobs(session, r));
+        });
+    }
+
+    fn jobs_listed(&mut self, session: String, r: Result<Value, RpcError>) {
+        self.jobs_asked = false;
+        if self.session.as_deref() != Some(session.as_str()) {
+            // Listed for a session left meanwhile: the one open now is listed instead.
+            self.fetch_jobs();
+            return;
+        }
+        // An agent without background commands, or one that failed to list them, shows none.
+        self.jobs = r
+            .ok()
+            .and_then(|v| serde_json::from_value::<codezal_protocol::JobsResult>(v).ok())
+            .map(|r| r.jobs)
+            .unwrap_or_default();
+        self.read_job();
+        if let Some(top) = self
+            .picker
+            .last_mut()
+            .filter(|p| p.kind == crate::picker::Kind::Jobs)
+        {
+            top.update_rows(crate::jobs::rows(&self.jobs));
+            top.info = self.jobs.is_empty().then(|| NO_JOBS.into());
+        }
+    }
+
+    /// The session's background commands, running ones first, to see one's output or stop it.
+    fn open_jobs(&mut self) {
+        if self.session.is_none() {
+            self.error("no session yet");
+            return;
+        }
+        let mut screen =
+            crate::picker::Screen::new(crate::picker::Kind::Jobs, "Background commands");
+        screen.set_rows(crate::jobs::rows(&self.jobs));
+        screen.info = self.jobs.is_empty().then(|| NO_JOBS.into());
+        self.picker.push(screen);
+        self.fetch_jobs();
+    }
+
+    /// Opens background command `id`'s output in place of the transcript.
+    fn open_job(&mut self, id: String) {
+        self.sub_view = None;
+        self.job_view = Some(crate::jobs::JobView {
+            id,
+            session: self.session.clone(),
+            lines: Vec::new(),
+            note: Some("nothing yet".into()),
+        });
+        self.sub_scroll.set(0);
+        self.sub_rows.set(0);
+        self.read_job();
+    }
+
+    /// Reads the open command's output again from its file, which the agent writes on this machine.
+    fn read_job(&mut self) {
+        let Some(id) = self.job_view.as_ref().map(|v| v.id.clone()) else {
+            return;
+        };
+        let path = self.job(&id).map(|j| j.path.clone());
+        let Some(v) = &mut self.job_view else { return };
+        let Some(path) = path else {
+            if v.lines.is_empty() {
+                v.note = Some("reading it…".into());
+            }
+            return;
+        };
+        match crate::jobs::tail(std::path::Path::new(&path)) {
+            Ok(lines) => {
+                v.note = lines.is_empty().then(|| "nothing yet".into());
+                v.lines = lines;
+            }
+            Err(e) => v.note = Some(format!("cannot read {path}: {e}")),
+        }
+    }
+
+    /// Asks the agent to stop background command `id` and what it started.
+    fn stop_job(&mut self, id: String) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_STOP_JOB,
+                    json!({"sessionId": session, "id": id}),
+                )
+                .await;
+            let _ = tx.send(Done::Stopped(r));
+        });
+    }
+
     /// Whether the subagent of `call` still works or waits to start, and so can be stopped.
     fn subagent_runs(&self, call: &str) -> bool {
         self.entries.iter().any(|e| {
@@ -2565,6 +2770,7 @@ impl App {
         else {
             return;
         };
+        self.job_view = None;
         self.sub_view = Some(SubView {
             call,
             session: self.session.clone(),
@@ -2654,6 +2860,18 @@ impl App {
     /// Closes the subagent's work once its call is gone from the transcript, as after /new, /clear, opening
     /// another session or going back.
     fn tidy_view(&mut self) {
+        if self.jobs_of != self.session {
+            self.jobs.clear();
+            self.jobs_of = self.session.clone();
+            self.fetch_jobs();
+        }
+        if self
+            .job_view
+            .as_ref()
+            .is_some_and(|v| v.session != self.session)
+        {
+            self.job_view = None;
+        }
         let Some(v) = &self.sub_view else { return };
         let there = self
             .entries

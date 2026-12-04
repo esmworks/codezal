@@ -14,6 +14,8 @@ pub enum Kind {
     Mode,
     /// The session's subagents, to open one's work.
     Agents,
+    /// The commands the session runs in the background, to see one's output or stop it.
+    Jobs,
     /// Sessions of this folder, or of every folder.
     Sessions {
         all: bool,
@@ -164,6 +166,16 @@ impl Screen {
             .unwrap_or(0);
     }
 
+    /// Puts in `rows` as they stand now, keeping the selected one selected while it is still there.
+    pub fn update_rows(&mut self, rows: Vec<Row>) {
+        let at = self.selected_row().map(|r| r.id.clone());
+        self.set_rows(rows);
+        if let Some(i) = at.and_then(|id| self.shown().iter().position(|&i| self.rows[i].id == id))
+        {
+            self.selected = i;
+        }
+    }
+
     /// The rows that match the search, as indices into `rows`: in their own order while nothing is typed, best
     /// match first otherwise.
     pub fn shown(&self) -> Vec<usize> {
@@ -280,6 +292,7 @@ impl Screen {
                         Kind::Providers => {
                             "only a key saved in codezal can be forgotten here".into()
                         }
+                        Kind::Jobs => "it has ended already".into(),
                         _ => "the open session cannot be deleted".into(),
                     });
                 } else if self.confirm.as_deref() == Some(r.id.as_str()) {
@@ -340,6 +353,7 @@ impl Screen {
             Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
             Kind::Mode => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Agents => "↑↓ choose · Enter see its work · Esc back".into(),
+            Kind::Jobs => "↑↓ choose · Enter see its output · Ctrl+D stop · Esc back".into(),
             Kind::Providers => {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }

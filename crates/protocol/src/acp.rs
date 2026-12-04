@@ -44,6 +44,12 @@ pub mod method {
     /// that runs it. One still waiting for its turn to start never starts. The turn goes on, and the call ends
     /// as cancelled with what the subagent wrote so far.
     pub const SESSION_STOP_SUBAGENT: &str = "_codezal/session/stop_subagent";
+    /// Lists the commands the session's `bash` runs in the background, Codezal's own: `{sessionId}` gives
+    /// [`JobsResult`]. Ended ones stay listed with how they ended.
+    pub const SESSION_JOBS: &str = "_codezal/session/jobs";
+    /// Stops a background command and what it started, Codezal's own: `{sessionId, id}` gives `{ended}`, how it
+    /// ended.
+    pub const SESSION_STOP_JOB: &str = "_codezal/session/stop_job";
     /// Provider configuration (unstable in ACP). Secrets travel in `headers` and stay in memory.
     pub const PROVIDERS_SET: &str = "providers/set";
     pub const PROVIDERS_LIST: &str = "providers/list";
@@ -365,6 +371,39 @@ pub struct SessionIdParams {
 pub struct StopSubagentParams {
     pub session_id: String,
     pub tool_call_id: String,
+}
+
+/// Parameters of [`method::SESSION_STOP_JOB`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopJobParams {
+    pub session_id: String,
+    pub id: String,
+}
+
+/// What [`method::SESSION_JOBS`] gives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobsResult {
+    pub jobs: Vec<Job>,
+}
+
+/// A background command, as [`method::SESSION_JOBS`] lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    /// Its id, such as `bg1`, which the model reads and stops it by.
+    pub id: String,
+    pub command: String,
+    /// The file its output goes to, the whole of it.
+    pub path: String,
+    /// How long it has run, or ran once it ended.
+    pub seconds: f64,
+    /// Bytes of output so far.
+    pub bytes: u64,
+    /// How it ended, such as "exited with code 0"; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
 }
 
 /// Parameters of [`method::SESSION_HISTORY`].

@@ -4,7 +4,8 @@ Usage: background.py <codezal binary> <scratch dir>. Exits non-zero with a messa
 
 The first turn starts a command in the background, waits with bash_output until it prints its "listening" line and
 ends while the command still runs. The command ends between turns, and the next turn's request tells the model so.
-A third turn leaves a long command running; closing the session stops it.
+A third turn leaves a long command running, which the session's list shows and which is stopped from it; a
+fourth leaves another, and closing the session stops that one.
 """
 
 import json
@@ -141,6 +142,23 @@ check(len(told) == 1 and "bg1" in told[0] and "exited with code 0" in told[0], f
 prompt(5, "long")
 answer(5)
 check(len(sleeping()) == 1, f"the long command is not running: {sleeping()}")
+
+# A person sees them listed, and stops one.
+send({"jsonrpc": "2.0", "id": 10, "method": "_codezal/session/jobs", "params": {"sessionId": sid}})
+jobs = {j["id"]: j for j in answer(10)["result"]["jobs"]}
+check(jobs["bg1"].get("ended") == "exited with code 0" and jobs["bg1"]["bytes"] > 0, f"bg1 is listed as {jobs}")
+check("ended" not in jobs["bg2"] and jobs["bg2"]["command"] == f"sleep {MARKER}", f"bg2 is listed as {jobs}")
+check(open(jobs["bg1"]["path"]).read() == "booting\nlistening on 4000\nbye\n", "bg1's output file")
+send({"jsonrpc": "2.0", "id": 11, "method": "_codezal/session/stop_job", "params": {"sessionId": sid, "id": "bg2"}})
+r = answer(11)
+check(r.get("result", {}).get("ended") == "was stopped", f"stopping bg2 gave {r}")
+check(not sleeping(), f"stopping bg2 left it running: {sleeping()}")
+send({"jsonrpc": "2.0", "id": 12, "method": "_codezal/session/stop_job", "params": {"sessionId": sid, "id": "bg9"}})
+check("error" in answer(12), "stopping a command that does not exist did not fail")
+
+prompt(13, "long")
+answer(13)
+check(len(sleeping()) == 1, f"the second long command is not running: {sleeping()}")
 send({"jsonrpc": "2.0", "id": 6, "method": "session/close", "params": {"sessionId": sid}})
 answer(6)
 for _ in range(50):

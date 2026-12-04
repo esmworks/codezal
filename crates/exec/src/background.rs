@@ -43,6 +43,8 @@ struct Progress {
     /// Bytes written to the output file so far.
     written: u64,
     ended: Option<Ended>,
+    /// How long it ran, once it ended.
+    lasted: Option<Duration>,
 }
 
 struct Job {
@@ -65,6 +67,7 @@ pub struct JobInfo {
     pub id: String,
     pub command: String,
     pub path: PathBuf,
+    /// How long it has run, or ran once it ended.
     pub running_for: Duration,
     pub bytes: u64,
     pub ended: Option<Ended>,
@@ -282,7 +285,7 @@ impl Jobs {
                     id: j.id.clone(),
                     command: j.command.clone(),
                     path: j.path.clone(),
-                    running_for: j.started.elapsed(),
+                    running_for: p.lasted.unwrap_or_else(|| j.started.elapsed()),
                     bytes: p.written,
                     ended: p.ended,
                 }
@@ -373,7 +376,11 @@ async fn watch_job(
             _ => Ended::Exited(-1),
         }
     };
-    job.progress.send_modify(|p| p.ended = Some(ended));
+    let lasted = job.started.elapsed();
+    job.progress.send_modify(|p| {
+        p.ended = Some(ended);
+        p.lasted = Some(lasted);
+    });
 }
 
 #[cfg(test)]

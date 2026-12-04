@@ -13,10 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, ContentBlock, HistoryParams, LoadSessionRequest, McpServer, Message, NewSessionRequest,
-    PromptRequest, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
-    SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
-    SetModeRequest, SetProviderRequest, SteeringRequest, StopSubagentParams, PROTOCOL_VERSION,
+    method, ContentBlock, HistoryParams, Job, JobsResult, LoadSessionRequest, McpServer, Message,
+    NewSessionRequest, PromptRequest, RequestPermissionRequest, RequestPermissionResponse,
+    RewindParams, RpcError, SessionIdParams, SessionInfo, SessionNotification, SessionUpdate,
+    SetConfigOptionRequest, SetModeRequest, SetProviderRequest, SteeringRequest, StopJobParams,
+    StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
@@ -387,6 +388,34 @@ async fn handle(
                 )));
             }
             Ok(json!({}))
+        }
+        method::SESSION_JOBS => {
+            let p: SessionIdParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let jobs = s
+                .jobs
+                .list()
+                .into_iter()
+                .map(|j| Job {
+                    id: j.id,
+                    command: j.command,
+                    path: j.path.display().to_string(),
+                    seconds: j.running_for.as_secs_f64(),
+                    bytes: j.bytes,
+                    ended: j.ended.map(|e| e.to_string()),
+                })
+                .collect();
+            Ok(serde_json::to_value(JobsResult { jobs }).unwrap_or_default())
+        }
+        method::SESSION_STOP_JOB => {
+            let p: StopJobParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let ended = s
+                .jobs
+                .stop(&p.id)
+                .await
+                .map_err(RpcError::resource_not_found)?;
+            Ok(json!({ "ended": ended.to_string() }))
         }
         method::SESSION_HISTORY => {
             let p: HistoryParams = parse(params)?;

@@ -731,12 +731,16 @@ pub fn draw(f: &mut Frame, app: &App) {
     .areas(area);
 
     // Only the entries that reach the screen are drawn.
-    let up = match &app.sub_view {
-        Some(v) => {
+    let up = match (&app.sub_view, &app.job_view) {
+        (Some(v), _) => {
             app.targets.borrow_mut().clear();
             draw_subagent(f.buffer_mut(), main, app, v)
         }
-        None => {
+        (None, Some(v)) => {
+            app.targets.borrow_mut().clear();
+            draw_job(f.buffer_mut(), main, app, v)
+        }
+        (None, None) => {
             let mut cache = app.draw_cache.borrow_mut();
             let rows = cache.update(&app.entries, main.width, app.expand_tools);
             let total: usize = rows.iter().sum();
@@ -760,7 +764,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
         f.render_widget(
             Paragraph::new(Line::styled(
-                if app.sub_view.is_some() {
+                if app.sub_view.is_some() || app.job_view.is_some() {
                     " Jump to latest · End "
                 } else {
                     " ↓ Jump to latest · Ctrl+End "
@@ -797,6 +801,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     let menu = app.menu();
     let hint = if app.sub_view.is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
+    } else if app.job_view.is_some() {
+        " background command · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if menu.first().is_some_and(|i| i.sigil == '@') {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {
@@ -887,6 +893,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(read) = app.cache_read {
         left.push(cache_label(read, app.tokens.0));
     }
+    if let Some(jobs) = crate::jobs::status_label(&app.jobs) {
+        left.push(format!("{jobs} · /jobs"));
+    }
     let right: Vec<&str> = [crate::app::model_label(&app.model), app.mode.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -945,6 +954,42 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
     app.sub_scroll.set(up);
     let (first, skip) = window(&rows, body.height as usize, up);
     draw_transcript(buf, body, &cache.drawn, first, skip);
+    up
+}
+
+/// A background command's output in `area`: a heading row with its id, command and how it stands, then the
+/// output's last lines, scrolled as the transcript is. Returns the rows scrolled up from the bottom.
+fn draw_job(buf: &mut Buffer, area: Rect, app: &App, v: &crate::jobs::JobView) -> usize {
+    let dim = Style::default().fg(Color::DarkGray);
+    let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
+    let job = app.jobs.iter().find(|j| j.id == v.id);
+    let mut spans = vec![Span::styled(
+        v.id.clone(),
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(j) = job {
+        spans.push(Span::raw(format!(
+            " {}",
+            clean(&crate::jobs::first_line(&j.command))
+        )));
+        spans.push(Span::styled(format!(" · {}", crate::jobs::state(j)), dim));
+    }
+    spans.push(Span::styled(" · ↑ back", dim));
+    Paragraph::new(cut_line(spans, head.width as usize)).render(head, buf);
+    if v.lines.is_empty() {
+        let note = v.note.as_deref().unwrap_or_default();
+        Paragraph::new(Line::styled(note.to_string(), dim)).render(body, buf);
+        return 0;
+    }
+    let lines: Vec<Line> = v.lines.iter().map(|l| Line::raw(l.as_str())).collect();
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total = text.line_count(body.width);
+    let height = body.height as usize;
+    let before = app.sub_rows.replace(total);
+    let up = settle_scroll(app.sub_scroll.get(), before, total, height);
+    app.sub_scroll.set(up);
+    let top = total.saturating_sub(height + up).min(u16::MAX as usize) as u16;
+    text.scroll((top, 0)).render(body, buf);
     up
 }
 

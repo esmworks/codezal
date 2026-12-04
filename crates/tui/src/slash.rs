@@ -22,6 +22,11 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("providers", None, "connect a provider or forget its key"),
     ("mode", None, "ask before tools run, or not; or /mode <id>"),
     ("agents", None, "see the work of a subagent of this session"),
+    (
+        "jobs",
+        None,
+        "see or stop the commands running in the background",
+    ),
     ("rewind", None, "go back to an earlier message, files too"),
     ("redo", None, "undo the last /rewind"),
     ("help", None, "keys and commands"),

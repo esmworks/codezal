@@ -3,7 +3,8 @@
 The reply depends on the last user message:
   contains "hello"   -> short streamed text
   contains "shell"   -> one shell tool call, then a closing text after the tool result
-                        ("sleeper" too: the command sleeps for minutes)
+                        ("sleeper" too: the command sleeps for minutes; "background" too: it runs in the
+                        background, prints a line and sleeps)
   contains "slow"    -> long text streamed slowly (for cancel / steering)
   contains "fail401" -> HTTP 401
 Requests without tools (title generation and the like) get a short title.
@@ -110,7 +111,11 @@ class Handler(BaseHTTPRequestHandler):
             if name is None:
                 self.send_sse(self.text_events(["No", " shell", " tool."]))
                 return
-            args = json.dumps({"command": command, "description": "Print a marker line"})
+            call = {"command": command, "description": "Print a marker line"}
+            if "background" in user_text:
+                # The marker is printed in two parts, so the command's own text does not contain it.
+                call = {"command": "printf 'bg-%s\\n' fixture-out; sleep 30", "run_in_background": True}
+            args = json.dumps(call)
             events = [
                 chunk({"role": "assistant", "content": "Running it."}),
                 chunk({"tool_calls": [{"index": 0, "id": "call_fake_1", "type": "function", "function": {"name": name, "arguments": ""}}]}),
