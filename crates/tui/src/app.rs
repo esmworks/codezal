@@ -29,6 +29,7 @@ mod commands;
 mod entries;
 mod events;
 mod input;
+mod layers;
 mod permission;
 mod pickers;
 mod session;
@@ -36,6 +37,7 @@ mod subagents;
 
 pub use commands::START;
 pub use entries::{Entry, SubCall};
+pub use layers::{Page, Top};
 pub use pickers::model_label;
 
 use entries::{entries_from, parent_call, subagent_meta, update_text};
@@ -136,14 +138,13 @@ pub struct App {
     /// Answer text received during a turn and not drawn yet.
     pending: Option<Pending>,
     pub draw_cache: std::cell::RefCell<crate::view::DrawCache>,
-    /// A subagent's work, shown in place of the transcript until Esc.
-    pub sub_view: Option<SubView>,
+    /// What fills the screen under the pickers: the transcript, a subagent's work or a background command's
+    /// output, the last two until Esc.
+    pub page: Page,
     pub sub_cache: std::cell::RefCell<crate::view::DrawCache>,
     /// Lines scrolled up from the bottom of the subagent's work, and its rows when last drawn.
     pub sub_scroll: std::cell::Cell<usize>,
     pub sub_rows: std::cell::Cell<usize>,
-    /// A background command's output, shown in place of the transcript until Esc.
-    pub job_view: Option<crate::jobs::JobView>,
     /// The background commands of `jobs_of`, as last listed; a list is on its way while `jobs_asked`.
     pub jobs: Vec<codezal_protocol::Job>,
     jobs_of: Option<String>,
@@ -243,8 +244,7 @@ pub async fn run(opts: Options) -> Result<()> {
         entries: vec![Entry::Banner],
         pending: None,
         draw_cache: Default::default(),
-        sub_view: None,
-        job_view: None,
+        page: Page::Transcript,
         jobs: Vec::new(),
         jobs_of: None,
         jobs_asked: false,

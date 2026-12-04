@@ -76,7 +76,7 @@ impl App {
     /// rather than stopping the turn, which a press meant for this view should not do.
     pub(super) fn on_view_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let Some(call) = self.sub_view.as_ref().map(|v| v.call.clone()) else {
+        let Some(call) = self.sub_view().map(|v| v.call.clone()) else {
             return;
         };
         let last_esc = self.last_esc.take();
@@ -84,7 +84,7 @@ impl App {
             KeyCode::Esc => {
                 let now = tokio::time::Instant::now();
                 if !self.subagent_runs(&call) {
-                    self.sub_view = None;
+                    self.close_sub_view();
                 } else if last_esc.is_some_and(|t| now - t < FLASH) {
                     self.flash = None;
                     self.stop_subagent(call);
@@ -93,8 +93,8 @@ impl App {
                     self.flash = Some(("Esc again stops this subagent".into(), now + FLASH));
                 }
             }
-            KeyCode::Char('q') | KeyCode::Up => self.sub_view = None,
-            KeyCode::Char('c') if ctrl => self.sub_view = None,
+            KeyCode::Char('q') | KeyCode::Up => self.close_sub_view(),
+            KeyCode::Char('c') if ctrl => self.close_sub_view(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Left | KeyCode::Right => {
                 let step = if key.code == KeyCode::Left { -1 } else { 1 };
@@ -145,8 +145,7 @@ impl App {
         else {
             return;
         };
-        self.job_view = None;
-        self.sub_view = Some(SubView {
+        self.page = Page::Subagent(SubView {
             call,
             session: self.session.clone(),
             title: title.clone(),
@@ -163,7 +162,7 @@ impl App {
 
     /// Reads the open subagent's work from the agent; while a read is on its way, one more is asked for after it.
     pub(super) fn fetch_subagent(&mut self) {
-        let Some(v) = &self.sub_view else { return };
+        let Some(v) = self.sub_view() else { return };
         let (child, finished) = self
             .entries
             .iter()
@@ -181,7 +180,9 @@ impl App {
             })
             .unwrap_or((None, true));
         let session = self.session.clone();
-        let Some(v) = &mut self.sub_view else { return };
+        let Page::Subagent(v) = &mut self.page else {
+            return;
+        };
         if v.fetching {
             v.again = true;
             return;
@@ -227,7 +228,7 @@ impl App {
 
     /// Reads the open subagent's work again if it is `call`'s, which just went on.
     pub(super) fn subagent_went_on(&mut self, call: &str) {
-        if self.sub_view.as_ref().is_some_and(|v| v.call == call) {
+        if self.sub_view().is_some_and(|v| v.call == call) {
             self.fetch_subagent();
         }
     }
@@ -240,27 +241,26 @@ impl App {
             self.jobs_of = self.session.clone();
             self.fetch_jobs();
         }
-        if self
-            .job_view
-            .as_ref()
-            .is_some_and(|v| v.session != self.session)
-        {
-            self.job_view = None;
+        if self.job_view().is_some_and(|v| v.session != self.session) {
+            self.close_job_view();
         }
-        let Some(v) = &self.sub_view else { return };
+        let Some(v) = self.sub_view() else { return };
         let there = self
             .entries
             .iter()
             .any(|e| matches!(e, Entry::Tool { id, .. } if *id == v.call));
         if v.session != self.session || !there {
-            self.sub_view = None;
+            self.close_sub_view();
         }
     }
 
     pub(super) fn history_read(&mut self, call: String, r: Result<Value, RpcError>) {
-        let Some(v) = self.sub_view.as_mut().filter(|v| v.call == call) else {
+        let Page::Subagent(v) = &mut self.page else {
             return;
         };
+        if v.call != call {
+            return;
+        }
         v.fetching = false;
         match r.map(|mut v| serde_json::from_value::<Vec<SessionUpdate>>(v["updates"].take())) {
             Ok(Ok(updates)) => {

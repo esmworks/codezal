@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Entry};
+use crate::app::{App, Entry, Page, Top};
 use crate::markdown::{clean, plain, render_cached, Blocks};
 
 /// Output lines shown for a tool call until the output is expanded.
@@ -742,16 +742,16 @@ pub fn draw(f: &mut Frame, app: &App) {
     .areas(area);
 
     // Only the entries that reach the screen are drawn.
-    let up = match (&app.sub_view, &app.job_view) {
-        (Some(v), _) => {
+    let up = match &app.page {
+        Page::Subagent(v) => {
             app.targets.borrow_mut().clear();
             draw_subagent(f.buffer_mut(), main, app, v)
         }
-        (None, Some(v)) => {
+        Page::Job(v) => {
             app.targets.borrow_mut().clear();
             draw_job(f.buffer_mut(), main, app, v)
         }
-        (None, None) => {
+        Page::Transcript => {
             let mut cache = app.draw_cache.borrow_mut();
             let rows = cache.update(&app.entries, main.width, app.expand_tools);
             let total: usize = rows.iter().sum();
@@ -775,7 +775,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
         f.render_widget(
             Paragraph::new(Line::styled(
-                if app.sub_view.is_some() || app.job_view.is_some() {
+                if !matches!(app.page, Page::Transcript) {
                     " Jump to latest · End "
                 } else {
                     " ↓ Jump to latest · Ctrl+End "
@@ -810,9 +810,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     let dim = Style::default().fg(Color::DarkGray);
     f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
-    let hint = if app.sub_view.is_some() {
+    let hint = if app.sub_view().is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
-    } else if app.job_view.is_some() {
+    } else if app.job_view().is_some() {
         " background command · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if menu.first().is_some_and(|i| i.sigil == '@') {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
@@ -863,7 +863,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         );
     }
     // A permission question wins over a picker: the picker waits under it.
-    if app.permission.is_none() && !app.picker.is_empty() {
+    if app.top() == Top::Picker {
         draw_picker(f, area, &app.picker, &app.picker_rows);
     }
 

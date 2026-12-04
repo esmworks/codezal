@@ -86,13 +86,17 @@ impl App {
     }
 
     pub(super) async fn on_term(&mut self, ev: TermEvent) {
-        if let (TermEvent::Mouse(m), Some(top)) = (&ev, self.picker.last_mut()) {
+        // The wheel moves the picker on top; under a permission request the picker is not drawn, so the wheel
+        // scrolls the page, as it does when no picker is open.
+        if let (TermEvent::Mouse(m), Top::Picker) = (&ev, self.top()) {
             let code = match m.kind {
                 MouseEventKind::ScrollUp => KeyCode::Up,
                 MouseEventKind::ScrollDown => KeyCode::Down,
                 _ => return,
             };
-            top.key(KeyEvent::new(code, KeyModifiers::NONE), 0);
+            if let Some(top) = self.picker.last_mut() {
+                top.key(KeyEvent::new(code, KeyModifiers::NONE), 0);
+            }
             return;
         }
         if let TermEvent::Mouse(m) = &ev {
@@ -108,8 +112,7 @@ impl App {
                 }
                 // A click without a drag on a subagent's row opens its work.
                 MouseEventKind::Up(MouseButton::Left)
-                    if self.sub_view.is_none()
-                        && self.permission.is_none()
+                    if self.top() == Top::Transcript
                         && self.selection.is_some_and(|s| s.head == s.anchor) =>
                 {
                     self.selection = None;
@@ -150,13 +153,16 @@ impl App {
             return;
         }
         if let TermEvent::Paste(text) = &ev {
-            if self.permission.is_some() {
-                return;
-            }
-            if let Some(top) = self.picker.last_mut() {
-                top.paste(text);
-            } else {
-                self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            match self.top() {
+                Top::Permission => {}
+                Top::Picker => {
+                    if let Some(top) = self.picker.last_mut() {
+                        top.paste(text);
+                    }
+                }
+                Top::Transcript | Top::Subagent | Top::Job => {
+                    self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"))
+                }
             }
             return;
         }
@@ -165,8 +171,8 @@ impl App {
             return;
         }
         self.selection = None;
-        if self.permission.is_some() {
-            match key.code {
+        match self.top() {
+            Top::Permission => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => self.answer_permission("allow_once"),
                 KeyCode::Char('a') => self.answer_permission("allow_always"),
                 KeyCode::Char('n') | KeyCode::Esc => self.answer_permission("reject_once"),
@@ -175,10 +181,12 @@ impl App {
                     self.stop();
                 }
                 _ => {}
-            }
-            return;
+            },
+            Top::Picker => self.on_picker_key(key).await,
+            Top::Subagent => self.on_view_key(key),
+            Top::Job => self.on_job_key(key),
+            Top::Transcript => self.on_key(key).await,
         }
-        self.on_key(key).await;
     }
 
     pub(super) fn copy(&mut self, text: &str) {
@@ -306,19 +314,8 @@ impl App {
         self.want_files();
     }
 
+    /// Keys on the transcript, with nothing open over it.
     pub(super) async fn on_key(&mut self, key: KeyEvent) {
-        if !self.picker.is_empty() {
-            self.on_picker_key(key).await;
-            return;
-        }
-        if self.sub_view.is_some() {
-            self.on_view_key(key);
-            return;
-        }
-        if self.job_view.is_some() {
-            self.on_job_key(key);
-            return;
-        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if !ctrl && self.on_menu_key(&key) {
             return;
@@ -491,7 +488,7 @@ impl App {
     /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
     /// is not owed back before scrolling down moves anything.
     pub(super) fn scroll(&mut self, by: isize) {
-        let at = if self.sub_view.is_some() || self.job_view.is_some() {
+        let at = if !matches!(self.page, Page::Transcript) {
             &self.sub_scroll
         } else {
             &self.scroll_up

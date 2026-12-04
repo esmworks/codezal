@@ -11,7 +11,7 @@ impl App {
     /// them, and Esc twice stops it while it runs, once going back when it has ended.
     pub(super) fn on_job_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let Some(id) = self.job_view.as_ref().map(|v| v.id.clone()) else {
+        let Some(id) = self.job_view().map(|v| v.id.clone()) else {
             return;
         };
         let last_esc = self.last_esc.take();
@@ -19,7 +19,7 @@ impl App {
             KeyCode::Esc => {
                 let now = tokio::time::Instant::now();
                 if !self.job_runs(&id) {
-                    self.job_view = None;
+                    self.close_job_view();
                 } else if last_esc.is_some_and(|t| now - t < FLASH) {
                     self.flash = None;
                     self.stop_job(id);
@@ -28,8 +28,8 @@ impl App {
                     self.flash = Some(("Esc again stops this command".into(), now + FLASH));
                 }
             }
-            KeyCode::Char('q') | KeyCode::Up => self.job_view = None,
-            KeyCode::Char('c') if ctrl => self.job_view = None,
+            KeyCode::Char('q') | KeyCode::Up => self.close_job_view(),
+            KeyCode::Char('c') if ctrl => self.close_job_view(),
             KeyCode::Down => self.open_jobs(),
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
@@ -50,7 +50,7 @@ impl App {
     /// Whether background commands are watched: the turn may start one, one runs, or one's output is open.
     pub(super) fn watching_jobs(&self) -> bool {
         self.session.is_some()
-            && (self.busy || crate::jobs::running(&self.jobs) > 0 || self.job_view.is_some())
+            && (self.busy || crate::jobs::running(&self.jobs) > 0 || self.job_view().is_some())
     }
 
     /// Each second while something is watched: the open output is read again, and every other second the
@@ -124,8 +124,7 @@ impl App {
 
     /// Opens background command `id`'s output in place of the transcript.
     pub(super) fn open_job(&mut self, id: String) {
-        self.sub_view = None;
-        self.job_view = Some(crate::jobs::JobView {
+        self.page = Page::Job(crate::jobs::JobView {
             id,
             session: self.session.clone(),
             lines: Vec::new(),
@@ -138,11 +137,11 @@ impl App {
 
     /// Reads the open command's output again from its file, which the agent writes on this machine.
     pub(super) fn read_job(&mut self) {
-        let Some(id) = self.job_view.as_ref().map(|v| v.id.clone()) else {
+        let Some(id) = self.job_view().map(|v| v.id.clone()) else {
             return;
         };
         let path = self.job(&id).map(|j| j.path.clone());
-        let Some(v) = &mut self.job_view else { return };
+        let Page::Job(v) = &mut self.page else { return };
         let Some(path) = path else {
             if v.lines.is_empty() {
                 v.note = Some("reading it…".into());
