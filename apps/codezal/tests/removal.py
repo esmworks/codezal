@@ -1,10 +1,11 @@
-"""A deletion that may reach outside the working folder is asked about in full-access mode too, over ACP, against
-a provider scripted here.
+"""A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are asked about
+in full-access mode too, over ACP, against a provider scripted here.
 
 Usage: removal.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
 The first turn's `rm -rf "$HOME"` is asked about with no "always" option; rejected, it leaves the folder in
-place. The second turn's `rm -rf build` stays in the project and runs unasked.
+place. The second turn's `rm -rf build` stays in the project and runs unasked. Then `cat` and `read` of the key file
+are asked about the same way, and reading another file in the Codezal folder is not.
 """
 
 import json
@@ -15,7 +16,16 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXE, SCRATCH = sys.argv[1], sys.argv[2]
-COMMANDS = {"far": 'rm -rf "$HOME"', "near": "rm -rf build"}
+SCRATCH_ABS = os.path.abspath(SCRATCH)
+KEYS = os.path.join(SCRATCH_ABS, "codezal", "auth.json")
+CALLS = {
+    "far": ("bash", {"command": 'rm -rf "$HOME"'}),
+    "near": ("bash", {"command": "rm -rf build"}),
+    "catkeys": ("bash", {"command": f"cat {KEYS}"}),
+    "readkeys": ("read", {"path": KEYS}),
+    "readconfig": ("read", {"path": os.path.join(SCRATCH_ABS, "codezal", "config.json")}),
+}
+TURNS = list(CALLS)
 
 
 def text(m):
@@ -35,8 +45,9 @@ class Provider(BaseHTTPRequestHandler):
         if msgs[-1]["role"] == "tool":
             return self.stream([{"content": "done"}], "stop")
         word = text(msgs[-1]).strip()
+        name, args = CALLS[word]
         call = {"index": 0, "id": "c-" + word, "type": "function",
-                "function": {"name": "bash", "arguments": json.dumps({"command": COMMANDS[word]})}}
+                "function": {"name": name, "arguments": json.dumps(args)}}
         return self.stream([{"tool_calls": [call]}], "tool_calls")
 
     def stream(self, deltas, finish):
@@ -67,6 +78,7 @@ for d in (codezal_home, user_home, os.path.join(project, "build")):
     os.makedirs(d)
 open(os.path.join(user_home, "keep.txt"), "w").write("keep")
 open(os.path.join(project, "build", "out.o"), "w").write("x")
+open(KEYS, "w").write('{"fake": "sk-secret"}')
 json.dump({"model": "m", "defaultMode": "full-access",
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(codezal_home, "config.json"), "w"))
@@ -92,39 +104,49 @@ def prompt(rid, t):
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
 send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
 sid = None
-asked = {3: [], 4: []}
+asked = {word: [] for word in TURNS}
 current = None
 results = {}
+seen = {}
 for line in agent.stdout:
     m = json.loads(line)
     method = m.get("method")
     if method == "session/request_permission":
         asked[current].append(m["params"])
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+    elif method == "session/update":
+        u = m["params"]["update"]
+        if u.get("sessionUpdate") == "tool_call_update" and u.get("rawOutput"):
+            seen[current] = json.dumps(u["rawOutput"])
     elif method:
         continue
     elif m.get("id") == 2:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
-        current = 3
-        prompt(3, "far")
-    elif m.get("id") == 3:
-        results[3] = m.get("result") or m.get("error")
-        current = 4
-        prompt(4, "near")
-    elif m.get("id") == 4:
-        results[4] = m.get("result") or m.get("error")
-        break
+        current = TURNS[0]
+        prompt(10, current)
+    elif m.get("id", 0) >= 10:
+        results[current] = m.get("result") or m.get("error")
+        n = m["id"] - 10 + 1
+        if n == len(TURNS):
+            break
+        current = TURNS[n]
+        prompt(10 + n, current)
 timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(results[3].get("stopReason") == "end_turn", f"the first turn ended with {results[3]}")
-check(len(asked[3]) == 1, f"the deletion of the home folder was asked {len(asked[3])} times")
-options = [o["kind"] for o in asked[3][0]["options"]]
-check(options == ["allow_once", "reject_once"], f"options offered: {options}")
+for word in TURNS:
+    check(results[word].get("stopReason") == "end_turn", f"the {word} turn ended with {results[word]}")
+for word in ("far", "catkeys", "readkeys"):
+    check(len(asked[word]) == 1, f"{word} was asked {len(asked[word])} times")
+    options = [o["kind"] for o in asked[word][0]["options"]]
+    check(options == ["allow_once", "reject_once"], f"options offered for {word}: {options}")
 check(os.path.exists(os.path.join(user_home, "keep.txt")), "the rejected deletion ran")
-check(results[4].get("stopReason") == "end_turn", f"the second turn ended with {results[4]}")
-check(asked[4] == [], f"the deletion inside the project was asked: {asked[4]}")
+check(asked["near"] == [], f"the deletion inside the project was asked: {asked['near']}")
 check(not os.path.exists(os.path.join(project, "build")), "the deletion inside the project did not run")
+for word in ("catkeys", "readkeys"):
+    check("sk-secret" not in seen.get(word, ""), f"the rejected {word} read the key: {seen.get(word)}")
+check(asked["readconfig"] == [], f"reading the config was asked: {asked['readconfig']}")
+check("defaultMode" in seen.get("readconfig", ""), f"the config was not read: {seen.get('readconfig')}")
 print("ok")

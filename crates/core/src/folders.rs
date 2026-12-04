@@ -166,6 +166,22 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
     reach
 }
 
+/// Whether a call reaches the file holding the API keys typed into a client: the file itself, the Codezal folder
+/// it is in, or a pattern in that folder (`~/.codezal/*`). Such a call is asked about in every mode, each time,
+/// since what a tool reads goes to the model provider. A command that searches a folder above it (`grep -r x ~`)
+/// is not caught: this stops a mistake, not a determined script.
+pub fn touches_keys(paths: &[PathBuf], codezal_home: &Path) -> bool {
+    let home = real(codezal_home);
+    let keys = real(&crate::auth::path(codezal_home));
+    paths.iter().any(|p| {
+        *p == keys
+            || *p == home
+            || (p.parent() == Some(home.as_path())
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains(['*', '?', '['])))
+    })
+}
+
 /// Whether a recursive or forced deletion may reach beyond what the working folder holds, and is asked about in
 /// every mode. It may go unasked only when each of its targets lies inside the working folder or its repository
 /// (`target`, `node_modules`, `build/*`, `*/dist`, `cd app && rm -rf dist`) or inside the temporary folder. The
@@ -490,5 +506,24 @@ mod tests {
             std::os::unix::fs::symlink(tmp.path().join("other"), app.join("link")).unwrap();
             assert!(out(&app, &home, "rm -rf link/*"));
         }
+    }
+
+    #[test]
+    fn the_key_file_its_folder_and_patterns_in_it_are_guarded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join(".codezal");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        let guarded = |p: &str| touches_keys(&[real(&home.join(p))], &home);
+        assert!(guarded("auth.json"), "before the file exists too");
+        assert!(guarded(""));
+        assert!(guarded("*"));
+        assert!(guarded("auth.*"));
+        assert!(guarded("sessions/../auth.json"));
+        assert!(!guarded("sessions"));
+        assert!(!guarded("config.json"));
+        assert!(
+            !touches_keys(&[real(tmp.path())], &home),
+            "a folder above it"
+        );
     }
 }

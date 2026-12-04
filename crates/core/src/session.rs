@@ -1409,8 +1409,12 @@ impl Session {
                 return ToolOutput::error(why);
             }
         }
-        // A deletion that may reach outside the working folder is asked about in every mode, each time.
-        let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd);
+        // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are
+        // asked about in every mode, each time.
+        let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
+            let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
+            folders::touches_keys(&paths, eng.home())
+        };
         let mut req = if mode == MODE_FULL_ACCESS {
             Request::default()
         } else {
@@ -1484,7 +1488,18 @@ impl Session {
     fn request(&self, eng: &Engine, tool: &dyn Tool, args: &Value) -> Request {
         let inside = Folders::new(&self.cwd, eng.home());
         let approval = tool.approval(args);
-        let (paths, unknown) = match &approval {
+        let (paths, unknown) = self.reach(tool, &approval, args);
+        Request {
+            tool: tool.needs_permission().then_some(approval),
+            outside: paths.into_iter().filter(|p| !inside.contains(p)).collect(),
+            unknown,
+        }
+    }
+
+    /// The places a call names: the files a tool works on, or the paths in a command's arguments, with whether a
+    /// command names one through a variable.
+    fn reach(&self, tool: &dyn Tool, approval: &Approval, args: &Value) -> (Vec<PathBuf>, bool) {
+        match approval {
             Approval::Commands(commands) => {
                 let reach = folders::command_reach(commands, &self.cwd);
                 (reach.paths, reach.unknown)
@@ -1496,11 +1511,6 @@ impl Session {
                     .collect(),
                 false,
             ),
-        };
-        Request {
-            tool: tool.needs_permission().then_some(approval),
-            outside: paths.into_iter().filter(|p| !inside.contains(p)).collect(),
-            unknown,
         }
     }
 
