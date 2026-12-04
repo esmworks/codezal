@@ -997,7 +997,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 main.width,
                 app.expand_tools,
                 &app.open,
-                Some(app.busy),
+                Some(app.busy()),
             );
             let total: usize = rows.iter().sum();
             let before = app.drawn_rows.replace(total);
