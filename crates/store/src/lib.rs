@@ -1,8 +1,10 @@
 //! Sessions on disk: one JSON Lines file per session under `<home>/sessions/<id>.jsonl`.
 //!
-//! Files are append-only, so a crash loses at most the line being written; a broken last line is skipped on
-//! load. Compaction writes a `replace` record instead of rewriting the file. Nothing secret is written here:
-//! provider headers and MCP server headers stay in memory.
+//! Files are appended to, so a crash loses at most the line being written; a broken last line is skipped on
+//! load. Compaction writes the file anew with only the history it kept, through a temporary file renamed over the
+//! old one, so a long session's file does not grow without end and a crash leaves one version or the other whole.
+//! Files from before that hold `replace` records, which are still read. Nothing secret is written here: provider
+//! headers and MCP server headers stay in memory.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -31,7 +33,7 @@ pub enum Record {
     Title {
         title: String,
     },
-    /// Replaces every item before it, written by compaction.
+    /// Replaces every item before it. Written by compaction in earlier versions; still read.
     Replace {
         items: Vec<Item>,
     },
@@ -228,6 +230,58 @@ impl Store {
         Ok(out)
     }
 
+    /// The meta record and the last title of an open session file, read without parsing the history.
+    fn header(file: File) -> (Option<Record>, Option<String>) {
+        let mut meta = None;
+        let mut title = None;
+        for line in BufReader::new(file).lines() {
+            let Ok(line) = line else { break };
+            if !(line.contains("\"type\":\"meta\"") || line.contains("\"type\":\"title\"")) {
+                continue;
+            }
+            match serde_json::from_str::<Record>(&line) {
+                Ok(m @ Record::Meta { .. }) => meta = Some(m),
+                Ok(Record::Title { title: t }) => title = Some(t),
+                _ => {}
+            }
+        }
+        (meta, title)
+    }
+
+    /// Writes the session anew with `items` as its whole history, keeping its meta record and title.
+    pub fn rewrite(&self, id: &str, items: &[Item]) -> Result<()> {
+        let path = self.path(id)?;
+        let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let (Some(meta), title) = Self::header(file) else {
+            bail!("{} has no meta record", path.display());
+        };
+        let mut buf = Vec::new();
+        let records = std::iter::once(meta)
+            .chain(title.map(|title| Record::Title { title }))
+            .chain(items.iter().cloned().map(|item| Record::Item { item }));
+        for r in records {
+            serde_json::to_writer(&mut buf, &r)?;
+            buf.push(b'\n');
+        }
+        // A dot name ending in `.tmp` is not taken for a session by `list`.
+        let tmp = self.dir.join(format!(".{id}.jsonl.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("opening {}", tmp.display()))?;
+        f.write_all(&buf)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
+        Ok(())
+    }
+
     /// Reads only the meta and title records, not the whole history.
     fn summary(&self, id: &str) -> Result<Option<SessionSummary>> {
         let path = self.path(id)?;
@@ -238,19 +292,11 @@ impl Store {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let mut cwd = None;
-        let mut title = None;
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else { break };
-            if !(line.contains("\"type\":\"meta\"") || line.contains("\"type\":\"title\"")) {
-                continue;
-            }
-            match serde_json::from_str::<Record>(&line) {
-                Ok(Record::Meta { cwd: c, .. }) => cwd = Some(c),
-                Ok(Record::Title { title: t }) => title = Some(t),
-                _ => {}
-            }
-        }
+        let (meta, title) = Self::header(file);
+        let cwd = match meta {
+            Some(Record::Meta { cwd, .. }) => Some(cwd),
+            _ => None,
+        };
         Ok(cwd.map(|cwd| SessionSummary {
             id: id.into(),
             cwd,
@@ -301,6 +347,44 @@ mod tests {
             .unwrap();
         store.append_items("s1", &[Item::user_text("c")]).unwrap();
         assert_eq!(store.load("s1").unwrap().unwrap().items.len(), 2);
+    }
+
+    #[test]
+    fn rewriting_keeps_meta_and_title_and_drops_the_old_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("s3", Path::new("/w")).unwrap();
+        store
+            .append_items("s3", &[Item::user_text("x".repeat(10_000))])
+            .unwrap();
+        store
+            .append("s3", &[Record::Title { title: "T".into() }])
+            .unwrap();
+        let before = fs::metadata(store.dir().join("s3.jsonl")).unwrap().len();
+        store
+            .rewrite("s3", &[Item::Summary { text: "s".into() }])
+            .unwrap();
+        store.append_items("s3", &[Item::user_text("c")]).unwrap();
+        let after = fs::metadata(store.dir().join("s3.jsonl")).unwrap().len();
+        assert!(after < before / 10, "{before} -> {after}");
+        let d = store.load("s3").unwrap().unwrap();
+        assert_eq!(
+            d.items,
+            [Item::Summary { text: "s".into() }, Item::user_text("c")]
+        );
+        assert_eq!(d.title.as_deref(), Some("T"));
+        assert_eq!(d.cwd, PathBuf::from("/w"));
+        assert!(d.skipped_lines.is_empty());
+        assert_eq!(store.list(None).unwrap().len(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.dir().join("s3.jsonl"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

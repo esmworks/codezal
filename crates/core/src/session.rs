@@ -859,12 +859,7 @@ impl Session {
         };
         let mut new_items = vec![Item::Summary { text: summary }];
         new_items.extend(crate::compact::without_reasoning(&items[split..]));
-        if let Err(e) = eng.store.append(
-            &self.id,
-            &[Record::Replace {
-                items: new_items.clone(),
-            }],
-        ) {
+        if let Err(e) = eng.store.rewrite(&self.id, &new_items) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
             return false;
         }
@@ -894,12 +889,7 @@ impl Session {
         if items.len() == st.items.len() {
             return false;
         }
-        if let Err(e) = eng.store.append(
-            &self.id,
-            &[Record::Replace {
-                items: items.clone(),
-            }],
-        ) {
+        if let Err(e) = eng.store.rewrite(&self.id, &items) {
             tracing::error!(
                 "session {}: cannot write the history without reasoning: {e:#}",
                 self.id
