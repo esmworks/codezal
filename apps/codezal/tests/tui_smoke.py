@@ -1,11 +1,13 @@
-"""Drives the terminal UI in a pseudo-terminal: a paste, chat, a permission question, a tool call, a command in the
-background seen and stopped with /jobs, the session picker,
+"""Drives the terminal UI in a pseudo-terminal: a paste, chat, two reads put on one line and their finished turn
+opened with a click, a permission question, a tool call, a command in the background seen and stopped with /jobs, the session picker,
 stopping a turn with Esc and quitting with Ctrl-D. Usage: tui_smoke.py <scratch dir> <fake provider port> <codezal binary>.
 Prints one "<needle>: yes|NO" line per expected text and the exit status."""
 import os, pty, sys, time, select, re, subprocess, json, signal
 iso = sys.argv[1]; port = sys.argv[2]
 exe = sys.argv[3]
 os.makedirs(iso + "/home/.codezal", exist_ok=True); os.makedirs(iso + "/work", exist_ok=True)
+for name in ("a", "b"):
+    open(f"{iso}/work/{name}.txt", "w").write(f"file {name}\n")
 json.dump({"model": "fake-model", "defaultMode": "ask", "provider": {"apiType": "openai", "baseUrl": f"http://127.0.0.1:{port}/v1", "apiKeyEnv": "FAKE_KEY"}}, open(iso + "/home/.codezal/config.json", "w"))
 env = {"PATH": os.environ["PATH"], "HOME": iso + "/home", "CODEZAL_HOME": iso + "/home/.codezal", "FAKE_KEY": "test-key", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
 pid, fd = pty.fork()
@@ -29,6 +31,13 @@ pump(2)
 send("\x1b[200~a\nb\nc\x1b[201~", 1)  # a pasted text of several lines is shown as a label
 send("\x03", 1)     # Ctrl-C clears the input
 send("hello\r", 2)
+send("read two files please\r", 3)
+# A click on each row of the transcript in turn: the one with the folded turn opens it, and the reads' line under
+# it then opens too, listing each read. The terminal reports clicks as SGR mouse events. Only the cells that change
+# are sent, so a mark that stays in its cell, as ▸ does when the reads' line becomes the turn's, is not looked for.
+for row in range(1, 30):
+    send(f"\x1b[<0;5;{row}M\x1b[<0;5;{row}m", 0.1)
+pump(0.5)
 send("run the shell command please\r", 2)
 send("y", 2)        # allow the permission question
 send("run a background shell command please\r", 2)
@@ -51,7 +60,8 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # Answers are drawn a few characters a frame, and the terminal is sent only the cells that changed, so a sentence
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
-for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
+for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Explored 2 files", "2 steps · 2 reads",
+               "▾ 2 steps", "Read a.txt · 1 line", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
                "Background commands", "1 background command", "bg-fixture-out", "stops this command", "was stopped"]:
     # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
     found = re.sub(r"\s+", "", needle) in text

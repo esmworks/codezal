@@ -1,5 +1,6 @@
-//! Which entries the transcript draws together. Calls that only look around, one after another, read as one line;
-//! the entries themselves stay as they came, so a session read back is drawn the same way.
+//! Which entries the transcript draws together. Calls that only look around, one after another, read as one line,
+//! and a finished turn's work before its answer as another; the entries themselves stay as they came, so a session
+//! read back is drawn the same way.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -15,44 +16,175 @@ pub enum Item {
     One(usize),
     /// Calls that only looked around, one after another, with the thoughts between them: one line until opened.
     Explored { range: Range<usize>, open: bool },
+    /// A finished turn's work before its answer, counted on one line. Opened, its entries follow as items of their
+    /// own; closed, only those that must stay in sight do.
+    Steps { range: Range<usize>, open: bool },
 }
 
 impl Item {
-    /// The entries it draws.
+    /// The entries it draws, or counts.
     pub fn range(&self) -> Range<usize> {
         match self {
             Item::One(i) => *i..*i + 1,
-            Item::Explored { range, .. } => range.clone(),
+            Item::Explored { range, .. } | Item::Steps { range, .. } => range.clone(),
         }
     }
 }
 
-/// The items `entries` are drawn as. With `flat`, as Ctrl+O asks, each entry is its own; otherwise calls that
-/// looked around are put together, and those whose key is in `open` show each call.
-pub fn items(entries: &[Entry], open: &HashSet<String>, flat: bool) -> Vec<Item> {
+/// The items `entries` are drawn as. With `flat`, as Ctrl+O asks, each entry is its own. Otherwise calls that
+/// looked around are put together, and with `fold` set to whether the last turn still runs, the work of every
+/// finished turn is too. A group whose key is in `open` shows what it holds.
+pub fn items(
+    entries: &[Entry],
+    open: &HashSet<String>,
+    flat: bool,
+    fold: Option<bool>,
+) -> Vec<Item> {
+    if flat {
+        return (0..entries.len()).map(Item::One).collect();
+    }
     let mut out = Vec::with_capacity(entries.len());
-    let mut i = 0;
-    while i < entries.len() {
-        let end = if flat { i } else { exploring_run(entries, i) };
+    let users: Vec<usize> = (0..entries.len())
+        .filter(|&i| matches!(entries[i], Entry::User(_)))
+        .collect();
+    let first = users.first().copied().unwrap_or(entries.len());
+    explore(entries, 0..first, open, &mut out);
+    for (t, &u) in users.iter().enumerate() {
+        let end = users.get(t + 1).copied().unwrap_or(entries.len());
+        out.push(Item::One(u));
+        // A turn is finished once another message follows it, or once it ended.
+        let finished = fold.is_some_and(|busy| t + 1 < users.len() || !busy);
+        let Some(work) = finished.then(|| work(entries, u + 1..end)).flatten() else {
+            explore(entries, u + 1..end, open, &mut out);
+            continue;
+        };
+        let item = Item::Steps {
+            range: work.clone(),
+            open: false,
+        };
+        let opened = key(entries, &item).is_some_and(|k| open.contains(&k));
+        out.push(Item::Steps {
+            range: work.clone(),
+            open: opened,
+        });
+        if opened {
+            explore(entries, work.clone(), open, &mut out);
+        } else {
+            out.extend(kept(entries, work.clone()).map(Item::One));
+        }
+        explore(entries, work.end..end, open, &mut out);
+    }
+    out
+}
+
+/// The items of `range`, with calls that looked around put together.
+fn explore(entries: &[Entry], range: Range<usize>, open: &HashSet<String>, out: &mut Vec<Item>) {
+    let mut i = range.start;
+    while i < range.end {
+        let end = exploring_run(&entries[..range.end], i);
         if end > i {
-            let range = i..end;
-            let open = key(entries, &range).is_some_and(|k| open.contains(&k));
-            out.push(Item::Explored { range, open });
+            let item = Item::Explored {
+                range: i..end,
+                open: false,
+            };
+            let opened = key(entries, &item).is_some_and(|k| open.contains(&k));
+            out.push(Item::Explored {
+                range: i..end,
+                open: opened,
+            });
             i = end;
         } else {
             out.push(Item::One(i));
             i += 1;
         }
     }
-    out
 }
 
-/// The key a group is opened by: its first call's id, which stays as the group grows.
-pub fn key(entries: &[Entry], range: &Range<usize>) -> Option<String> {
-    entries[range.clone()].iter().find_map(|e| match e {
-        Entry::Tool { id, .. } => Some(format!("explored:{id}")),
-        _ => None,
+/// A finished turn's work: from its start to its last call or thought, when it holds two or more of them. What
+/// follows is its answer.
+fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
+    let step = |e: &Entry| matches!(e, Entry::Tool { .. } | Entry::Thought(_));
+    let last = turn.clone().rev().find(|&i| step(&entries[i]))?;
+    let steps = entries[turn.start..=last]
+        .iter()
+        .filter(|e| step(e))
+        .count();
+    (steps >= 2).then_some(turn.start..last + 1)
+}
+
+/// What a closed turn's work keeps in sight: errors and notes, calls that failed, a plan offered to be carried
+/// out, and the latest list of steps.
+fn kept(entries: &[Entry], work: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+    let plan = work
+        .clone()
+        .rev()
+        .find(|&i| matches!(entries[i], Entry::Plan(_)));
+    work.filter(move |&i| match &entries[i] {
+        Entry::Error(_) | Entry::Info(_) => true,
+        Entry::Tool { status, .. } => *status == ToolCallStatus::Failed,
+        Entry::Agent(t) => t.contains("<proposed_plan>"),
+        Entry::Plan(_) => Some(i) == plan,
+        _ => false,
     })
+}
+
+/// The key a group is opened by: its first call's id, which stays as the group grows, or for work with no call,
+/// where it starts.
+pub fn key(entries: &[Entry], item: &Item) -> Option<String> {
+    let (name, range) = match item {
+        Item::One(_) => return None,
+        Item::Explored { range, .. } => ("explored", range),
+        Item::Steps { range, .. } => ("steps", range),
+    };
+    let id = entries[range.clone()].iter().find_map(|e| match e {
+        Entry::Tool { id, .. } => Some(id.clone()),
+        _ => None,
+    });
+    Some(format!(
+        "{name}:{}",
+        id.unwrap_or_else(|| format!("@{}", range.start))
+    ))
+}
+
+/// What a turn's work did, counted, the work that changes things first: "2 edits, 5 commands, 8 reads".
+pub fn work_counts(entries: &[Entry]) -> String {
+    let mut n = [0usize; 9];
+    for e in entries {
+        let slot = match e {
+            Entry::Tool { subagent: true, .. } => 3,
+            Entry::Tool { kind, .. } => match kind {
+                Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => 0,
+                Some(ToolKind::Execute) => 1,
+                Some(ToolKind::Read) => 4,
+                Some(ToolKind::Search) => 5,
+                Some(ToolKind::Fetch) => 6,
+                // Updating the plan shows as the plan itself.
+                Some(ToolKind::Think) => continue,
+                _ => 2,
+            },
+            Entry::Agent(_) => 7,
+            Entry::Thought(_) => 8,
+            _ => continue,
+        };
+        n[slot] += 1;
+    }
+    let names = [
+        ("edit", "edits"),
+        ("command", "commands"),
+        ("other call", "other calls"),
+        ("subagent", "subagents"),
+        ("read", "reads"),
+        ("search", "searches"),
+        ("fetch", "fetches"),
+        ("message", "messages"),
+        ("thought", "thoughts"),
+    ];
+    n.iter()
+        .zip(names)
+        .filter(|(c, _)| **c > 0)
+        .map(|(c, (one, many))| format!("{c} {}", if *c == 1 { one } else { many }))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A call that only looked around and did not fail: a failure stays on its own line, where its message shows.
@@ -165,7 +297,7 @@ pub(crate) mod tests {
         ];
         let none = HashSet::new();
         assert_eq!(
-            items(&entries, &none, false),
+            items(&entries, &none, false, None),
             [
                 Item::One(0),
                 Item::Explored {
@@ -182,10 +314,10 @@ pub(crate) mod tests {
         // Opened by its first call's id; Ctrl+O shows every entry on its own.
         let open = HashSet::from(["explored:a".to_string()]);
         assert!(matches!(
-            items(&entries, &open, false)[1],
+            items(&entries, &open, false, None)[1],
             Item::Explored { open: true, .. }
         ));
-        assert_eq!(items(&entries, &none, true).len(), entries.len());
+        assert_eq!(items(&entries, &none, true, None).len(), entries.len());
     }
 
     #[test]
@@ -201,7 +333,7 @@ pub(crate) mod tests {
             sub,
             read("d"),
         ];
-        assert!(items(&entries, &HashSet::new(), false)
+        assert!(items(&entries, &HashSet::new(), false, None)
             .iter()
             .all(|i| matches!(i, Item::One(_))));
     }
@@ -228,6 +360,128 @@ pub(crate) mod tests {
         assert_eq!(
             exploring_counts(&entries),
             "2 files, 1 search, 1 list, 1 fetch"
+        );
+    }
+
+    pub fn turn() -> Vec<Entry> {
+        vec![
+            Entry::User("fix it".into()),
+            Entry::Thought("where".into()),
+            read("a"),
+            read("b"),
+            Entry::Agent("now the fix".into()),
+            call("e", ToolKind::Edit, "Edit a.rs", ToolCallStatus::Completed),
+            call("x", ToolKind::Execute, "cargo test", ToolCallStatus::Failed),
+            Entry::Error("model error".into()),
+            call(
+                "y",
+                ToolKind::Execute,
+                "cargo test",
+                ToolCallStatus::Completed,
+            ),
+            Entry::Agent("fixed".into()),
+        ]
+    }
+
+    #[test]
+    fn a_finished_turns_work_is_one_line_above_its_answer() {
+        let entries = turn();
+        let none = HashSet::new();
+        // While the turn runs, nothing is folded.
+        let running = items(&entries, &none, false, Some(true));
+        assert!(!running.iter().any(|i| matches!(i, Item::Steps { .. })));
+        // Once it ended: the message, the work on one line, what stays in sight, the answer.
+        let done = items(&entries, &none, false, Some(false));
+        assert_eq!(
+            done,
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..9,
+                    open: false
+                },
+                Item::One(6),
+                Item::One(7),
+                Item::One(9),
+            ]
+        );
+        assert_eq!(
+            work_counts(&entries[1..9]),
+            "1 edit, 2 commands, 2 reads, 1 message, 1 thought"
+        );
+        // An earlier turn is finished even while a later one runs; a view that never folds never does.
+        let mut two = entries.clone();
+        two.push(Entry::User("more".into()));
+        two.push(read("c"));
+        assert!(matches!(
+            items(&two, &none, false, Some(true))[1],
+            Item::Steps { .. }
+        ));
+        assert!(!items(&entries, &none, false, None)
+            .iter()
+            .any(|i| matches!(i, Item::Steps { .. })));
+    }
+
+    #[test]
+    fn opened_work_shows_its_entries_with_looking_calls_together() {
+        let entries = turn();
+        let open = HashSet::from(["steps:a".to_string()]);
+        let shown = items(&entries, &open, false, Some(false));
+        assert_eq!(
+            shown[..4],
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..9,
+                    open: true
+                },
+                Item::One(1),
+                Item::Explored {
+                    range: 2..4,
+                    open: false
+                },
+            ]
+        );
+        assert_eq!(shown.len(), 2 + 1 + 1 + 5 + 1);
+    }
+
+    #[test]
+    fn a_turn_with_one_step_or_none_is_left_as_it_is() {
+        let entries = vec![
+            Entry::User("hi".into()),
+            read("a"),
+            Entry::Agent("hello".into()),
+            Entry::User("thanks".into()),
+            Entry::Agent("welcome".into()),
+        ];
+        let shown = items(&entries, &HashSet::new(), false, Some(false));
+        assert_eq!(shown, (0..5).map(Item::One).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_closed_turn_keeps_its_latest_plan_and_a_plan_offered() {
+        let entries = vec![
+            Entry::User("plan it".into()),
+            Entry::Plan(Vec::new()),
+            read("a"),
+            Entry::Plan(Vec::new()),
+            Entry::Agent("<proposed_plan>do it</proposed_plan>".into()),
+            read("b"),
+            Entry::Agent("ok".into()),
+        ];
+        let shown = items(&entries, &HashSet::new(), false, Some(false));
+        assert_eq!(
+            shown,
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..6,
+                    open: false
+                },
+                Item::One(3),
+                Item::One(4),
+                Item::One(6),
+            ]
         );
     }
 }

@@ -103,6 +103,15 @@ class Handler(BaseHTTPRequestHandler):
         if last.get("role") == "tool":
             self.send_sse(self.text_events(["The", " command", " printed", " its", " output.", " Done."]))
             return
+        if "two files" in user_text:
+            # Two reads in one response, so the TUI puts them on one line and folds the finished turn.
+            calls = [("call_fake_a", "a.txt"), ("call_fake_b", "b.txt")]
+            events = [chunk({"role": "assistant"})]
+            for i, (cid, path) in enumerate(calls):
+                events.append(chunk({"tool_calls": [{"index": i, "id": cid, "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": path})}}]}))
+            events.append(chunk({}, "tool_calls"))
+            self.send_sse(events)
+            return
         if "shell" in user_text:
             # "sleeper" asks for a long command, used to check that killing the agent kills the command too
             command = "sleep 307 && echo orphan-check" if "sleeper" in user_text else "echo codezal-fixture"
