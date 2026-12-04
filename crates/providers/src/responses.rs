@@ -47,9 +47,9 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
                 Some(json!({"type": "function_call_output", "call_id": call_id, "output": output}))
             }
             Item::Reasoning { .. } => None,
-            Item::Summary { text } => Some(json!({
+            Item::Summary { .. } => Some(json!({
                 "role": "user",
-                "content": [{"type": "input_text", "text": format!("Summary of the earlier conversation:\n{text}")}],
+                "content": [{"type": "input_text", "text": item.summary_message()}],
             })),
         })
         .collect()

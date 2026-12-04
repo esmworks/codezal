@@ -36,7 +36,19 @@ fn parts_tokens(parts: &[Part]) -> usize {
 pub fn estimate(item: &Item) -> usize {
     match item {
         Item::User { content } => parts_tokens(content),
-        Item::Assistant { text } | Item::Summary { text } => text_tokens(text),
+        Item::Assistant { text } => text_tokens(text),
+        Item::Summary {
+            text,
+            read_files,
+            changed_files,
+        } => {
+            text_tokens(text)
+                + read_files
+                    .iter()
+                    .chain(changed_files)
+                    .map(|f| text_tokens(f) + 1)
+                    .sum::<usize>()
+        }
         Item::ToolCall {
             name, arguments, ..
         } => text_tokens(name) + text_tokens(arguments),
@@ -293,7 +305,7 @@ pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
 /// The summary an earlier compaction left at the start of the history, if any.
 pub fn previous_summary(items: &[Item]) -> Option<&str> {
     match items.first() {
-        Some(Item::Summary { text }) => Some(text),
+        Some(Item::Summary { text, .. }) => Some(text),
         _ => None,
     }
 }
@@ -309,6 +321,79 @@ pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
         Item::User { content } => Some(clip_middle(&user_text(content), 3000, 1000)),
         _ => None,
     })
+}
+
+/// Entries each file list keeps at most; the files touched longest ago go first.
+const MAX_FILES: usize = 100;
+/// Tools whose `path` argument names a file they read, and ones whose `path` names a file they change.
+const READING_TOOLS: [&str; 1] = ["read"];
+const CHANGING_TOOLS: [&str; 2] = ["write", "edit"];
+
+/// The files read and the files changed over the session up to the end of `items`: the lists of the summary at
+/// its start, if any, followed by the paths of the reads, writes and edits among the items that succeeded. Each
+/// list is ordered by when a file was last touched, oldest first, and a changed file is not listed as read.
+pub fn files_touched(items: &[Item]) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut changed) = match items.first() {
+        Some(Item::Summary {
+            read_files,
+            changed_files,
+            ..
+        }) => (read_files.clone(), changed_files.clone()),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let failed: HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResult {
+                call_id,
+                is_error: true,
+                ..
+            } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let answered: HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResult { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let touch = |list: &mut Vec<String>, path: &str| {
+        list.retain(|p| p != path);
+        list.push(path.to_string());
+    };
+    for item in items {
+        let Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } = item
+        else {
+            continue;
+        };
+        if failed.contains(call_id.as_str()) || !answered.contains(call_id.as_str()) {
+            continue;
+        }
+        let Some(path) = serde_json::from_str::<serde_json::Value>(arguments)
+            .ok()
+            .and_then(|v| v.get("path")?.as_str().map(str::to_string))
+            .filter(|p| !p.trim().is_empty())
+        else {
+            continue;
+        };
+        if READING_TOOLS.contains(&name.as_str()) {
+            touch(&mut read, &path);
+        } else if CHANGING_TOOLS.contains(&name.as_str()) {
+            touch(&mut changed, &path);
+        }
+    }
+    read.retain(|p| !changed.contains(p));
+    for list in [&mut read, &mut changed] {
+        let extra = list.len().saturating_sub(MAX_FILES);
+        list.drain(..extra);
+    }
+    (read, changed)
 }
 
 /// The instructions for the summariser's system prompt.
@@ -489,9 +574,7 @@ mod tests {
     #[test]
     fn the_transcript_shows_every_kind_of_item_and_leaves_out_summaries_and_reasoning() {
         let items = vec![
-            Item::Summary {
-                text: "old notes".into(),
-            },
+            Item::summary("old notes"),
             Item::User {
                 content: vec![
                     Part::Text {
@@ -594,6 +677,55 @@ mod tests {
     }
 
     #[test]
+    fn file_lists_carry_over_and_count_only_calls_that_worked() {
+        let tool = |id: &str, name: &str, path: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({ "path": path }).to_string(),
+        };
+        let failed = |id: &str| Item::ToolResult {
+            call_id: id.into(),
+            output: "no such file".into(),
+            is_error: true,
+            images: Vec::new(),
+        };
+        let items = vec![
+            Item::Summary {
+                text: "notes".into(),
+                read_files: vec!["old.rs".into(), "lib.rs".into()],
+                changed_files: vec!["done.rs".into()],
+            },
+            tool("1", "read", "a.rs"),
+            result("1", 5),
+            tool("2", "edit", "lib.rs"),
+            result("2", 5),
+            tool("3", "read", "missing.rs"),
+            failed("3"),
+            tool("4", "bash", "ignored"),
+            result("4", 5),
+            tool("5", "write", "done.rs"),
+            result("5", 5),
+            tool("6", "read", "old.rs"),
+            result("6", 5),
+            // Never answered, for example cut off by a cancel.
+            tool("7", "write", "half.rs"),
+        ];
+        let (read, changed) = files_touched(&items);
+        // `lib.rs` was changed, so it is no longer only read; touching a file again moves it to the end.
+        assert_eq!(read, ["a.rs", "old.rs"]);
+        assert_eq!(changed, ["lib.rs", "done.rs"]);
+
+        let mut many = Vec::new();
+        for n in 0..(MAX_FILES + 5) {
+            many.push(tool(&n.to_string(), "read", &format!("f{n}")));
+            many.push(result(&n.to_string(), 1));
+        }
+        let (read, _) = files_touched(&many);
+        assert_eq!(read.len(), MAX_FILES);
+        assert_eq!(read[0], "f5");
+    }
+
+    #[test]
     fn the_request_updates_earlier_notes_and_adds_the_focus() {
         let first = summary_request(None, "T", None);
         assert!(
@@ -616,10 +748,7 @@ mod tests {
             "notes\n\n## Request being worked on\ndo X"
         );
         assert_eq!(summary_text("notes", None), "notes");
-        assert_eq!(
-            previous_summary(&[Item::Summary { text: "s".into() }]),
-            Some("s")
-        );
+        assert_eq!(previous_summary(&[Item::summary("s")]), Some("s"));
         assert_eq!(previous_summary(&[user("u")]), None);
     }
 }

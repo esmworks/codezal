@@ -1101,7 +1101,12 @@ impl Session {
             }
         };
         let summary = crate::compact::summary_text(&notes, request.as_deref());
-        let mut new_items = vec![Item::Summary { text: summary }];
+        let (read_files, changed_files) = crate::compact::files_touched(&items[..split]);
+        let mut new_items = vec![Item::Summary {
+            text: summary,
+            read_files,
+            changed_files,
+        }];
         new_items.extend(crate::compact::without_reasoning(&items[split..]));
         if let Err(e) = eng.store.rewrite(&self.id, &new_items) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);

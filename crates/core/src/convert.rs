@@ -87,10 +87,8 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 })
             }
             Item::Reasoning { .. } => {}
-            Item::Summary { text } => out.push(SessionUpdate::AgentMessageChunk {
-                content: ContentBlock::text(format!(
-                    "[Summary of the earlier conversation]\n{text}"
-                )),
+            Item::Summary { .. } => out.push(SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::text(item.summary_message().unwrap_or_default()),
                 message_id: None,
             }),
             Item::ToolCall {

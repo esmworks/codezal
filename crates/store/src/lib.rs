@@ -371,7 +371,7 @@ mod tests {
             .append(
                 "s1",
                 &[Record::Replace {
-                    items: vec![Item::Summary { text: "s".into() }],
+                    items: vec![Item::summary("s")],
                 }],
             )
             .unwrap();
@@ -391,17 +391,12 @@ mod tests {
             .append("s3", &[Record::Title { title: "T".into() }])
             .unwrap();
         let before = fs::metadata(store.dir().join("s3.jsonl")).unwrap().len();
-        store
-            .rewrite("s3", &[Item::Summary { text: "s".into() }])
-            .unwrap();
+        store.rewrite("s3", &[Item::summary("s")]).unwrap();
         store.append_items("s3", &[Item::user_text("c")]).unwrap();
         let after = fs::metadata(store.dir().join("s3.jsonl")).unwrap().len();
         assert!(after < before / 10, "{before} -> {after}");
         let d = store.load("s3").unwrap().unwrap();
-        assert_eq!(
-            d.items,
-            [Item::Summary { text: "s".into() }, Item::user_text("c")]
-        );
+        assert_eq!(d.items, [Item::summary("s"), Item::user_text("c")]);
         assert_eq!(d.title.as_deref(), Some("T"));
         assert_eq!(d.cwd, PathBuf::from("/w"));
         assert!(d.skipped_lines.is_empty());
