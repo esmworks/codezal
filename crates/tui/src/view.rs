@@ -215,9 +215,28 @@ fn entry_lines(
                 .collect();
             (lines, None)
         }
+        Entry::Banner => (banner_lines(), None),
         Entry::Info(t) => (plain(t, dim), None),
         Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
     }
+}
+
+/// Codezal's C mark in braille, 16 by 16 dots. A cell holds 2 by 4 dots, which keeps the mark's two strokes
+/// apart at four rows, where half blocks merge them into one C.
+const LOGO: [&str; 4] = ["⢀⡴⢛⡵⠻⣝⠳⣄", "⡾⢠⡟⠀⠀⠈⠓⠋", "⣧⠘⣇⠀⠀⣠⡤⣄", "⠈⠳⣬⣳⣴⣫⡴⠋"];
+
+/// The logo with the version and the three lines of help beside it, one per row.
+fn banner_lines() -> Vec<Line<'static>> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let text = std::iter::once(Span::styled(
+        format!("codezal {}", env!("CARGO_PKG_VERSION")),
+        Style::default().add_modifier(Modifier::BOLD),
+    ))
+    .chain(crate::app::HELP.lines().map(|l| Span::styled(l, dim)));
+    LOGO.iter()
+        .zip(text)
+        .map(|(logo, text)| Line::from(vec![Span::raw(*logo), Span::raw("  "), text]))
+        .collect()
 }
 
 /// A tool call: a title line, its output, and how long it took. A command shows the end of its output, where
@@ -498,6 +517,21 @@ fn fit_path(path: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_banner_puts_the_version_and_help_beside_the_logo() {
+        let lines = banner_lines();
+        assert_eq!(lines.len(), LOGO.len());
+        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        for (line, logo) in text.iter().zip(LOGO) {
+            assert!(line.starts_with(&format!("{logo}  ")), "{line}");
+        }
+        assert!(text[0].ends_with(&format!("codezal {}", env!("CARGO_PKG_VERSION"))));
+        assert!(text[1].contains("Enter send"));
+        assert!(text[3].contains("/quit"));
+        // Every row of the mark is as wide, so the text beside it lines up.
+        assert!(LOGO.iter().all(|r| r.chars().count() == 8));
+    }
 
     #[test]
     fn scrolling_stops_at_the_top_and_keeps_its_place() {

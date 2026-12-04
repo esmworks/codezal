@@ -40,6 +40,8 @@ pub enum Entry {
         took: Option<Duration>,
     },
     Plan(Vec<PlanEntry>),
+    /// The logo, the version and the help at the top of the transcript.
+    Banner,
     Info(String),
     Error(String),
 }
@@ -98,7 +100,7 @@ pub struct App {
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
-const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
+pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
 wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output (Shift-drag selects text)\n\
 /new  new session · /sessions  list sessions · /load <n|id>  open one · /mode ask|full-access · /model <name> · /quit";
 
@@ -114,11 +116,7 @@ pub async fn run(opts: Options) -> Result<()> {
         cwd: opts.cwd.display().to_string(),
         session: None,
         title: None,
-        entries: vec![Entry::Info(format!(
-            "codezal {} · {}",
-            env!("CARGO_PKG_VERSION"),
-            HELP
-        ))],
+        entries: vec![Entry::Banner],
         pending: None,
         draw_cache: Default::default(),
         expand_tools: false,
@@ -371,7 +369,7 @@ impl App {
     }
 
     fn load(&mut self, id: String) {
-        self.entries.clear();
+        self.entries = vec![Entry::Banner];
         self.pending = None;
         self.session = Some(id.clone());
         self.title = None;
@@ -457,7 +455,7 @@ impl App {
             }
             "/quit" | "/exit" => self.quit = true,
             "/new" => {
-                self.entries.clear();
+                self.entries = vec![Entry::Banner];
                 self.pending = None;
                 self.new_session().await;
                 self.info("new session");
