@@ -181,8 +181,24 @@ where
             Ok(Message::Request { id, method, params }) => {
                 let (engine, peer) = (engine.clone(), peer.clone());
                 tasks.spawn(async move {
+                    let session_id = params
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     let result = handle(&engine, &peer, &method, params).await;
+                    let opened = match (&result, method.as_str()) {
+                        (Ok(v), method::SESSION_NEW) => v
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        (Ok(_), method::SESSION_LOAD | method::SESSION_RESUME) => session_id,
+                        _ => None,
+                    };
                     peer.send(Message::Response { id, result });
+                    // After the response, so the client knows the session the update is for.
+                    if let Some(s) = opened.and_then(|id| engine.session(&id)) {
+                        announce_commands(&engine, &peer, &s);
+                    }
                 });
             }
         }
@@ -199,6 +215,20 @@ where
     }
     drop(peer);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+}
+
+/// Tells the client which `/skill:<name>` commands the session's folder has.
+fn announce_commands(engine: &Engine, peer: &Arc<Peer>, s: &Session) {
+    let commands = crate::prompt::skill_commands(&crate::prompt::skills(&s.cwd, engine.home()));
+    if commands.is_empty() {
+        return;
+    }
+    peer.notify(SessionNotification {
+        session_id: s.id.clone(),
+        update: SessionUpdate::AvailableCommandsUpdate {
+            available_commands: commands,
+        },
+    });
 }
 
 fn handle_notification(engine: &Arc<Engine>, method: &str, params: Value) {

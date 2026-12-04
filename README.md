@@ -36,7 +36,8 @@ codezal acp                           # ACP on stdin/stdout, for editors and oth
 
 In the terminal UI, Enter sends a message. While the agent is working, Enter adds your message to the running turn
 (the agent stops its current answer and reads it) and Esc stops the turn. `/sessions` lists earlier sessions in this
-folder and `/load <n>` opens one; `/new`, `/mode`, `/model` and `/help` do what they say.
+folder and `/load <n>` opens one; `/new`, `/mode`, `/model` and `/help` do what they say. Answers are drawn as
+Markdown.
 
 ## Models and providers
 
@@ -71,9 +72,15 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   is opened again.
 - **Commands** run in their own process group with secrets removed from their environment (variables that look
   like keys, tokens or passwords). If Codezal is killed, a small watchdog process stops the commands it started.
-- **Instructions.** `AGENTS.md` files are read from the repository root down to the working folder (outside a
-  repository, only the working folder's own), plus `~/.codezal/AGENTS.md`. Skills in `.agents/skills/<name>/SKILL.md`
-  and `~/.codezal/skills/` are listed to the model, which reads them when a task calls for one.
+- **Instructions.** Each folder from the repository root down to the working folder contributes its `AGENTS.md`, or
+  its `CLAUDE.md` if it has no `AGENTS.md` (outside a repository, only the working folder's own). The global file is
+  `~/.codezal/AGENTS.md`, or `~/.claude/CLAUDE.md` without one. When the agent reads a file in a subfolder, that
+  subfolder's instruction file comes with the result, once per session.
+- **Skills** are folders with a `SKILL.md` (YAML front matter with `name` and `description`) under `.agents/skills/`
+  or `.claude/skills/` in any folder from the working folder up to the repository root, and under
+  `~/.codezal/skills/`, `~/.agents/skills/` and `~/.claude/skills/`; the nearest wins when names clash. The model
+  sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
+  directly; `disable-model-invocation: true` keeps a skill for that use only.
 - **Long sessions** are summarised when the context passes 80% of the window; the current turn stays as it is.
 - **MCP.** Servers an ACP client names in `session/new` (stdio or streamable HTTP) are connected per session; their
   tools appear as `mcp__<server>__<tool>`.

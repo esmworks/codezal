@@ -10,7 +10,7 @@
 //! permission question is open, a steering message waits and goes in right after the tool results.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use codezal_protocol::{
@@ -56,6 +56,8 @@ pub struct State {
     pub always_allow: HashSet<String>,
     /// Tokens of the last model call (input plus output), which is what the next call starts from.
     pub context_tokens: u64,
+    /// Instruction files below the working directory already given to the model with a file read.
+    pub nested_instructions: HashSet<PathBuf>,
 }
 
 pub struct Session {
@@ -106,6 +108,7 @@ impl Session {
                 mode,
                 always_allow: HashSet::new(),
                 context_tokens: 0,
+                nested_instructions: HashSet::new(),
             }),
             registry: StdMutex::new(Registry::builtin()),
             turn: StdMutex::new(None),
@@ -221,11 +224,11 @@ impl Session {
         blocks: Vec<ContentBlock>,
     ) -> Result<PromptResponse, RpcError> {
         let TurnStart { cancel, mut rx } = start;
-        let parts = blocks_to_parts(&blocks);
-        let result = if parts.is_empty() {
-            Err(RpcError::invalid_params("the prompt is empty"))
-        } else {
-            self.run_turn(eng, client, parts, &cancel, &mut rx).await
+        let mut parts = blocks_to_parts(&blocks);
+        let result = match self.expand_skill_command(eng, &mut parts) {
+            Err(e) => Err(e),
+            Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
+            Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
         };
         if let Ok(mut t) = self.turn.lock() {
             *t = None;
@@ -234,6 +237,23 @@ impl Session {
         rx.close();
         while rx.try_recv().is_ok() {}
         result
+    }
+
+    /// Replaces a `/skill:<name>` message with the skill's text; see [`crate::prompt::expand_skill_command`].
+    fn expand_skill_command(&self, eng: &Engine, parts: &mut [Part]) -> Result<(), RpcError> {
+        let Some(Part::Text { text }) = parts.first_mut() else {
+            return Ok(());
+        };
+        if !text.trim_start().starts_with("/skill:") {
+            return Ok(());
+        }
+        let skills = crate::prompt::skills(&self.cwd, eng.home());
+        match crate::prompt::expand_skill_command(text, &skills) {
+            Some(Ok(expanded)) => *text = expanded,
+            Some(Err(e)) => return Err(RpcError::invalid_params(e)),
+            None => {}
+        }
+        Ok(())
     }
 
     async fn set_title_from(&self, eng: &Engine, client: &Arc<dyn Client>, parts: &[Part]) {
@@ -559,7 +579,19 @@ impl Session {
             reaper: eng.reaper.clone(),
             env: eng.env.clone(),
         };
-        tool.run(args, &ctx).await
+        let mut out = tool.run(args, &ctx).await;
+        if c.name == "read_file" && !out.is_error {
+            if let Some(loc) = out.locations.first() {
+                let mut st = self.state.lock().await;
+                let extra = crate::prompt::nested_instructions(
+                    &self.cwd,
+                    Path::new(&loc.path),
+                    &mut st.nested_instructions,
+                );
+                out.text.push_str(&extra);
+            }
+        }
+        out
     }
 
     async fn ask(

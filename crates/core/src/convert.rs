@@ -134,7 +134,18 @@ pub fn title_from(parts: &[Part]) -> Option<String> {
         Part::Text { text } if !text.trim().is_empty() => Some(text.trim()),
         _ => None,
     })?;
-    let line = text.lines().next().unwrap_or(text);
+    // A skill run with /skill:<name> is titled by the command, not by the skill text put in its place.
+    let skill_title = text.strip_prefix("<skill name=\"").and_then(|rest| {
+        let name = &rest[..rest.find('"')?];
+        let request = text
+            .rsplit_once("</skill>")
+            .map(|(_, r)| r.trim())
+            .unwrap_or("");
+        Some(format!("/skill:{name} {request}").trim_end().to_string())
+    });
+    let line = skill_title
+        .as_deref()
+        .unwrap_or_else(|| text.lines().next().unwrap_or(text));
     let mut t: String = line.chars().take(80).collect();
     if line.chars().count() > 80 {
         t.push('…');
@@ -145,6 +156,15 @@ pub fn title_from(parts: &[Part]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skill_run_is_titled_by_its_command() {
+        let parts = [Part::Text {
+            text: "<skill name=\"deploy\" location=\"/s/SKILL.md\">\nbody\n</skill>\n\nto staging"
+                .into(),
+        }];
+        assert_eq!(title_from(&parts).unwrap(), "/skill:deploy to staging");
+    }
 
     #[test]
     fn replays_a_tool_round_trip() {
