@@ -4,11 +4,14 @@ Usage: compaction.py <codezal binary> <scratch dir>. Exits non-zero with a messa
 
 With a small context window, a large file read in the middle of a turn makes the next call compact first: the
 read's output was added after the last call measured the context. Then `/compact` with a focus compacts again on
-request: the earlier notes are updated, the file read is listed in the summary, and no model turn follows.
+request: the earlier notes are updated, the file read is listed in the summary, and no model turn follows. The
+project is a git repository, and a file that changes during the first turn by no tool of the model's (as a command's
+output would) is listed in the summary as changed.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -46,6 +49,8 @@ class Provider(BaseHTTPRequestHandler):
         if summariser:
             return self.stream([{"content": f"## Task\n- notes {n}"}], "stop")
         if msgs[-1]["role"] == "tool":
+            # Something other than write or edit changes a file while the turn runs.
+            open(os.path.join(project, "gen.txt"), "w").write("generated\n")
             return self.stream([{"content": "read done"}], "stop")
         call = {"index": 0, "id": "r1", "type": "function",
                 "function": {"name": "read", "arguments": json.dumps({"path": "big.txt"})}}
@@ -77,6 +82,10 @@ home = os.path.join(SCRATCH, "home")
 project = os.path.join(SCRATCH, "project")
 os.makedirs(home)
 os.makedirs(project)
+if not shutil.which("git"):
+    print("FAILED: git not found: the summary's list of changed files comes from snapshots kept with git")
+    sys.exit(1)
+subprocess.run(["git", "init", "-q", project], check=True)
 # About 3000 tokens, well over the 2000 from which a 4000-token window compacts.
 open(os.path.join(project, "big.txt"), "w").write("line of the big file\n" * 600)
 json.dump({"model": "m", "defaultMode": "full-access", "contextWindow": 4000, "maxOutputTokens": 1000,
@@ -170,6 +179,7 @@ summary = [i for i in items if i.get("type") == "summary" or (i.get("item") or {
 check(len(summary) == 1, f"the session file holds {len(summary)} summaries:\n{session[:2000]}")
 s = summary[0].get("item", summary[0])
 check(s["text"].startswith("## Task\n- notes 2") and s.get("read_files") == ["big.txt"], f"summary on disk: {s}")
+check(s.get("changed_files") == ["gen.txt"], f"summary on disk: {s}")
 # The first turn was answered before /compact, so its request is not carried as one still being worked on.
 check("request" not in s, f"summary on disk: {s}")
 check("/compact" not in session, "the /compact request went into the history")

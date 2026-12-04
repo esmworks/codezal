@@ -588,6 +588,74 @@ impl Session {
         self.snapshots_off.store(true, Ordering::Relaxed);
     }
 
+    /// The files each turn among `items` changed by any means, commands included, by the snapshot its message
+    /// began with, as paths relative to the working folder (absolute for those outside it). Empty where no
+    /// snapshots are taken; a store that fails or stays busy leaves the lists to the tools' own paths.
+    async fn turn_changes(&self, eng: &Engine, items: &[Item]) -> HashMap<String, Vec<String>> {
+        if self.snapshots_off.load(Ordering::Relaxed) {
+            return HashMap::new();
+        }
+        let Some(s) = self.snapshots(eng) else {
+            return HashMap::new();
+        };
+        let starts: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::User {
+                    checkpoint: Some(c),
+                    ..
+                }
+                | Item::Summary {
+                    turn_checkpoint: Some(c),
+                    ..
+                } => Some(c.as_str()),
+                _ => None,
+            })
+            .collect();
+        if starts.is_empty() {
+            return HashMap::new();
+        }
+        let found = tokio::time::timeout(
+            crate::snapshot::CAPTURE_TIMEOUT,
+            s.turn_changes(&self.id, &starts),
+        )
+        .await;
+        let changes = match found {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "session {}: cannot list the files turns changed: {e}",
+                    self.id
+                );
+                return HashMap::new();
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "session {}: listing the files turns changed took too long",
+                    self.id
+                );
+                return HashMap::new();
+            }
+        };
+        let cwd = folders::real(&self.cwd);
+        changes
+            .into_iter()
+            .map(|(start, paths)| {
+                let paths = paths
+                    .into_iter()
+                    .map(|p| {
+                        let full = s.work_tree().join(&p);
+                        full.strip_prefix(&cwd)
+                            .unwrap_or(&full)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect();
+                (start, paths)
+            })
+            .collect()
+    }
+
     /// The user's messages in the history, oldest first, as places to go back to.
     pub async fn checkpoints(&self) -> Vec<Checkpoint> {
         let st = self.state.lock().await;
@@ -1787,12 +1855,15 @@ impl Session {
                 }
             }
         };
-        let (read_files, changed_files) = crate::compact::files_touched(&items[..split]);
+        let turn_changes = self.turn_changes(eng, &items[..split]).await;
+        let (read_files, changed_files) =
+            crate::compact::files_touched(&items[..split], &turn_changes, &self.cwd);
         let mut new_items = vec![Item::Summary {
             text: notes.trim().to_string(),
             request,
             read_files,
             changed_files,
+            turn_checkpoint: crate::compact::turn_checkpoint(&items, split),
         }];
         new_items.extend(crate::compact::without_reasoning(&items[split..]));
         if let Err(e) = eng.store.rewrite(&self.id, &new_items) {

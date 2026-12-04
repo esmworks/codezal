@@ -11,7 +11,8 @@
 //! earlier compaction is not part of the transcript; the summariser is asked to update it, so that what it says
 //! is carried forward rather than condensed again at every compaction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use codezal_providers::{Item, Part};
 
@@ -42,6 +43,7 @@ pub fn estimate(item: &Item) -> usize {
             request,
             read_files,
             changed_files,
+            ..
         } => {
             text_tokens(text)
                 + request.as_deref().map_or(0, text_tokens)
@@ -360,6 +362,28 @@ pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
     })
 }
 
+/// The snapshot the turn that runs on past a cut at `split` began with: the checkpoint of the last user message
+/// before the cut, or, when an earlier cut in the same turn already took that message, the one the summary at
+/// the start carries. `None` when the kept part holds a user message, so that the turn before it is over (its
+/// changes are then in the file lists already), or when the turn has no snapshot.
+pub fn turn_checkpoint(items: &[Item], split: usize) -> Option<String> {
+    let kept = items.get(split..).unwrap_or_default();
+    if kept.iter().any(|i| matches!(i, Item::User { .. })) {
+        return None;
+    }
+    items[..split.min(items.len())]
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::User { checkpoint, .. } => Some(checkpoint.clone()),
+            Item::Summary {
+                turn_checkpoint, ..
+            } => Some(turn_checkpoint.clone()),
+            _ => None,
+        })
+        .flatten()
+}
+
 /// Whether the items before a cut hold anything besides an earlier summary; summarising only that summary
 /// would free nothing.
 pub fn anything_to_summarise(summarised: &[Item]) -> bool {
@@ -377,14 +401,28 @@ const CHANGING_TOOLS: [&str; 2] = ["write", "edit"];
 /// The files read and the files changed over the session up to the end of `items`: the lists of the summary at
 /// its start, if any, followed by the paths of the reads, writes and edits among the items that succeeded. Each
 /// list is ordered by when a file was last touched, oldest first, and a changed file is not listed as read.
-pub fn files_touched(items: &[Item]) -> (Vec<String>, Vec<String>) {
-    let (mut read, mut changed) = match items.first() {
+///
+/// `turn_changes` adds, by the snapshot each user message began its turn with (or the summary at the start, for
+/// the turn it was made in the middle of), the files that turn changed by any means, so that what a command such as a formatter, a code generator or `git checkout` changed is listed
+/// as well. They count as touched at the end of their turn, since when during it is not known. Paths under `cwd`
+/// are compared relative to it, so that one file named two ways is listed once.
+pub fn files_touched(
+    items: &[Item],
+    turn_changes: &HashMap<String, Vec<String>>,
+    cwd: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut changed, mut turn) = match items.first() {
         Some(Item::Summary {
             read_files,
             changed_files,
+            turn_checkpoint,
             ..
-        }) => (read_files.clone(), changed_files.clone()),
-        _ => (Vec::new(), Vec::new()),
+        }) => (
+            read_files.clone(),
+            changed_files.clone(),
+            turn_checkpoint.as_ref(),
+        ),
+        _ => (Vec::new(), Vec::new(), None),
     };
     let failed: HashSet<&str> = items
         .iter()
@@ -404,11 +442,22 @@ pub fn files_touched(items: &[Item]) -> (Vec<String>, Vec<String>) {
             _ => None,
         })
         .collect();
+    let same = |a: &str, b: &str| same_file(a, b, cwd);
     let touch = |list: &mut Vec<String>, path: &str| {
-        list.retain(|p| p != path);
+        list.retain(|p| !same(p, path));
         list.push(path.to_string());
     };
+    let end_of_turn = |changed: &mut Vec<String>, turn: Option<&String>| {
+        for path in turn.and_then(|t| turn_changes.get(t)).into_iter().flatten() {
+            touch(changed, path);
+        }
+    };
     for item in items {
+        if let Item::User { checkpoint, .. } = item {
+            end_of_turn(&mut changed, turn);
+            turn = checkpoint.as_ref();
+            continue;
+        }
         let Item::ToolCall {
             call_id,
             name,
@@ -433,12 +482,26 @@ pub fn files_touched(items: &[Item]) -> (Vec<String>, Vec<String>) {
             touch(&mut changed, &path);
         }
     }
-    read.retain(|p| !changed.contains(p));
+    end_of_turn(&mut changed, turn);
+    read.retain(|p| !changed.iter().any(|c| same(c, p)));
     for list in [&mut read, &mut changed] {
         let extra = list.len().saturating_sub(MAX_FILES);
         list.drain(..extra);
     }
     (read, changed)
+}
+
+/// Whether `a` and `b` name the same file: the same text once a leading `./`, and `cwd` for a path under it,
+/// are taken off.
+fn same_file(a: &str, b: &str, cwd: &Path) -> bool {
+    let plain = |p: &str| -> String {
+        let p = p.strip_prefix("./").unwrap_or(p);
+        Path::new(p)
+            .strip_prefix(cwd)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string())
+    };
+    a == b || plain(a) == plain(b)
 }
 
 /// The instructions for the summariser's system prompt.
@@ -733,6 +796,7 @@ mod tests {
                 request: Some("second".into()),
                 read_files: Vec::new(),
                 changed_files: Vec::new(),
+                turn_checkpoint: None,
             },
             call("a"),
             result("a", 10),
@@ -790,6 +854,7 @@ mod tests {
                 request: None,
                 read_files: vec!["old.rs".into(), "lib.rs".into()],
                 changed_files: vec!["done.rs".into()],
+                turn_checkpoint: None,
             },
             tool("1", "read", "a.rs"),
             result("1", 5),
@@ -806,7 +871,7 @@ mod tests {
             // Never answered, for example cut off by a cancel.
             tool("7", "write", "half.rs"),
         ];
-        let (read, changed) = files_touched(&items);
+        let (read, changed) = files_touched(&items, &HashMap::new(), Path::new("/p"));
         // `lib.rs` was changed, so it is no longer only read; touching a file again moves it to the end.
         assert_eq!(read, ["a.rs", "old.rs"]);
         assert_eq!(changed, ["lib.rs", "done.rs"]);
@@ -816,9 +881,85 @@ mod tests {
             many.push(tool(&n.to_string(), "read", &format!("f{n}")));
             many.push(result(&n.to_string(), 1));
         }
-        let (read, _) = files_touched(&many);
+        let (read, _) = files_touched(&many, &HashMap::new(), Path::new("/p"));
         assert_eq!(read.len(), MAX_FILES);
         assert_eq!(read[0], "f5");
+    }
+
+    #[test]
+    fn files_a_turn_changed_by_any_means_count_as_changed_at_its_end() {
+        let tool = |id: &str, name: &str, path: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({ "path": path }).to_string(),
+        };
+        let user = |snapshot: Option<&str>| Item::User {
+            content: vec![Part::Text { text: "go".into() }],
+            checkpoint: snapshot.map(str::to_string),
+        };
+        let items = vec![
+            user(Some("s1")),
+            tool("1", "read", "a.rs"),
+            result("1", 5),
+            tool("2", "edit", "/p/b.rs"),
+            result("2", 5),
+            tool("3", "bash", "ignored"),
+            result("3", 5),
+            user(None),
+            tool("4", "read", "c.rs"),
+            result("4", 5),
+            user(Some("s3")),
+            tool("5", "read", "./d.rs"),
+            result("5", 5),
+        ];
+        let turns = HashMap::from([
+            // The command of the first turn regenerated `gen.rs` and reformatted the file it had read.
+            (
+                "s1".to_string(),
+                vec!["b.rs".to_string(), "gen.rs".into(), "a.rs".into()],
+            ),
+            // A turn with no snapshot of its end is not in the map; this one's end changed nothing it read.
+            ("s3".to_string(), vec!["e.rs".to_string()]),
+        ]);
+        let (read, changed) = files_touched(&items, &turns, Path::new("/p"));
+        // `/p/b.rs` and `b.rs` are one file, listed once, where it was last touched; `a.rs` is no longer only read.
+        assert_eq!(changed, ["b.rs", "gen.rs", "a.rs", "e.rs"]);
+        assert_eq!(read, ["c.rs", "./d.rs"]);
+    }
+
+    #[test]
+    fn a_turn_cut_in_the_middle_keeps_its_snapshot_in_the_summary() {
+        let user = |snapshot: Option<&str>| Item::User {
+            content: vec![Part::Text { text: "go".into() }],
+            checkpoint: snapshot.map(str::to_string),
+        };
+        let call = |id: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+        };
+        let items = vec![user(Some("s1")), call("1"), result("1", 5), call("2")];
+        // The turn runs on past the cut: its snapshot goes into the summary.
+        assert_eq!(turn_checkpoint(&items, 2), Some("s1".into()));
+        // A later user message ends that turn before the kept part.
+        let mut with_next = items.clone();
+        with_next.push(user(Some("s2")));
+        assert_eq!(turn_checkpoint(&with_next, 2), None);
+        // A second cut in the same turn finds the snapshot in the first cut's summary.
+        let summary = Item::Summary {
+            text: "notes".into(),
+            request: Some("go".into()),
+            read_files: Vec::new(),
+            changed_files: vec!["a.rs".into()],
+            turn_checkpoint: Some("s1".into()),
+        };
+        let after_cut = vec![summary, call("3"), result("3", 5)];
+        assert_eq!(turn_checkpoint(&after_cut, 1), Some("s1".into()));
+
+        // Once the turn has ended, what it changed is listed from that snapshot.
+        let turns = HashMap::from([("s1".to_string(), vec!["gen.rs".to_string()])]);
+        let (_, changed) = files_touched(&after_cut, &turns, Path::new("/p"));
+        assert_eq!(changed, ["a.rs", "gen.rs"]);
     }
 
     #[test]
