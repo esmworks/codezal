@@ -271,6 +271,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the forms checked (spaces escaped with \\, file:// addresses of /paths) are how Unix terminals write a dropped file"
+    )]
     fn a_dragged_picture_file_is_found_however_the_terminal_writes_its_path() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("my shots");
@@ -278,9 +282,6 @@ mod tests {
         let file = dir.join("a b.PNG");
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
         let plain = file.display().to_string();
-        if cfg!(windows) {
-            return;
-        }
         let escaped = plain.replace(' ', "\\ ");
         let address = format!("file://{}", plain.replace(' ', "%20"));
         for pasted in [

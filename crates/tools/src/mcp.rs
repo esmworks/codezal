@@ -668,8 +668,9 @@ srv.serve_forever()
         let _ = child.kill().await;
     }
 
-    /// Python for the test servers: `python3`, or `python` as Windows names it. Without one the tests are
-    /// skipped, except in CI, which has it: there a skip would pass for a run.
+    /// Python for the test servers: `python3`, or `python` as Windows names it. Without one the tests fail,
+    /// since a skip passes in silence and would look as if they ran; with CODEZAL_SKIP_PYTHON_TESTS set they are
+    /// skipped instead, as the end-to-end tests are.
     fn python() -> Option<String> {
         let found = ["python3", "python"].iter().find_map(|name| {
             let file = if cfg!(windows) {
@@ -681,10 +682,14 @@ srv.serve_forever()
                 .map(|d| d.join(&file))
                 .find(|p| p.is_file())
         });
-        assert!(
-            found.is_some() || std::env::var_os("CI").is_none(),
-            "no python3 on PATH; the MCP tests need it"
-        );
+        if found.is_none() {
+            let skip = "CODEZAL_SKIP_PYTHON_TESTS";
+            assert!(
+                std::env::var_os(skip).is_some(),
+                "no python3 on PATH: the MCP tests start their servers with it. Install it, or set {skip}=1 to skip."
+            );
+            eprintln!("no python3 on PATH and {skip} is set; skipping");
+        }
         found.map(|p| p.display().to_string())
     }
 }
