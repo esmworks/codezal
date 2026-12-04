@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::history::{Item, Part};
 use crate::{
     post_for_json, post_json, search_prompt, sse, EventStream, FinishReason, ModelEvent,
-    ModelRequest, Provider, ProviderConfig, ProviderError, WebSearch, NO_WEB_SEARCH,
+    ModelRequest, Provider, ProviderConfig, ProviderError, SearchSupport, WebSearch, NO_WEB_SEARCH,
     SEARCH_MAX_TOKENS,
 };
 
@@ -119,6 +119,8 @@ pub fn read_search(v: &Value) -> Result<WebSearch, ProviderError> {
     for item in &output {
         match item.get("type").and_then(Value::as_str) {
             Some("message") => {
+                // Each message is a paragraph of its own; its parts continue one another.
+                let mut apart = true;
                 for part in item
                     .get("content")
                     .and_then(Value::as_array)
@@ -129,7 +131,8 @@ pub fn read_search(v: &Value) -> Result<WebSearch, ProviderError> {
                         continue;
                     }
                     if let Some(t) = part.get("text").and_then(Value::as_str) {
-                        found.answer.push_str(t);
+                        found.add_text(t, apart);
+                        apart = false;
                     }
                     for a in part
                         .get("annotations")
@@ -288,8 +291,8 @@ impl ResponsesDecoder {
 
 #[async_trait::async_trait]
 impl Provider for ResponsesProvider {
-    fn searches_web(&self) -> bool {
-        true
+    fn search_support(&self) -> SearchSupport {
+        crate::search_support(crate::is_openai(&self.cfg.base_url))
     }
 
     async fn search_web(
@@ -303,12 +306,7 @@ impl Provider for ResponsesProvider {
         for tool in SEARCH_TOOLS {
             let body = search_body(model, query, tool);
             match post_for_json(&self.http, &url, &self.cfg.headers, session, &body).await {
-                Err(
-                    e @ ProviderError::Http {
-                        status: 400 | 404 | 422,
-                        ..
-                    },
-                ) => refused = Some(e),
+                Err(e) if crate::refuses_search_tool(&e) => refused = Some(e),
                 Err(e) => return Err(e),
                 Ok(v) => return read_search(&v),
             }
@@ -384,11 +382,43 @@ mod tests {
         ]});
         let found = read_search(&v).unwrap();
         assert_eq!(found.answer, "Rust 1.99.");
+        let two = json!({"output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Looking."}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "Rust "},
+                                             {"type": "output_text", "text": "1.99."}]},
+        ]});
+        assert_eq!(read_search(&two).unwrap().answer, "Looking.\n\nRust 1.99.");
         let urls: Vec<&str> = found.sources.iter().map(|s| s.url.as_str()).collect();
         assert_eq!(urls, ["https://b.example/", "https://a.example/"]);
         assert_eq!(found.sources[0].title, "B");
         assert!(read_search(&json!({"error": {"message": "boom"}})).is_err());
         assert!(read_search(&json!({"output": []})).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_not_about_the_search_tool_is_given_as_it_is() {
+        let server = endpoint(vec![(
+            400,
+            json!({"error": {"message": "The model `x` does not exist"}}),
+        )])
+        .await;
+        let p = ResponsesProvider {
+            cfg: ProviderConfig::with_key("o", crate::ApiType::Responses, &server.base, "k"),
+            http: crate::http_client(),
+        };
+        let e = p.search_web("x", "q", None).await.unwrap_err();
+        assert!(matches!(e, ProviderError::Http { status: 400, .. }), "{e}");
+        assert_eq!(server.bodies.lock().unwrap().len(), 1);
+        let own = ResponsesProvider {
+            cfg: ProviderConfig::with_key(
+                "o",
+                crate::ApiType::Responses,
+                "https://api.openai.com/v1",
+                "k",
+            ),
+            http: crate::http_client(),
+        };
+        assert_eq!(own.search_support(), SearchSupport::Own);
     }
 
     #[tokio::test]
@@ -402,7 +432,7 @@ mod tests {
             cfg: ProviderConfig::with_key("o", crate::ApiType::Responses, &server.base, "k"),
             http: crate::http_client(),
         };
-        assert!(p.searches_web());
+        assert_eq!(p.search_support(), SearchSupport::Relayed);
         assert_eq!(p.search_web("m", "q", None).await.unwrap().answer, "ok");
         let bodies = server.bodies.lock().unwrap();
         assert_eq!(bodies[0]["tools"][0]["type"], "web_search");

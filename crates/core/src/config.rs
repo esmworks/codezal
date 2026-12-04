@@ -42,9 +42,10 @@ pub struct Config {
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
     /// every later request fail.
     pub image_input: bool,
-    /// Whether the model gets `web_search` where its provider searches the web itself (Anthropic, OpenAI
-    /// Responses). Off for endpoints that relay those APIs without their search.
-    pub web_search: bool,
+    /// Where the model gets `web_search`, which has the provider search the web itself. Unset, only on
+    /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking
+    /// those APIs, which may not; `false` nowhere.
+    pub web_search: Option<bool>,
     /// How hard models think (`low`, `medium`, `high`, `xhigh`, `max`); `None` leaves it to each model's
     /// default.
     pub thinking: Option<String>,
@@ -419,7 +420,7 @@ impl Config {
             subagent_max_iterations: file.subagent_max_iterations,
             default_mode,
             image_input: file.image_input.unwrap_or(true),
-            web_search: file.web_search.unwrap_or(true),
+            web_search: file.web_search,
             thinking,
             compaction,
             mcp_servers,

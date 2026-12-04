@@ -251,6 +251,17 @@ pub struct Source {
 }
 
 impl WebSearch {
+    /// Adds text to the answer, after a blank line when `apart` (it follows a search rather than continuing the
+    /// text before it, which the API splits wherever a citation starts or ends).
+    pub(crate) fn add_text(&mut self, text: &str, apart: bool) {
+        if apart && !self.answer.trim().is_empty() {
+            self.answer = format!("{}\n\n", self.answer.trim_end());
+            self.answer.push_str(text.trim_start());
+        } else {
+            self.answer.push_str(text);
+        }
+    }
+
     /// Adds a page unless it is already listed; a title or age the first mention lacked is filled in.
     pub(crate) fn add_source(&mut self, url: &str, title: Option<&str>, age: Option<&str>) {
         if url.is_empty() {
@@ -274,6 +285,17 @@ impl WebSearch {
     }
 }
 
+/// Whether a provider can search the web itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchSupport {
+    /// Its API has no web search.
+    None,
+    /// Its API has one, and this is the API's own endpoint, which has it.
+    Own,
+    /// Its API has one, but the endpoint is another service speaking that API, which often leaves it out.
+    Relayed,
+}
+
 /// Said when a provider has no web search of its own.
 pub const NO_WEB_SEARCH: &str = "this model provider has no web search of its own";
 
@@ -293,8 +315,8 @@ pub trait Provider: Send + Sync {
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError>;
 
     /// Whether the provider can search the web itself, for [`Provider::search_web`].
-    fn searches_web(&self) -> bool {
-        false
+    fn search_support(&self) -> SearchSupport {
+        SearchSupport::None
     }
 
     /// Has `model` search the web for `query` with the provider's own search and answer from it, in a request
@@ -378,7 +400,7 @@ pub(crate) async fn post_for_json(
         .map_err(|e| ProviderError::Network(e.to_string()))?;
     serde_json::from_str(&text).map_err(|e| {
         ProviderError::Protocol(format!(
-            "{e}: {}",
+            "the provider's answer is not JSON ({e}): {}",
             text.chars().take(500).collect::<String>()
         ))
     })
@@ -444,6 +466,26 @@ fn error_message(body: &str) -> String {
                 .and_then(|m| m.as_str().map(str::to_string))
         })
         .unwrap_or_else(|| body.chars().take(500).collect())
+}
+
+/// Anthropic's own API, as opposed to the servers that speak its format.
+pub(crate) fn is_anthropic(base_url: &str) -> bool {
+    base_url.contains("://api.anthropic.com")
+}
+
+/// How [`Provider::search_support`] answers for an API that has a web search.
+pub(crate) fn search_support(own: bool) -> SearchSupport {
+    if own {
+        SearchSupport::Own
+    } else {
+        SearchSupport::Relayed
+    }
+}
+
+/// Whether a refused search request names the search tool, as the API does when the model or endpoint lacks that
+/// tool or that version of it. Other refusals (an unknown model, a wrong address) are not about the search.
+pub(crate) fn refuses_search_tool(e: &ProviderError) -> bool {
+    matches!(e, ProviderError::Http { status: 400 | 404 | 422, message } if message.contains("web_search"))
 }
 
 /// OpenAI's own API, as opposed to the many servers that speak its formats.

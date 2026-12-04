@@ -20,7 +20,8 @@ use codezal_protocol::{
     ToolCallStatus, ToolCallUpdate, ToolKind, Usage,
 };
 use codezal_providers::{
-    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, ToolSpec,
+    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, SearchSupport,
+    ToolSpec,
 };
 use codezal_store::Record;
 use codezal_tools::command::{self, Rule};
@@ -1623,7 +1624,8 @@ impl Session {
         // has measured the context yet, and building the system prompt reads files, so it is not worked out for
         // nothing.
         let unmeasured = self.state.lock().await.context_tokens == 0;
-        let overhead = (unmeasured || why != Why::Full).then(|| self.overhead(eng));
+        let overhead =
+            (unmeasured || why != Why::Full).then(|| self.overhead(eng, provider.as_ref()));
         let (items, due) = {
             let st = self.state.lock().await;
             (
@@ -1639,7 +1641,7 @@ impl Session {
         if why == Why::Full && !due {
             return Compacted::NotNeeded;
         }
-        let overhead = overhead.unwrap_or_else(|| self.overhead(eng));
+        let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref()));
         let window = eng.config.context_window;
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some(split) = crate::compact::split_point(&items, keep)
@@ -1745,9 +1747,10 @@ impl Session {
     }
 
     /// About how many tokens a request carries besides the history: the system prompt and tool definitions.
-    fn overhead(&self, eng: &Engine) -> usize {
+    fn overhead(&self, eng: &Engine, provider: &dyn Provider) -> usize {
         // Counted with plan mode's words, the longer of the two.
-        crate::compact::overhead_tokens(&self.system_prompt(eng, true), &self.registry().specs())
+        let tools = offered(&self.registry(), provider, eng.config.web_search);
+        crate::compact::overhead_tokens(&self.system_prompt(eng, true), &tools)
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
@@ -1780,10 +1783,19 @@ impl Session {
 
 /// Why plan mode refuses a tool, or `None` when the tool may run there: nothing that changes files runs while
 /// planning, and the to-do list waits for the plan to be carried out.
-/// The tool definitions a request carries: all of the session's, but `web_search` only where the provider searches
-/// the web itself and the config leaves it on, since elsewhere every call of it would fail.
-fn offered(registry: &Registry, provider: &dyn Provider, web_search: bool) -> Vec<ToolSpec> {
-    let searches = web_search && provider.searches_web();
+/// The tool definitions a request carries: all of the session's, but `web_search` only where the provider can search
+/// the web itself, since elsewhere every call of it would fail. A service speaking Anthropic's or OpenAI's API often
+/// leaves the search out, so there it is offered only when the config's `webSearch` asks for it.
+fn offered(
+    registry: &Registry,
+    provider: &dyn Provider,
+    web_search: Option<bool>,
+) -> Vec<ToolSpec> {
+    let searches = match (web_search, provider.search_support()) {
+        (Some(false), _) | (_, SearchSupport::None) => false,
+        (_, SearchSupport::Own) => true,
+        (choice, SearchSupport::Relayed) => choice == Some(true),
+    };
     registry
         .specs()
         .into_iter()
@@ -1888,25 +1900,48 @@ mod tests {
     fn web_search_is_offered_only_where_the_provider_searches() {
         use codezal_providers::{make_provider, ApiType, ProviderConfig};
         let registry = Registry::builtin();
-        let offers = |api, on| {
+        let offers = |api, base: &str, choice| {
             let p = make_provider(
-                ProviderConfig::with_key("p", api, "http://127.0.0.1:1", "k"),
+                ProviderConfig::with_key("p", api, base, "k"),
                 codezal_providers::http_client(),
             );
-            offered(&registry, p.as_ref(), on)
+            offered(&registry, p.as_ref(), choice)
                 .iter()
                 .any(|t| t.name == codezal_tools::websearch::NAME)
         };
-        assert!(offers(ApiType::Anthropic, true));
-        assert!(offers(ApiType::Responses, true));
-        assert!(!offers(ApiType::Chat, true));
-        assert!(!offers(ApiType::Anthropic, false));
+        let other = "http://127.0.0.1:1";
+        // The APIs' own endpoints have the search; another service speaking them gets it only when asked for.
+        assert!(offers(
+            ApiType::Anthropic,
+            "https://api.anthropic.com",
+            None
+        ));
+        assert!(offers(
+            ApiType::Responses,
+            "https://api.openai.com/v1",
+            None
+        ));
+        assert!(!offers(ApiType::Anthropic, other, None));
+        assert!(!offers(ApiType::Responses, other, None));
+        assert!(offers(ApiType::Anthropic, other, Some(true)));
+        assert!(offers(ApiType::Responses, other, Some(true)));
+        // Chat Completions has none, even asked for; `false` turns it off everywhere.
+        assert!(!offers(
+            ApiType::Chat,
+            "https://api.openai.com/v1",
+            Some(true)
+        ));
+        assert!(!offers(
+            ApiType::Anthropic,
+            "https://api.anthropic.com",
+            Some(false)
+        ));
         let p = make_provider(
-            ProviderConfig::with_key("p", ApiType::Chat, "http://127.0.0.1:1", "k"),
+            ProviderConfig::with_key("p", ApiType::Chat, other, "k"),
             codezal_providers::http_client(),
         );
         assert_eq!(
-            offered(&registry, p.as_ref(), true).len() + 1,
+            offered(&registry, p.as_ref(), Some(true)).len() + 1,
             registry.specs().len()
         );
     }

@@ -2,7 +2,8 @@
 
 Usage: web_search.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
-The model is offered web_search. In the asking mode a search is asked about, as a call of kind fetch, and when
+The provider is not Anthropic's own endpoint, so web_search is offered because the config asks for it with
+"webSearch": true. In the asking mode a search is asked about, as a call of kind fetch, and when
 rejected the provider is not asked to search; "always allow" covers later searches. A search is a request of its
 own to the same provider, with the server's search tool and no stream, and its answer and pages reach the model.
 """
@@ -83,7 +84,7 @@ user_home = os.path.join(SCRATCH, "home")
 project = os.path.join(SCRATCH, "project")
 for d in (codezal_home, user_home, project):
     os.makedirs(d)
-json.dump({"model": "claude-test", "defaultMode": "ask",
+json.dump({"model": "claude-test", "defaultMode": "ask", "webSearch": True,
            "provider": {"id": "fake", "apiType": "anthropic", "baseUrl": f"http://127.0.0.1:{server.server_port}"}},
           open(os.path.join(codezal_home, "config.json"), "w"))
 

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use codezal_protocol::acp::ToolKind;
-use codezal_providers::{ToolSpec, WebSearch, NO_WEB_SEARCH};
+use codezal_providers::{ProviderError, SearchSupport, ToolSpec, WebSearch, NO_WEB_SEARCH};
 use serde_json::{json, Value};
 
 use crate::{Tool, ToolContext, ToolOutput};
@@ -58,7 +58,11 @@ impl Tool for WebSearchTool {
         if query.is_empty() {
             return ToolOutput::error("query is required");
         }
-        let Some(model) = ctx.model.as_ref().filter(|m| m.provider.searches_web()) else {
+        let Some(model) = ctx
+            .model
+            .as_ref()
+            .filter(|m| m.provider.search_support() != SearchSupport::None)
+        else {
             return ToolOutput::error(NO_WEB_SEARCH);
         };
         let search = model
@@ -67,6 +71,8 @@ impl Tool for WebSearchTool {
         tokio::select! {
             r = tokio::time::timeout(TIMEOUT, search) => match r {
                 Ok(Ok(found)) => ToolOutput::ok(text(&found)),
+                // The provider's own words for a search that gave nothing; an HTTP or network failure is named.
+                Ok(Err(ProviderError::Protocol(why))) => ToolOutput::error(why),
                 Ok(Err(e)) => ToolOutput::error(format!("the web search failed: {e}")),
                 Err(_) => ToolOutput::error(format!(
                     "the web search took longer than {} seconds",
@@ -120,8 +126,12 @@ mod tests {
         async fn stream(&self, _: &ModelRequest) -> Result<EventStream, ProviderError> {
             unreachable!()
         }
-        fn searches_web(&self) -> bool {
-            self.searches
+        fn search_support(&self) -> SearchSupport {
+            if self.searches {
+                SearchSupport::Own
+            } else {
+                SearchSupport::None
+            }
         }
         async fn search_web(
             &self,
@@ -206,6 +216,57 @@ mod tests {
         assert!(out.is_error && out.text == NO_WEB_SEARCH, "{}", out.text);
         let out = WebSearchTool.run(json!({"query": "x"}), &ctx(None)).await;
         assert!(out.is_error && out.text == NO_WEB_SEARCH);
+        let out = WebSearchTool.run(json!({}), &ctx(None)).await;
+        assert!(out.is_error && out.text == "query is required");
+        let failing = Arc::new(Failing);
+        let c = ToolContext {
+            model: Some(SessionModel {
+                provider: failing,
+                model: "m".into(),
+                session: None,
+            }),
+            ..ctx(None)
+        };
+        let out = WebSearchTool.run(json!({"query": "x"}), &c).await;
+        assert_eq!(out.text, "the web search failed: too_many_requests");
+        let out = WebSearchTool.run(json!({"query": "http"}), &c).await;
+        assert!(
+            out.text.starts_with("the web search failed: HTTP 500"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// A provider whose searches fail: with a reason of its own, or with HTTP 500 for the query `http`.
+    struct Failing;
+
+    #[async_trait::async_trait]
+    impl Provider for Failing {
+        async fn stream(&self, _: &ModelRequest) -> Result<EventStream, ProviderError> {
+            unreachable!()
+        }
+        fn search_support(&self) -> SearchSupport {
+            SearchSupport::Relayed
+        }
+        async fn search_web(
+            &self,
+            _model: &str,
+            query: &str,
+            _session: Option<&str>,
+        ) -> Result<WebSearch, ProviderError> {
+            Err(if query == "http" {
+                ProviderError::Http {
+                    status: 500,
+                    message: "down".into(),
+                }
+            } else {
+                ProviderError::Protocol("the web search failed: too_many_requests".into())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_query_is_refused() {
         let out = WebSearchTool.run(json!({}), &ctx(None)).await;
         assert!(out.is_error && out.text == "query is required");
     }

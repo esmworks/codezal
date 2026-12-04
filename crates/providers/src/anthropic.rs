@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::history::{Item, Part};
 use crate::{
     post_for_json, post_json, search_prompt, sse, EventStream, FinishReason, ModelEvent,
-    ModelRequest, Provider, ProviderConfig, ProviderError, WebSearch, NO_WEB_SEARCH,
+    ModelRequest, Provider, ProviderConfig, ProviderError, SearchSupport, WebSearch, NO_WEB_SEARCH,
     SEARCH_MAX_TOKENS,
 };
 
@@ -406,11 +406,19 @@ pub fn search_body(model: &str, tool: &str, messages: &[Value]) -> Value {
 /// failed. A failed search is a block in a successful response, not an HTTP error.
 pub fn read_search(content: &[Value], found: &mut WebSearch) -> Vec<String> {
     let mut errors = Vec::new();
+    // Text after anything else (a search, its results, reasoning) starts a new paragraph; so does the first text
+    // of a response that goes on from a pause.
+    let mut apart = true;
     for block in content {
-        match block.get("type").and_then(Value::as_str) {
+        let kind = block.get("type").and_then(Value::as_str);
+        if kind != Some("text") {
+            apart = true;
+        }
+        match kind {
             Some("text") => {
                 if let Some(t) = block.get("text").and_then(Value::as_str) {
-                    found.answer.push_str(t);
+                    found.add_text(t, apart);
+                    apart = false;
                 }
             }
             Some("web_search_tool_result") => match block.get("content") {
@@ -494,15 +502,10 @@ impl AnthropicProvider {
     }
 }
 
-/// Whether a refused request names the search tool, as the API does when the model or endpoint lacks that version.
-fn refuses_search_tool(e: &ProviderError) -> bool {
-    matches!(e, ProviderError::Http { status: 400 | 404 | 422, message } if message.contains("web_search"))
-}
-
 #[async_trait::async_trait]
 impl Provider for AnthropicProvider {
-    fn searches_web(&self) -> bool {
-        true
+    fn search_support(&self) -> SearchSupport {
+        crate::search_support(crate::is_anthropic(&self.cfg.base_url))
     }
 
     async fn search_web(
@@ -514,7 +517,7 @@ impl Provider for AnthropicProvider {
         let mut refused = None;
         for tool in SEARCH_TOOLS {
             match self.search_with(model, query, tool, session).await {
-                Err(e) if refuses_search_tool(&e) => refused = Some(e),
+                Err(e) if crate::refuses_search_tool(&e) => refused = Some(e),
                 other => return other,
             }
         }
@@ -619,18 +622,18 @@ mod tests {
     async fn a_paused_search_is_sent_on_with_what_came_back() {
         let paused = json!([
             {"type": "thinking", "thinking": "look", "signature": "sig"},
-            {"type": "text", "text": "So far "},
+            {"type": "text", "text": "Searching."},
         ]);
         let server = endpoint(vec![
             answer("pause_turn", paused.clone()),
-            answer("end_turn", json!([{"type": "text", "text": "done."}])),
+            answer("end_turn", json!([{"type": "text", "text": "Done."}])),
         ])
         .await;
         let found = provider(&server.base)
             .search_web("m", "q", Some("ses-1"))
             .await
             .unwrap();
-        assert_eq!(found.answer, "So far done.");
+        assert_eq!(found.answer, "Searching.\n\nDone.");
         let heads = server.heads.lock().unwrap();
         assert!(heads
             .iter()
@@ -671,6 +674,48 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.to_string().contains(NO_WEB_SEARCH), "{e}");
+    }
+
+    #[test]
+    fn text_after_a_search_starts_a_paragraph_and_split_text_runs_on() {
+        let content = vec![
+            json!({"type": "text", "text": "Let me look that up."}),
+            json!({"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}),
+            json!({"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}),
+            json!({"type": "text", "text": "Rust 1.99 "}),
+            json!({"type": "text", "text": "is out", "citations": []}),
+            json!({"type": "text", "text": "."}),
+        ];
+        let mut found = WebSearch::default();
+        read_search(&content, &mut found);
+        assert_eq!(found.answer, "Let me look that up.\n\nRust 1.99 is out.");
+    }
+
+    #[test]
+    fn only_anthropics_own_endpoint_surely_searches() {
+        assert_eq!(
+            provider("https://api.anthropic.com").search_support(),
+            SearchSupport::Own
+        );
+        assert_eq!(
+            provider("https://api.moonshot.ai/anthropic").search_support(),
+            SearchSupport::Relayed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_not_about_the_search_tool_is_given_as_it_is() {
+        let server = endpoint(vec![(
+            404,
+            json!({"type": "error", "error": {"type": "not_found_error", "message": "model: claude-x"}}),
+        )])
+        .await;
+        let e = provider(&server.base)
+            .search_web("claude-x", "q", None)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, ProviderError::Http { status: 404, .. }), "{e}");
+        assert_eq!(server.bodies.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
