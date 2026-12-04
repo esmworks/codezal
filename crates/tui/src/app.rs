@@ -14,6 +14,7 @@ use ratatui::crossterm::event::{
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::stream::{Pending, FRAME};
 use crate::Options;
 
 pub enum Entry {
@@ -53,6 +54,8 @@ pub struct App {
     pub session: Option<String>,
     pub title: Option<String>,
     pub entries: Vec<Entry>,
+    /// Answer text received during a turn and not drawn yet.
+    pending: Option<Pending>,
     pub input: String,
     /// Cursor position in `input`, in chars.
     pub cursor: usize,
@@ -90,6 +93,7 @@ pub async fn run(opts: Options) -> Result<()> {
             env!("CARGO_PKG_VERSION"),
             HELP
         ))],
+        pending: None,
         input: String::new(),
         cursor: 0,
         busy: false,
@@ -119,6 +123,8 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     });
 
+    let mut frames = tokio::time::interval(FRAME);
+    frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
     let result = async {
         loop {
@@ -133,6 +139,7 @@ pub async fn run(opts: Options) -> Result<()> {
                     }
                 },
                 Some(d) = done_rx.recv() => app.on_done(d),
+                _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
             }
             if app.quit || app.agent_gone {
                 break;
@@ -238,6 +245,7 @@ impl App {
 
     fn load(&mut self, id: String) {
         self.entries.clear();
+        self.pending = None;
         self.session = Some(id.clone());
         self.title = None;
         self.scroll_up = 0;
@@ -323,6 +331,7 @@ impl App {
             "/quit" | "/exit" => self.quit = true,
             "/new" => {
                 self.entries.clear();
+                self.pending = None;
                 self.new_session().await;
                 self.info("new session");
             }
@@ -575,7 +584,58 @@ impl App {
             .find(|e| matches!(e, Entry::Tool { id: i, .. } if i == id))
     }
 
+    /// Adds answer text. During a turn it waits to be let out frame by frame; a replayed session is drawn at once.
+    fn agent_text(&mut self, text: String) {
+        if let Some(p) = &mut self.pending {
+            if p.entry + 1 == self.entries.len() {
+                p.push(&text);
+                return;
+            }
+        }
+        self.flush_pending();
+        if !matches!(self.entries.last(), Some(Entry::Agent(_))) {
+            self.entries.push(Entry::Agent(String::new()));
+        }
+        let entry = self.entries.len() - 1;
+        if self.busy {
+            self.pending = Some(Pending::new(entry, text));
+        } else if let Some(Entry::Agent(s)) = self.entries.get_mut(entry) {
+            s.push_str(&text);
+        }
+    }
+
+    fn show_pending(&mut self) {
+        let Some(p) = &mut self.pending else {
+            return;
+        };
+        let text = p.next_frame();
+        let entry = p.entry;
+        if p.is_empty() {
+            self.pending = None;
+        }
+        if let Some(Entry::Agent(s)) = self.entries.get_mut(entry) {
+            s.push_str(&text);
+        }
+    }
+
+    /// Draws all waiting text, so it stays ahead of what comes after it (a tool call, a thought).
+    fn flush_pending(&mut self) {
+        if let Some(p) = self.pending.take() {
+            let entry = p.entry;
+            if let Some(Entry::Agent(s)) = self.entries.get_mut(entry) {
+                s.push_str(&p.rest());
+            }
+        }
+    }
+
     fn on_agent(&mut self, ev: Event) {
+        let answer_text = matches!(&ev, Event::Update(n) if matches!(
+            n.update,
+            SessionUpdate::AgentMessageChunk { content: ContentBlock::Text { .. }, .. }
+        ));
+        if !answer_text {
+            self.flush_pending();
+        }
         match ev {
             Event::Closed => {
                 self.busy = false;
@@ -596,13 +656,7 @@ impl App {
                     SessionUpdate::AgentMessageChunk {
                         content: ContentBlock::Text { text },
                         ..
-                    } => {
-                        if let Some(Entry::Agent(s)) = self.entries.last_mut() {
-                            s.push_str(&text);
-                        } else {
-                            self.entries.push(Entry::Agent(text));
-                        }
-                    }
+                    } => self.agent_text(text),
                     SessionUpdate::AgentThoughtChunk {
                         content: ContentBlock::Text { text },
                         ..

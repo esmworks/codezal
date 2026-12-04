@@ -5,6 +5,7 @@
 
 mod app;
 mod markdown;
+mod stream;
 mod view;
 
 use std::path::{Path, PathBuf};

@@ -34,7 +34,9 @@ send("\x1b", 2)     # Esc stops the turn
 send("\x04", 2)     # Ctrl-D quits
 _, status = os.waitpid(pid, 0)
 text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
-text = re.sub(r"\s+", " ", text)
+# Answers are drawn a few characters a frame, and the terminal is sent only the cells that changed, so a sentence
+# arrives in pieces with cursor moves between them: compare without spaces.
+text = re.sub(r"\s+", "", text)
 for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "sessions in this folder", "stopped", "Done."]:
-    print(f"{needle!r}: {'yes' if needle in text else 'NO'}")
+    print(f"{needle!r}: {'yes' if re.sub(r'\s+', '', needle) in text else 'NO'}")
 print("exit status", os.waitstatus_to_exitcode(status))
