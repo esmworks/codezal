@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
-STATE = HERE / "state.json"  # session ids shared between scenarios
+STATE = Path(os.environ.get("REC_STATE") or HERE / "state.json")  # session ids shared between scenarios
 
 
 class Agent:

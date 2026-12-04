@@ -2,6 +2,7 @@
 # Run scenarios against `codezal acp` with an isolated home and the fake provider, configured over ACP with
 # providers/set so that path is exercised too.
 # Usage: run-codezal.sh <codezal binary> <out_dir> <scenario>...
+# FAKE_API=anthropic uses the Anthropic Messages fake instead of the Chat Completions one.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="$1"; shift
@@ -12,17 +13,24 @@ ISO="$(mktemp -d)"
 mkdir -p "$OUT"
 echo "$ISO" > "$OUT/.iso"
 mkdir -p "$ISO/home" "$ISO/work" "$ISO/tmp"
-rm -f "$HERE/requests.jsonl" "$HERE/state.json"
 
-python3 -I "$HERE/fake_provider.py" 0 > "$HERE/port.txt" &
+if [ "${FAKE_API:-}" = anthropic ]; then
+  python3 -I "$HERE/fake_anthropic.py" 0 > "$OUT/port.txt" &
+else
+  python3 -I "$HERE/fake_provider.py" 0 > "$OUT/port.txt" &
+fi
 FAKE=$!
 trap 'kill $FAKE 2>/dev/null; [ -z "${KEEP_ISO:-}" ] && rm -rf "$ISO"' EXIT
-for _ in $(seq 50); do [ -s "$HERE/port.txt" ] && break; sleep 0.1; done
-PORT=$(cat "$HERE/port.txt")
+for _ in $(seq 50); do [ -s "$OUT/port.txt" ] && break; sleep 0.1; done
+PORT=$(cat "$OUT/port.txt")
 
-PROVIDER="{\"providerId\":\"fake\",\"apiType\":\"openai\",\"baseUrl\":\"http://127.0.0.1:$PORT/v1\",\"headers\":{\"Authorization\":\"Bearer test-key\"},\"_meta\":{\"model\":\"fake-model\"}}"
+if [ "${FAKE_API:-}" = anthropic ]; then
+  PROVIDER="{\"providerId\":\"fake\",\"apiType\":\"anthropic\",\"baseUrl\":\"http://127.0.0.1:$PORT\",\"headers\":{\"x-api-key\":\"test-key\"},\"_meta\":{\"model\":\"fake-model\"}}"
+else
+  PROVIDER="{\"providerId\":\"fake\",\"apiType\":\"openai\",\"baseUrl\":\"http://127.0.0.1:$PORT/v1\",\"headers\":{\"Authorization\":\"Bearer test-key\"},\"_meta\":{\"model\":\"fake-model\"}}"
+fi
 
 env -i PATH="$PATH" HOME="$ISO/home" TMPDIR="$ISO/tmp/" LANG=C.UTF-8 \
   CODEZAL_HOME="$ISO/home/.codezal" \
-  REC_WORKDIR="$ISO/work" REC_AGENT="$BIN acp" REC_MODE=ask REC_PROVIDER="$PROVIDER" \
+  REC_WORKDIR="$ISO/work" REC_AGENT="$BIN acp" REC_MODE=ask REC_PROVIDER="$PROVIDER" REC_STATE="$OUT/state.json" \
   timeout 600 python3 -I "$HERE/record.py" "$OUT" "$@"

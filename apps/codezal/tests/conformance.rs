@@ -17,6 +17,16 @@ fn have_python() -> bool {
 /// Every scenario matches at least one reference agent, and the session files hold no trace of the API key.
 #[test]
 fn scenarios_match_the_reference_agents_and_keep_secrets_off_disk() {
+    run_scenarios(None);
+}
+
+/// The same scenarios over the Anthropic Messages API.
+#[test]
+fn scenarios_match_over_the_anthropic_api() {
+    run_scenarios(Some("anthropic"));
+}
+
+fn run_scenarios(fake_api: Option<&str>) {
     if !have_python() {
         eprintln!("python3 not found; skipping");
         return;
@@ -30,6 +40,7 @@ fn scenarios_match_the_reference_agents_and_keep_secrets_off_disk() {
         .arg(out.path())
         .args(["basic", "permission-reject", "cancel", "steering", "provider-401", "load", "resume"])
         .env("KEEP_ISO", "1")
+        .env("FAKE_API", fake_api.unwrap_or(""))
         .status()
         .unwrap();
     assert!(status.success());
