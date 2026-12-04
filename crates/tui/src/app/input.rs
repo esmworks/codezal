@@ -1,0 +1,520 @@
+//! Keys, the mouse, pasting, and the input line with its menus.
+
+use super::*;
+
+/// Where the cursor goes on ↑ in a message of several lines (the same column of the line above, or its end), or
+/// `None` on the first line. Positions count characters.
+pub(super) fn line_above(input: &str, cursor: usize) -> Option<usize> {
+    let before: String = input.chars().take(cursor).collect();
+    let line_start = before.rfind('\n')?;
+    let col = before[line_start + 1..].chars().count();
+    let prev_start = before[..line_start].rfind('\n').map_or(0, |i| i + 1);
+    let prev_len = before[prev_start..line_start].chars().count();
+    Some(before[..prev_start].chars().count() + col.min(prev_len))
+}
+
+/// Where the cursor goes on ↓ in a message of several lines, or `None` on the last line.
+pub(super) fn line_below(input: &str, cursor: usize) -> Option<usize> {
+    let chars: Vec<char> = input.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let after: String = chars[cursor..].iter().collect();
+    let line_end = after.find('\n')?;
+    let before: String = chars[..cursor].iter().collect();
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+    let next_len = after[line_end + 1..]
+        .split('\n')
+        .next()
+        .map_or(0, |l| l.chars().count());
+    Some(cursor + after[..line_end].chars().count() + 1 + col.min(next_len))
+}
+
+/// Lines the wheel moves per event. Local macOS terminals send one event per line, already sped up by the
+/// system; elsewhere, and over SSH, an event is one notch.
+/// The cell nearest `at` inside `area`: a drag past the transcript's edge selects up to that edge.
+pub(super) fn clamp(at: Position, area: Rect) -> Position {
+    let right = (area.x + area.width).saturating_sub(1).max(area.x);
+    let bottom = (area.y + area.height).saturating_sub(1).max(area.y);
+    Position::new(at.x.clamp(area.x, right), at.y.clamp(area.y, bottom))
+}
+
+pub(super) fn wheel_lines() -> u16 {
+    let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if cfg!(target_os = "macos") && !ssh {
+        1
+    } else {
+        3
+    }
+}
+
+impl App {
+    /// ↑: the line above in a message of several lines; on the first line, the message typed before (in an empty
+    /// input, or while going through them), or else the start of the input. The transcript scrolls with the wheel
+    /// and PgUp/PgDn only.
+    pub(super) fn up(&mut self) {
+        if let Some(to) = line_above(&self.input, self.cursor) {
+            self.cursor = to;
+        } else if self.input.is_empty() || self.history.browsing(&self.input) {
+            if let Some(text) = self.history.older(&self.input) {
+                self.recall(text);
+            }
+        } else {
+            self.cursor = 0;
+        }
+    }
+
+    /// ↓: the line below in a message of several lines; on the last line, the message typed after the one shown,
+    /// or else the end of the input.
+    pub(super) fn down(&mut self) {
+        if let Some(to) = line_below(&self.input, self.cursor) {
+            self.cursor = to;
+        } else if let Some(text) = self.history.newer(&self.input) {
+            self.recall(text);
+        } else if self.input.is_empty() && self.entries.iter().any(Entry::is_subagent) {
+            self.open_agents();
+        } else {
+            self.cursor = self.input.chars().count();
+        }
+    }
+
+    /// Shows a message typed before in the input. A command is shown without its list, which would take the next
+    /// ↑ or ↓; typing opens the list again.
+    pub(super) fn recall(&mut self, text: String) {
+        self.set_input(text);
+        self.menu_hidden = true;
+    }
+
+    pub(super) async fn on_term(&mut self, ev: TermEvent) {
+        if let (TermEvent::Mouse(m), Some(top)) = (&ev, self.picker.last_mut()) {
+            let code = match m.kind {
+                MouseEventKind::ScrollUp => KeyCode::Up,
+                MouseEventKind::ScrollDown => KeyCode::Down,
+                _ => return,
+            };
+            top.key(KeyEvent::new(code, KeyModifiers::NONE), 0);
+            return;
+        }
+        if let TermEvent::Mouse(m) = &ev {
+            let at = Position::new(m.column, m.row);
+            match m.kind {
+                MouseEventKind::ScrollUp => {
+                    self.selection = None;
+                    self.scroll(wheel_lines() as isize);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.selection = None;
+                    self.scroll(-(wheel_lines() as isize));
+                }
+                // A click without a drag on a subagent's row opens its work.
+                MouseEventKind::Up(MouseButton::Left)
+                    if self.sub_view.is_none()
+                        && self.permission.is_none()
+                        && self.selection.is_some_and(|s| s.head == s.anchor) =>
+                {
+                    self.selection = None;
+                    let area = self.transcript.get();
+                    let call = area
+                        .contains(at)
+                        .then(|| self.targets.borrow().get((at.y - area.y) as usize).cloned())
+                        .flatten()
+                        .flatten();
+                    if let Some(call) = call {
+                        self.open_subagent(call);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.selection = self.transcript.get().contains(at).then_some(Selection {
+                        anchor: at,
+                        head: at,
+                        copy: false,
+                    });
+                }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if let Some(s) = &mut self.selection {
+                        s.head = clamp(at, self.transcript.get());
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) => match &mut self.selection {
+                    // A click without a drag selects nothing.
+                    Some(s) if s.head == s.anchor => self.selection = None,
+                    Some(s) => s.copy = true,
+                    None => {}
+                },
+                _ => {}
+            }
+            return;
+        }
+        if let TermEvent::Resize(..) = ev {
+            self.selection = None;
+            return;
+        }
+        if let TermEvent::Paste(text) = &ev {
+            if self.permission.is_some() {
+                return;
+            }
+            if let Some(top) = self.picker.last_mut() {
+                top.paste(text);
+            } else {
+                self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            }
+            return;
+        }
+        let TermEvent::Key(key) = ev else { return };
+        if key.kind != KeyEventKind::Press {
+            return;
+        }
+        self.selection = None;
+        if self.permission.is_some() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => self.answer_permission("allow_once"),
+                KeyCode::Char('a') => self.answer_permission("allow_always"),
+                KeyCode::Char('n') | KeyCode::Esc => self.answer_permission("reject_once"),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.answer_permission("reject_once");
+                    self.stop();
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.on_key(key).await;
+    }
+
+    pub(super) fn copy(&mut self, text: &str) {
+        if let Some(s) = &mut self.selection {
+            s.copy = false;
+        }
+        if text.is_empty() {
+            return;
+        }
+        crate::clipboard::copy(text);
+        let n = text.chars().count();
+        let note = format!(
+            "copied {n} char{} to clipboard",
+            if n == 1 { "" } else { "s" }
+        );
+        self.flash = Some((note, tokio::time::Instant::now() + FLASH));
+    }
+
+    /// What is listed above the input: the commands that match the `/` word being typed, or the files that match
+    /// the `@` word the cursor is in, or nothing.
+    pub fn menu(&self) -> Vec<crate::slash::Item> {
+        if self.menu_hidden {
+            return Vec::new();
+        }
+        if !self.input.contains('\n') {
+            let commands = crate::slash::matches(&self.input, &self.commands);
+            if !commands.is_empty() {
+                return commands;
+            }
+        }
+        match (self.mention(), &self.files) {
+            (Some((_, query)), Some(files)) => crate::mention::matches(query, files),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The `@` word the cursor is in: where it starts, in bytes, and what is typed after the `@`.
+    pub(super) fn mention(&self) -> Option<(usize, &str)> {
+        crate::mention::token(&self.input, self.byte_at(self.cursor))
+    }
+
+    /// Lists the working folder's files in the background when an `@` word is being typed and they were not
+    /// listed a moment ago.
+    pub(super) fn want_files(&mut self) {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+        if self.mention().is_none() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        if self.files_asked.is_some_and(|t| now - t < FRESH) {
+            return;
+        }
+        self.files_asked = Some(now);
+        let (root, tx) = (std::path::PathBuf::from(&self.cwd), self.done_tx.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(Done::Files(crate::mention::list(&root)));
+        });
+    }
+
+    /// Puts `path` in place of the `@` word the cursor is in; false when the word already is that path.
+    pub(super) fn choose_file(&mut self, path: &str) -> bool {
+        let Some((start, _)) = self.mention() else {
+            return false;
+        };
+        let end = crate::mention::word_end(&self.input, start);
+        let text = crate::mention::insertion(path);
+        if self.input[start..end] == *text.trim_end() {
+            return false;
+        }
+        self.input.replace_range(start..end, &text);
+        self.cursor = self.input[..start + text.len()].chars().count();
+        self.edited();
+        true
+    }
+
+    /// Keys the command list takes while it is open. Returns true when the key was used up; Enter on a command
+    /// that needs nothing more puts its full name in the input and lets the key run it.
+    pub(super) fn on_menu_key(&mut self, key: &KeyEvent) -> bool {
+        let items = self.menu();
+        if items.is_empty() {
+            return false;
+        }
+        let selected = self.menu_selected.min(items.len() - 1);
+        if items[selected].sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
+            // A path already typed out, such as a folder's, leaves the key to do what it does without the list:
+            // Enter sends the message.
+            return self.choose_file(&items[selected].name);
+        }
+        let mut moved = |to: usize| {
+            self.menu_selected = to;
+            self.menu_first = crate::slash::window(self.menu_first, to, items.len());
+        };
+        match key.code {
+            KeyCode::Up => moved(selected.checked_sub(1).unwrap_or(items.len() - 1)),
+            KeyCode::Down => moved((selected + 1) % items.len()),
+            KeyCode::Tab => self.set_input(format!("/{} ", items[selected].name)),
+            KeyCode::Enter => {
+                let item = &items[selected];
+                if item.args.is_some() {
+                    self.set_input(format!("/{} ", item.name));
+                } else {
+                    self.set_input(format!("/{}", item.name));
+                    return false;
+                }
+            }
+            KeyCode::Esc => self.menu_hidden = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Puts `text` in the input in place of what was there, labels included.
+    pub(super) fn set_input(&mut self, text: String) {
+        self.pastes.clear();
+        self.input = text;
+        self.cursor = self.input.chars().count();
+        self.edited();
+    }
+
+    /// The input changed: the command list opens again at its top.
+    pub(super) fn edited(&mut self) {
+        self.menu_hidden = false;
+        self.menu_selected = 0;
+        self.menu_first = 0;
+        self.want_files();
+    }
+
+    pub(super) async fn on_key(&mut self, key: KeyEvent) {
+        if !self.picker.is_empty() {
+            self.on_picker_key(key).await;
+            return;
+        }
+        if self.sub_view.is_some() {
+            self.on_view_key(key);
+            return;
+        }
+        if self.job_view.is_some() {
+            self.on_job_key(key);
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if !ctrl && self.on_menu_key(&key) {
+            return;
+        }
+        match key.code {
+            KeyCode::Char('c') if ctrl => {
+                if self.busy {
+                    self.stop();
+                } else if !self.input.is_empty() {
+                    self.clear_input();
+                } else {
+                    self.quit = true;
+                }
+            }
+            KeyCode::Char('d') if ctrl => {
+                if self.input.is_empty() && !self.busy {
+                    self.quit = true;
+                }
+            }
+            KeyCode::Char('j') if ctrl => self.insert('\n'),
+            KeyCode::Char('v') if ctrl => {
+                let tx = self.done_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(Done::Clipboard(crate::images::from_clipboard()));
+                });
+            }
+            KeyCode::Esc => {
+                // Only an Esc that did nothing else counts towards the double Esc: pressing it twice to stop a turn
+                // or to clear the input must not open the rewind list.
+                let now = tokio::time::Instant::now();
+                let last = self.last_esc.take();
+                if self.busy {
+                    self.stop();
+                } else if !self.input.is_empty() {
+                    self.clear_input();
+                } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
+                    self.open_rewind();
+                } else {
+                    self.last_esc = Some(now);
+                }
+            }
+            KeyCode::Enter => {
+                let text = self.input.trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                if self.going_back {
+                    self.error("going back is not done yet; send this once it is");
+                    return;
+                }
+                let text = self.pastes.expand(&text);
+                self.clear_input();
+                self.history.add(&text);
+                if text.starts_with('/') {
+                    self.command(&text).await;
+                } else if self.busy {
+                    self.steer(text);
+                } else {
+                    self.send_prompt(text);
+                }
+            }
+            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char(c) => self.insert(c),
+            KeyCode::Backspace => {
+                if self.cursor > 0 {
+                    // A paste's label goes whole: a label missing a character would be sent as typed.
+                    let end = self.byte_at(self.cursor);
+                    let before = &self.input[..end];
+                    let label = self.pastes.ending(before).or(self.images.ending(before));
+                    let len = label.map_or_else(
+                        || {
+                            self.input[..end]
+                                .chars()
+                                .next_back()
+                                .map_or(0, char::len_utf8)
+                        },
+                        str::len,
+                    );
+                    self.cursor -= self.input[end - len..end].chars().count();
+                    self.input.replace_range(end - len..end, "");
+                    self.edited();
+                }
+            }
+            KeyCode::Delete => {
+                if self.cursor < self.input.chars().count() {
+                    let at = self.byte_at(self.cursor);
+                    let after = &self.input[at..];
+                    let label = self.pastes.starting(after).or(self.images.starting(after));
+                    let len = label.map_or_else(
+                        || self.input[at..].chars().next().map_or(0, char::len_utf8),
+                        str::len,
+                    );
+                    self.input.replace_range(at..at + len, "");
+                    self.edited();
+                }
+            }
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
+            KeyCode::Home if ctrl => self.scroll_up.set(usize::MAX),
+            KeyCode::End if ctrl => self.scroll_up.set(0),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.input.chars().count(),
+            KeyCode::PageUp => self.scroll(10),
+            KeyCode::PageDown => self.scroll(-10),
+            KeyCode::Tab if self.busy => self.queue(),
+            KeyCode::BackTab => self.next_mode().await,
+            KeyCode::Up => self.up(),
+            KeyCode::Down => self.down(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn byte_at(&self, chars: usize) -> usize {
+        self.input
+            .char_indices()
+            .nth(chars)
+            .map(|(i, _)| i)
+            .unwrap_or(self.input.len())
+    }
+
+    pub(super) fn insert(&mut self, c: char) {
+        let at = self.byte_at(self.cursor);
+        self.input.insert(at, c);
+        self.cursor += 1;
+        self.edited();
+    }
+
+    pub(super) fn insert_str(&mut self, text: &str) {
+        let at = self.byte_at(self.cursor);
+        self.input.insert_str(at, text);
+        self.cursor += text.chars().count();
+        self.edited();
+    }
+
+    /// Pasted text: a long one goes in as a label, and pasting it again while its label is there puts the text
+    /// itself in the label's place.
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(path) = crate::images::pasted_file(text) {
+            match crate::images::read_file(&path) {
+                Ok((mime, data)) => {
+                    let label = self.images.add(mime, data);
+                    self.insert_str(&label);
+                }
+                Err(e) => {
+                    self.error(format!("{} is not added as a picture: {e}", path.display()));
+                    self.insert_str(text);
+                }
+            }
+            return;
+        }
+        if let Some((label, whole)) = self.pastes.take_same(&self.input, text) {
+            let at = self.input.find(&label).unwrap_or_default();
+            self.input.replace_range(at..at + label.len(), &whole);
+            self.cursor = self.input[..at + whole.len()].chars().count();
+            self.edited();
+            return;
+        }
+        match self.pastes.add(text) {
+            Some(label) => self.insert_str(&label),
+            None => self.insert_str(text),
+        }
+    }
+
+    pub(super) fn clear_input(&mut self) {
+        self.input.clear();
+        self.cursor = 0;
+        self.pastes.clear();
+    }
+
+    /// Moves the transcript `by` rows, up when positive. Drawing caps it at the top, so a wheel spun past the top
+    /// is not owed back before scrolling down moves anything.
+    pub(super) fn scroll(&mut self, by: isize) {
+        let at = if self.sub_view.is_some() || self.job_view.is_some() {
+            &self.sub_scroll
+        } else {
+            &self.scroll_up
+        };
+        at.set(at.get().saturating_add_signed(by));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_move_between_the_lines_of_a_message() {
+        let text = "çok uzun\nab\nşey";
+        // From column 5 of the first line down: the short second line's end, then column 2 of the third.
+        assert_eq!(line_below(text, 5), Some(11));
+        assert_eq!(line_below(text, 11), Some(14));
+        assert_eq!(line_below(text, 14), None, "the last line");
+        assert_eq!(line_above(text, 14), Some(11));
+        assert_eq!(line_above(text, 11), Some(2));
+        assert_eq!(line_above(text, 2), None, "the first line");
+        assert_eq!(line_above("one line", 3), None);
+        assert_eq!(line_below("one line", 3), None);
+    }
+}

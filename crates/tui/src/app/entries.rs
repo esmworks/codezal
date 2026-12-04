@@ -1,0 +1,205 @@
+//! The transcript's entries, and how a session's updates are read into them.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    User(String),
+    Agent(String),
+    Thought(String),
+    Tool {
+        id: String,
+        title: String,
+        kind: Option<ToolKind>,
+        /// Shown after the title in a dimmer colour: a command's timeout, the lines a read asked for.
+        detail: String,
+        status: ToolCallStatus,
+        output: String,
+        /// How long the call ran, when it ran in this TUI (not for a replayed session).
+        took: Option<Duration>,
+        /// A subagent's own tool calls, counted on its row rather than shown as calls of their own.
+        children: Vec<SubCall>,
+        /// A call of the `subagent` tool, drawn as a row of its own rather than as a tool's output.
+        subagent: bool,
+        /// The subagent's session, where its work can be read, once the agent names it.
+        sub_session: Option<String>,
+        /// When the subagent started working: subagents called together wait for a free place, and the time
+        /// shown is its own.
+        started: Option<Instant>,
+    },
+    Plan(Vec<PlanEntry>),
+    /// The logo, the version and the help at the top of the transcript.
+    Banner,
+    /// The `/help` list: a row per key or command, cut at the screen's edge rather than wrapped, so a long
+    /// description cannot push the next name out of its column.
+    Help(String),
+    Info(String),
+    Error(String),
+}
+
+/// One tool call of a subagent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubCall {
+    pub id: String,
+    pub title: String,
+    pub status: ToolCallStatus,
+}
+
+/// The call a subagent's tool call belongs to, which the agent names in `_meta`.
+pub(super) fn parent_call(meta: Option<&Value>) -> Option<String> {
+    meta?
+        .pointer("/codezal/parentToolCallId")?
+        .as_str()
+        .map(str::to_string)
+}
+
+impl Entry {
+    pub fn is_subagent(&self) -> bool {
+        matches!(self, Entry::Tool { subagent: true, .. })
+    }
+}
+
+/// Whether the agent marks a call as one of the `subagent` tool, and the session it names for it.
+pub(super) fn subagent_meta(meta: Option<&Value>) -> (bool, Option<String>) {
+    let Some(m) = meta.and_then(|m| m.get("codezal")) else {
+        return (false, None);
+    };
+    let session = m
+        .get("subagentSessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (
+        m.get("subagent").and_then(Value::as_bool) == Some(true),
+        session,
+    )
+}
+
+/// The text a tool call update carries, for the call's output: its text, and the files it changed.
+pub(super) fn update_text(u: &codezal_protocol::ToolCallUpdate) -> Option<String> {
+    u.content.as_ref().map(|c| {
+        c.iter()
+            .filter_map(|c| match c {
+                ToolCallContent::Content {
+                    content: ContentBlock::Text { text },
+                } => Some(text.clone()),
+                ToolCallContent::Diff { path, .. } => Some(format!("changed {path}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// A subagent's history, from the updates that replay it, as the entries of its own transcript.
+pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for update in updates {
+        match update {
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::User(s)) => {
+                    s.push('\n');
+                    s.push_str(&text);
+                }
+                _ => entries.push(Entry::User(text)),
+            },
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::Agent(s)) => s.push_str(&text),
+                _ => entries.push(Entry::Agent(text)),
+            },
+            SessionUpdate::AgentThoughtChunk {
+                content: ContentBlock::Text { text },
+                ..
+            } => match entries.last_mut() {
+                Some(Entry::Thought(s)) => s.push_str(&text),
+                _ => entries.push(Entry::Thought(text)),
+            },
+            SessionUpdate::ToolCall(t) => entries.push(Entry::Tool {
+                id: t.tool_call_id,
+                detail: tool_detail(t.kind, t.raw_input.as_ref()),
+                kind: t.kind,
+                title: t.title,
+                status: t.status.unwrap_or(ToolCallStatus::Pending),
+                output: String::new(),
+                took: None,
+                children: Vec::new(),
+                subagent: false,
+                sub_session: None,
+                started: None,
+            }),
+            SessionUpdate::ToolCallUpdate(u) => {
+                let text = update_text(&u);
+                let found = entries
+                    .iter_mut()
+                    .rev()
+                    .find(|e| matches!(e, Entry::Tool { id, .. } if *id == u.tool_call_id));
+                if let Some(Entry::Tool { status, output, .. }) = found {
+                    if let Some(s) = u.status {
+                        *status = s;
+                    }
+                    if let Some(t) = text {
+                        *output = t;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagents_work_reads_as_a_transcript_of_its_own() {
+        let updates: Vec<SessionUpdate> = serde_json::from_value(json!([
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "find it"}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "where"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Looking"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " now."}},
+            {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute",
+             "status": "pending", "rawInput": {"command": "ls"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+             "content": [{"type": "content", "content": {"type": "text", "text": "a\nb"}}]},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Found."}}
+        ]))
+        .unwrap();
+        let entries = entries_from(updates);
+        assert_eq!(entries.len(), 5, "{entries:?}");
+        assert_eq!(entries[0], Entry::User("find it".into()));
+        assert_eq!(entries[1], Entry::Thought("where".into()));
+        assert_eq!(entries[2], Entry::Agent("Looking now.".into()));
+        assert!(matches!(
+            &entries[3],
+            Entry::Tool { title, status: ToolCallStatus::Completed, output, subagent: false, .. }
+                if title == "ls" && output == "a\nb"
+        ));
+        assert_eq!(entries[4], Entry::Agent("Found.".into()));
+    }
+
+    #[test]
+    fn the_agent_marks_a_subagents_call_and_names_its_session() {
+        assert_eq!(subagent_meta(None), (false, None));
+        assert_eq!(
+            subagent_meta(Some(&json!({"codezal": {"parentToolCallId": "p"}}))),
+            (false, None)
+        );
+        assert_eq!(
+            subagent_meta(Some(&json!({"codezal": {"subagent": true}}))),
+            (true, None)
+        );
+        assert_eq!(
+            subagent_meta(Some(
+                &json!({"codezal": {"subagent": true, "subagentSessionId": "kid"}})
+            )),
+            (true, Some("kid".into()))
+        );
+    }
+}
