@@ -48,9 +48,10 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// A picture as the read tool returns it: attached for the model, or a note when it cannot be.
-fn read_image(path: &Path, mime: &str, bytes: &[u8], ctx: &ToolContext) -> ToolOutput {
+/// A picture for the model. The file is read only once it is known to be small enough to send.
+async fn read_image(path: &Path, mime: &str, size: u64, ctx: &ToolContext) -> ToolOutput {
     use base64::Engine;
-    let kb = bytes.len() / 1024;
+    let kb = size / 1024;
     if !ctx.image_input {
         return ToolOutput::ok(format!(
             "{} is an image ({mime}, {kb} KB). It is not shown because this model is set up without image input \
@@ -58,7 +59,7 @@ fn read_image(path: &Path, mime: &str, bytes: &[u8], ctx: &ToolContext) -> ToolO
             path.display()
         ));
     }
-    if bytes.len() > MAX_IMAGE_BYTES {
+    if size > MAX_IMAGE_BYTES as u64 {
         return ToolOutput::error(format!(
             "{} is an image of {kb} KB, more than the {} KB that can be sent. Make a smaller copy with bash (on \
              macOS: sips -Z 1568 <file> --out <copy>) and read that.",
@@ -66,6 +67,10 @@ fn read_image(path: &Path, mime: &str, bytes: &[u8], ctx: &ToolContext) -> ToolO
             MAX_IMAGE_BYTES / 1024
         ));
     }
+    let bytes = match tokio::fs::read(path).await {
+        Ok(b) => b,
+        Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
+    };
     ToolOutput {
         text: format!("Read image file {} [{mime}]", path.display()),
         images: vec![codezal_providers::Part::Image {
@@ -238,17 +243,6 @@ impl Tool for ReadTool {
             return ToolOutput::error("missing `path`");
         };
         let path = ctx.resolve(p);
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(b) => b,
-            Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
-        };
-        if let Some(mime) = image_type(&bytes) {
-            return read_image(&path, mime, &bytes, ctx);
-        }
-        if bytes.iter().take(8192).any(|&b| b == 0) {
-            return ToolOutput::error(format!("{} looks like a binary file", path.display()));
-        }
-        let text = String::from_utf8_lossy(&bytes);
         let offset = args
             .get("offset")
             .and_then(Value::as_f64)
@@ -260,14 +254,16 @@ impl Tool for ReadTool {
             .map(|l| l.max(1.0) as usize)
             .unwrap_or(MAX_LINES)
             .min(MAX_LINES);
-        let lines: Vec<&str> = text.lines().collect();
-        let total = lines.len();
-        let out = if total == 0 {
-            "(empty file)".to_string()
-        } else if offset > total {
-            format!("[The file has {total} lines; offset {offset} is past the end.]")
-        } else {
-            page(&lines, offset, limit)
+        let file = path.clone();
+        let read = tokio::task::spawn_blocking(move || read_text(&file, offset, limit)).await;
+        let out = match read {
+            Ok(Ok(Read::Text(t))) => t,
+            Ok(Ok(Read::Image(mime, size))) => return read_image(&path, mime, size, ctx).await,
+            Ok(Ok(Read::Binary)) => {
+                return ToolOutput::error(format!("{} looks like a binary file", path.display()))
+            }
+            Ok(Err(e)) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
+            Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
         };
         ToolOutput {
             text: out,
@@ -278,25 +274,121 @@ impl Tool for ReadTool {
 }
 
 /// Lines from `offset` (1-indexed), at most `limit` of them and [`MAX_BYTES`], with a note on how to go on.
-fn page(lines: &[&str], offset: usize, limit: usize) -> String {
-    let total = lines.len();
+enum Read {
+    Text(String),
+    Image(&'static str, u64),
+    Binary,
+}
+
+/// The lines a read returns, from `offset` (1-based), at most `limit` of them and MAX_BYTES in all. The file is
+/// scanned in pieces and only the lines returned are kept, so a large file or log, or one enormous line, does
+/// not have to fit in memory; the rest is only counted.
+fn read_text(path: &Path, offset: usize, limit: usize) -> std::io::Result<Read> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut first = true;
     let mut out = String::new();
+    // The line being read (1-based), its bytes while it is one to return, and its full length.
+    let mut line_no = 1usize;
+    let mut line: Vec<u8> = Vec::new();
+    let mut line_len = 0usize;
     let mut last = offset - 1;
-    for line in lines.iter().skip(offset - 1).take(limit) {
-        if !out.is_empty() && out.len() + line.len() + 1 > MAX_BYTES {
+    let mut collecting = true;
+    let mut too_long = None;
+    let mut finish = |line_no: usize,
+                      line: &mut Vec<u8>,
+                      line_len: usize,
+                      out: &mut String,
+                      last: &mut usize,
+                      collecting: &mut bool| {
+        if *collecting && line_no >= offset {
+            if line_no >= offset + limit {
+                *collecting = false;
+            } else if out.is_empty() && line_len > MAX_BYTES {
+                too_long = Some(line_len);
+                *collecting = false;
+            } else if !out.is_empty() && out.len() + line_len + 1 > MAX_BYTES {
+                *collecting = false;
+            } else {
+                let text = String::from_utf8_lossy(line);
+                out.push_str(text.strip_suffix('\r').unwrap_or(&text));
+                out.push('\n');
+                *last = line_no;
+            }
+        }
+        line.clear();
+    };
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
             break;
         }
-        if out.is_empty() && line.len() > MAX_BYTES {
-            return format!(
-                "[Line {offset} is {}KB, more than the {}KB a read returns. Use bash to look at part of it, e.g. \
-                 `sed -n '{offset}p' <file> | cut -c1-2000`.]",
-                line.len() / 1024,
-                MAX_BYTES / 1024
-            );
+        let bytes = &chunk[..n];
+        if first {
+            first = false;
+            if let Some(mime) = image_type(bytes) {
+                return Ok(Read::Image(mime, file.metadata()?.len()));
+            }
+            if bytes.iter().take(8192).any(|&b| b == 0) {
+                return Ok(Read::Binary);
+            }
         }
-        out.push_str(line);
-        out.push('\n');
-        last += 1;
+        let mut rest = bytes;
+        loop {
+            let (piece, newline) = match rest.iter().position(|&b| b == b'\n') {
+                Some(i) => (&rest[..i], true),
+                None => (rest, false),
+            };
+            if collecting && line_no >= offset && line.len() <= MAX_BYTES {
+                let room = MAX_BYTES + 1 - line.len();
+                line.extend_from_slice(&piece[..piece.len().min(room)]);
+            }
+            line_len += piece.len();
+            if !newline {
+                break;
+            }
+            finish(
+                line_no,
+                &mut line,
+                line_len,
+                &mut out,
+                &mut last,
+                &mut collecting,
+            );
+            line_no += 1;
+            line_len = 0;
+            rest = &rest[piece.len() + 1..];
+        }
+    }
+    let total = if line_len > 0 {
+        finish(
+            line_no,
+            &mut line,
+            line_len,
+            &mut out,
+            &mut last,
+            &mut collecting,
+        );
+        line_no
+    } else {
+        line_no - 1
+    };
+    if total == 0 {
+        return Ok(Read::Text("(empty file)".into()));
+    }
+    if offset > total {
+        return Ok(Read::Text(format!(
+            "[The file has {total} lines; offset {offset} is past the end.]"
+        )));
+    }
+    if let Some(len) = too_long {
+        return Ok(Read::Text(format!(
+            "[Line {offset} is {}KB, more than the {}KB a read returns. Use bash to look at part of it, e.g. \
+             `sed -n '{offset}p' <file> | cut -c1-2000`.]",
+            len / 1024,
+            MAX_BYTES / 1024
+        )));
     }
     if last < total {
         out.push_str(&format!(
@@ -304,7 +396,7 @@ fn page(lines: &[&str], offset: usize, limit: usize) -> String {
             last + 1
         ));
     }
-    out
+    Ok(Read::Text(out))
 }
 
 pub struct WriteTool;
@@ -740,6 +832,52 @@ mod tests {
             )
             .await;
         assert!(missing.is_error && missing.text.contains("Could not find"));
+    }
+
+    #[tokio::test]
+    async fn large_files_are_paged_without_reading_them_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let body: String = (1..=200_000).map(|i| format!("line {i}\r\n")).collect();
+        std::fs::write(dir.path().join("big.log"), &body).unwrap();
+        let out = ReadTool.run(json!({"path": "big.log"}), &c).await;
+        assert!(
+            out.text.starts_with("line 1\nline 2\n"),
+            "{}",
+            &out.text[..40]
+        );
+        assert!(
+            out.text
+                .ends_with("[Showing lines 1-2000 of 200000. Use offset=2001 to continue.]"),
+            "{}",
+            &out.text[out.text.len() - 80..]
+        );
+        let out = ReadTool
+            .run(json!({"path": "big.log", "offset": 199_999}), &c)
+            .await;
+        assert_eq!(out.text, "line 199999\nline 200000\n");
+        let out = ReadTool
+            .run(json!({"path": "big.log", "offset": 300_000}), &c)
+            .await;
+        assert!(out.text.contains("has 200000 lines"), "{}", out.text);
+
+        // One line of 5 MB: refused with its size, the next line still readable.
+        let huge = format!("{}\nshort\n", "x".repeat(5 * 1024 * 1024));
+        std::fs::write(dir.path().join("one.txt"), huge).unwrap();
+        let out = ReadTool.run(json!({"path": "one.txt"}), &c).await;
+        assert!(out.text.contains("Line 1 is 5120KB"), "{}", out.text);
+        let out = ReadTool
+            .run(json!({"path": "one.txt", "offset": 2}), &c)
+            .await;
+        assert_eq!(out.text, "short\n");
+
+        // No trailing newline, empty file.
+        std::fs::write(dir.path().join("t.txt"), "a\n\nb").unwrap();
+        let out = ReadTool.run(json!({"path": "t.txt"}), &c).await;
+        assert_eq!(out.text, "a\n\nb\n");
+        std::fs::write(dir.path().join("e.txt"), "").unwrap();
+        let out = ReadTool.run(json!({"path": "e.txt"}), &c).await;
+        assert_eq!(out.text, "(empty file)");
     }
 
     #[tokio::test]
