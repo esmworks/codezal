@@ -339,7 +339,10 @@ pub async fn run(opts: Options) -> Result<()> {
         loop {
             let due = last_draw.map(|t| t + MIN_FRAME);
             if dirty && (urgent || due.is_none_or(|d| d <= tokio::time::Instant::now())) {
-                terminal.draw(|f| crate::view::draw(f, &app))?;
+                terminal.draw(|f| {
+                    crate::view::draw(f, &app);
+                    crate::term::fit(f.buffer_mut(), crate::term::depth());
+                })?;
                 last_draw = Some(tokio::time::Instant::now());
                 dirty = false;
                 urgent = false;
