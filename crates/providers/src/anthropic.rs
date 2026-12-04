@@ -77,14 +77,34 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
     out
 }
 
+/// Asks the API to cache the prompt up to the block it is put on.
+fn cache_mark() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// The request body. Two cache breakpoints keep a long session from paying full price for its whole history on
+/// every call: one after the system prompt, which also covers the tool definitions rendered before it, so that
+/// part is reused even when the conversation changes; and one on the last block of the conversation, which the
+/// next call (the same history plus a little more) reads back. Explicit marks are used rather than the top-level
+/// `cache_control` field because endpoints that relay the Messages API do not all accept that field.
 pub fn body(req: &ModelRequest) -> Value {
+    let mut messages = messages(req);
+    if let Some(block) = messages
+        .last_mut()
+        .and_then(|m| m["content"].as_array_mut())
+        .and_then(|c| c.last_mut())
+    {
+        block["cache_control"] = cache_mark();
+    }
     let mut b = json!({
         "model": req.model,
-        "system": req.system,
-        "messages": messages(req),
+        "messages": messages,
         "max_tokens": req.max_tokens,
         "stream": true,
     });
+    if !req.system.is_empty() {
+        b["system"] = json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]);
+    }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
             req.tools
@@ -108,6 +128,7 @@ fn messages_url(base: &str) -> String {
 #[derive(Default)]
 pub struct AnthropicDecoder {
     tool_blocks: BTreeMap<u64, (String, String, String)>,
+    /// The whole prompt: uncached input plus what was written to and read from the cache.
     input_tokens: u64,
     stop: Option<FinishReason>,
     pub done: bool,
@@ -130,10 +151,20 @@ impl AnthropicDecoder {
         let mut out = Vec::new();
         match kind.as_str() {
             "message_start" => {
-                self.input_tokens = v
-                    .pointer("/message/usage/input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                // `input_tokens` counts only what came after the last cache breakpoint; the context in use is
+                // the sum, and that is what the window share and compaction are measured against.
+                let usage = |k: &str| {
+                    v.pointer(&format!("/message/usage/{k}"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                };
+                let (fresh, written, read) = (
+                    usage("input_tokens"),
+                    usage("cache_creation_input_tokens"),
+                    usage("cache_read_input_tokens"),
+                );
+                self.input_tokens = fresh + written + read;
+                tracing::debug!("prompt tokens: {fresh} new, {written} written to cache, {read} read from cache");
             }
             "content_block_start" => {
                 let index = v.get("index").and_then(Value::as_u64).unwrap_or(0);
@@ -340,6 +371,66 @@ mod tests {
         assert_eq!(m[1]["content"][1]["input"]["command"], "ls");
         assert_eq!(m[2]["content"][0]["type"], "tool_result");
         assert_eq!(m[2]["content"][1]["text"], "and now?");
+    }
+
+    #[test]
+    fn marks_the_system_prompt_and_the_end_of_the_conversation_for_caching() {
+        let mut req = ModelRequest {
+            model: "m".into(),
+            system: "s".into(),
+            items: vec![
+                Item::user_text("run"),
+                Item::ToolCall {
+                    call_id: "t1".into(),
+                    name: "shell".into(),
+                    arguments: "{}".into(),
+                },
+                Item::ToolResult {
+                    call_id: "t1".into(),
+                    output: "a".into(),
+                    is_error: false,
+                },
+            ],
+            tools: vec![],
+            max_tokens: 10,
+        };
+        let b = body(&req);
+        assert_eq!(b["system"][0]["text"], "s");
+        assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
+        let marked: Vec<&Value> = b["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().unwrap())
+            .filter(|c| c.get("cache_control").is_some())
+            .collect();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0]["type"], "tool_result");
+        req.system.clear();
+        assert!(body(&req).get("system").is_none());
+    }
+
+    #[test]
+    fn context_counts_cached_input() {
+        let mut d = AnthropicDecoder::default();
+        d.feed(
+            None,
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":20,"cache_creation_input_tokens":300,"cache_read_input_tokens":5000}}}"#,
+        )
+        .unwrap();
+        let evs = d
+            .feed(
+                None,
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            evs,
+            [ModelEvent::Usage {
+                input_tokens: 5320,
+                output_tokens: 9
+            }]
+        );
     }
 
     #[test]
