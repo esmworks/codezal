@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest,
+    method, ContentBlock, LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest,
     RequestPermissionRequest, RequestPermissionResponse, RpcError, SessionIdParams, SessionInfo,
     SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest, SetProviderRequest,
     SteeringRequest, PROTOCOL_VERSION,
@@ -288,7 +288,7 @@ async fn handle(
         }
         method::SESSION_LOAD | method::SESSION_RESUME => {
             let req: LoadSessionRequest = parse(params)?;
-            let s = open_session(engine, &req).await?;
+            let (s, skipped) = open_session(engine, &req).await?;
             if method == method::SESSION_LOAD {
                 let items = s.state.lock().await.items.clone();
                 for update in replay(&items, &s.registry()) {
@@ -297,6 +297,16 @@ async fn handle(
                         update,
                     });
                 }
+            }
+            // Said in the conversation, where any client shows it, so a gap in the history is not a surprise.
+            if !skipped.is_empty() {
+                client.notify(SessionNotification {
+                    session_id: s.id.clone(),
+                    update: SessionUpdate::AgentMessageChunk {
+                        content: ContentBlock::text(skipped_note(&skipped)),
+                        message_id: None,
+                    },
+                });
             }
             Ok(session_state(engine, &s).await)
         }
@@ -439,12 +449,26 @@ fn absolute_cwd(cwd: &str) -> Result<PathBuf, RpcError> {
     Ok(p)
 }
 
-/// Opens a stored session for `session/load` or `session/resume`. A session already open is reused unless a
-/// turn is running in it.
+/// What to tell the person when lines of a session file could not be read.
+fn skipped_note(lines: &[usize]) -> String {
+    let shown: Vec<String> = lines.iter().take(10).map(usize::to_string).collect();
+    let more = if lines.len() > 10 { ", …" } else { "" };
+    format!(
+        "(Codezal could not read {} line{} of this session's file (line {}{more}) and left {} out, so this \
+         conversation may be missing a part. The file is kept as it was.)",
+        lines.len(),
+        if lines.len() == 1 { "" } else { "s" },
+        shown.join(", "),
+        if lines.len() == 1 { "it" } else { "them" },
+    )
+}
+
+/// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
+/// read. A session already open is reused unless a turn is running in it.
 async fn open_session(
     engine: &Arc<Engine>,
     req: &LoadSessionRequest,
-) -> Result<Arc<Session>, RpcError> {
+) -> Result<(Arc<Session>, Vec<usize>), RpcError> {
     if let Some(s) = engine.session(&req.session_id) {
         if s.is_running() {
             return Err(RpcError::invalid_request(
@@ -459,6 +483,7 @@ async fn open_session(
         .load(&req.session_id)
         .map_err(|e| RpcError::invalid_params(format!("{e:#}")))?
         .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
+    let skipped = data.skipped_lines;
     let mut items = data.items;
     // A session that stopped while a tool ran has calls without results; providers reject that history.
     if !codezal_providers::history::close_dangling_calls(&mut items).is_empty() {
@@ -479,7 +504,7 @@ async fn open_session(
     ));
     connect_mcp(engine, &s, &req.mcp_servers).await;
     engine.insert_session(s.clone());
-    Ok(s)
+    Ok((s, skipped))
 }
 
 /// Connects the session's MCP servers in parallel. A server that fails or does not answer in time is left

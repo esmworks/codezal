@@ -45,6 +45,8 @@ pub struct SessionData {
     pub title: Option<String>,
     pub items: Vec<Item>,
     pub updated_at: SystemTime,
+    /// Lines that could not be read (1-based): cut short by a crash, damaged, or from a newer version.
+    pub skipped_lines: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +179,7 @@ impl Store {
             title: None,
             items: vec![],
             updated_at,
+            skipped_lines: vec![],
         };
         for (n, line) in BufReader::new(file).lines().enumerate() {
             let line = line?;
@@ -194,7 +197,10 @@ impl Store {
                 Ok(Record::Title { title }) => data.title = Some(title),
                 Ok(Record::Replace { items }) => data.items = items,
                 // A line cut short by a crash, or a record from a newer version.
-                Err(e) => tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1),
+                Err(e) => {
+                    tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1);
+                    data.skipped_lines.push(n + 1);
+                }
             }
         }
         Ok(Some(data))
@@ -308,7 +314,10 @@ mod tests {
             .open(store.dir().join("s2.jsonl"))
             .unwrap();
         f.write_all(b"{\"type\":\"item\",\"item\":{\"ty").unwrap();
-        assert_eq!(store.load("s2").unwrap().unwrap().items.len(), 1);
+        let d = store.load("s2").unwrap().unwrap();
+        assert_eq!(d.items.len(), 1);
+        // Line 1 is the meta record, line 2 the item, line 3 the broken one.
+        assert_eq!(d.skipped_lines, [3]);
     }
 
     #[test]
