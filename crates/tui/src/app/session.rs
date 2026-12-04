@@ -214,7 +214,7 @@ impl App {
         };
         self.sent = Some((text.clone(), self.entries.len()));
         self.entries.push(Entry::User(text.clone()));
-        self.busy = true;
+        self.turn = Turn::Running;
         self.scroll_up.set(0);
         let prompt = self.prompt(text);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
@@ -231,17 +231,17 @@ impl App {
 
     /// Tab during a turn: the message waits for the turn to end. A command cannot wait and is refused.
     pub(super) fn queue(&mut self) {
-        let text = self.input.trim().to_string();
-        if text.is_empty() || self.going_back {
+        let text = self.composer.input.trim().to_string();
+        if text.is_empty() || self.going_back() {
             return;
         }
         if text.starts_with('/') {
             self.error("a command cannot wait for the turn; stop it with Esc first");
             return;
         }
-        let text = self.pastes.expand(&text);
-        self.clear_input();
-        self.history.add(&text);
+        let text = self.composer.pastes.expand(&text);
+        self.composer.clear();
+        self.composer.history.add(&text);
         self.queued.push(text);
     }
 
@@ -255,8 +255,12 @@ impl App {
         }
         if stopped {
             let mut back = std::mem::take(&mut self.queued);
-            if !self.input.trim().is_empty() {
-                back.push(self.pastes.expand(&std::mem::take(&mut self.input)));
+            if !self.composer.input.trim().is_empty() {
+                back.push(
+                    self.composer
+                        .pastes
+                        .expand(&std::mem::take(&mut self.composer.input)),
+                );
             }
             self.set_input(back.join("\n"));
             self.info("the waiting messages are back in the input");
@@ -275,7 +279,10 @@ impl App {
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
         }
-        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let input = self
+            .composer
+            .pastes
+            .expand(&std::mem::take(&mut self.composer.input));
         let joined = if input.trim().is_empty() {
             text
         } else {
@@ -289,7 +296,7 @@ impl App {
         if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
         }
-        if self.busy {
+        if self.busy() {
             self.queued.insert(0, text);
             self.info(format!(
                 "not added to the turn ({}); it is sent when the turn ends",
@@ -297,7 +304,10 @@ impl App {
             ));
             return;
         }
-        let input = self.pastes.expand(&std::mem::take(&mut self.input));
+        let input = self
+            .composer
+            .pastes
+            .expand(&std::mem::take(&mut self.composer.input));
         let joined = if input.trim().is_empty() {
             text
         } else {
@@ -312,7 +322,7 @@ impl App {
 
     /// A message as it is sent: its text with the labels as typed, then the picture of each label it holds.
     pub(super) fn prompt(&self, text: String) -> Vec<ContentBlock> {
-        let pictures = self.images.blocks(&text);
+        let pictures = self.composer.images.blocks(&text);
         std::iter::once(ContentBlock::text(text))
             .chain(pictures)
             .collect()
@@ -430,7 +440,7 @@ impl App {
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
-        self.going_back = true;
+        self.turn = Turn::GoingBack;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -456,7 +466,7 @@ impl App {
                 if back {
                     // What was typed while waiting stays; the message gone back to goes in only an empty input.
                     let text = v["text"].as_str().unwrap_or_default();
-                    let put_back = self.input.trim().is_empty() && !text.is_empty();
+                    let put_back = self.composer.input.trim().is_empty() && !text.is_empty();
                     if put_back {
                         self.set_input(text.to_string());
                     }
@@ -490,17 +500,17 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy() {
             self.error("stop the turn first (Esc)");
             return;
         }
-        if self.going_back {
+        if self.going_back() {
             return;
         }
         self.entries = vec![Entry::Banner];
         self.pending = None;
         self.scroll_up.set(0);
-        self.going_back = true;
+        self.turn = Turn::GoingBack;
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let r = client
@@ -510,8 +520,31 @@ impl App {
         });
     }
 
+    /// Whether a turn runs.
+    pub fn busy(&self) -> bool {
+        self.turn == Turn::Running
+    }
+
+    pub(super) fn going_back(&self) -> bool {
+        self.turn == Turn::GoingBack
+    }
+
+    /// The running turn ended, was stopped, or the agent is gone.
+    pub(super) fn turn_ended(&mut self) {
+        if self.turn == Turn::Running {
+            self.turn = Turn::Idle;
+        }
+    }
+
+    /// The answer to going back or redoing came.
+    pub(super) fn went_back(&mut self) {
+        if self.turn == Turn::GoingBack {
+            self.turn = Turn::Idle;
+        }
+    }
+
     pub(super) fn stop(&mut self) {
-        if let (true, Some(s)) = (self.busy, &self.session) {
+        if let (true, Some(s)) = (self.busy(), &self.session) {
             self.client.cancel(s);
         }
     }

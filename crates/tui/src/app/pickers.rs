@@ -223,11 +223,11 @@ impl App {
             self.error("no session to go back in");
             return;
         };
-        if self.busy {
+        if self.busy() {
             self.error("stop the turn first (Esc), then go back");
             return;
         }
-        if self.going_back {
+        if self.going_back() {
             return;
         }
         self.picker.push(crate::picker::Screen::new(

@@ -27,6 +27,7 @@ use crate::Options;
 
 mod background;
 mod commands;
+mod composer;
 mod entries;
 mod events;
 mod input;
@@ -37,6 +38,7 @@ mod session;
 mod subagents;
 
 pub use commands::START;
+use composer::Composer;
 pub use entries::{Entry, SubCall};
 pub use layers::{Page, Top};
 pub use pickers::model_label;
@@ -76,6 +78,17 @@ const FLASH: Duration = Duration::from_secs(2);
 pub struct Permission {
     pub request: RequestPermissionRequest,
     reply: oneshot::Sender<RequestPermissionResponse>,
+}
+
+/// Where the session's turn is. One at a time: going back is refused while a turn runs, and nothing is sent
+/// while going back, as the agent would refuse it and the message would be lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Idle,
+    /// A prompt is on its way and the agent is answering it.
+    Running,
+    /// A rewind or redo is waiting for its answer.
+    GoingBack,
 }
 
 /// Results of requests that run in the background.
@@ -168,24 +181,15 @@ pub struct App {
     pub cache_read: Option<u64>,
     /// The git branch of the working folder, if it is in a repository.
     pub branch: Option<String>,
-    pub input: String,
-    /// Cursor position in `input`, in chars.
-    pub cursor: usize,
-    /// Long pastes, shown in the input as labels.
-    pub pastes: crate::paste::Pastes,
-    /// Pictures, shown in the input as labels.
-    images: crate::images::Images,
+    /// The input line: its text and cursor, its pastes and pictures, the messages typed before, and the
+    /// list of commands or files over it.
+    pub composer: Composer,
     /// The message of the running turn and its place in the transcript, to put back in the input if the agent
     /// refuses it.
     sent: Option<(String, usize)>,
-    pub busy: bool,
-    /// A rewind or redo is waiting for its answer: nothing is sent until it comes, as the agent would refuse it
-    /// and the message would be lost.
-    going_back: bool,
+    pub turn: Turn,
     /// Messages to send once the running turn ends, oldest first (Tab during a turn).
     pub queued: Vec<String>,
-    /// The messages typed before, for ↑ and ↓.
-    history: crate::history::History,
     pub permission: Option<Permission>,
     /// Lines scrolled up from the bottom of the transcript.
     pub scroll_up: std::cell::Cell<usize>,
@@ -199,15 +203,6 @@ pub struct App {
     pub selection: Option<Selection>,
     /// List rows the picker had room for when last drawn: what PgUp and PgDn move.
     pub picker_rows: std::cell::Cell<usize>,
-    /// The command list's selected row and the first row it shows.
-    pub menu_selected: usize,
-    pub menu_first: usize,
-    /// Esc closed the command list; typing opens it again.
-    menu_hidden: bool,
-    /// The working folder's files for `@`, once listed, and when they were last asked for: they are listed again
-    /// for an `@` typed a while later, so a file made since is offered.
-    files: Option<Vec<String>>,
-    files_asked: Option<tokio::time::Instant>,
     /// When Esc was last pressed on an empty input: a second one soon after opens the list to go back.
     last_esc: Option<tokio::time::Instant>,
     /// Where the transcript was last drawn, so a drag starts only on it.
@@ -265,12 +260,9 @@ pub async fn run(opts: Options) -> Result<()> {
         tokens: (0, 0),
         cache_read: None,
         branch: git_branch(&opts.cwd),
-        input: String::new(),
-        pastes: Default::default(),
-        images,
+        composer: Composer::new(history, images),
         sent: None,
-        cursor: 0,
-        busy: false,
+        turn: Turn::Idle,
         permission: None,
         scroll_up: Default::default(),
         drawn_rows: Default::default(),
@@ -281,18 +273,11 @@ pub async fn run(opts: Options) -> Result<()> {
         context: None,
         selection: None,
         picker_rows: std::cell::Cell::new(8),
-        menu_selected: 0,
-        menu_first: 0,
-        menu_hidden: false,
-        files: None,
-        files_asked: None,
         transcript: Default::default(),
         copied: Default::default(),
         flash: None,
         last_esc: None,
-        going_back: false,
         queued: Vec::new(),
-        history,
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),
@@ -410,7 +395,7 @@ pub async fn run(opts: Options) -> Result<()> {
     );
     ratatui::restore();
     if let Some(s) = &app.session {
-        if app.busy {
+        if app.busy() {
             client.cancel(s);
         }
     }
@@ -483,7 +468,7 @@ impl App {
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Prompt(r) => {
-                self.busy = false;
+                self.turn_ended();
                 if let Ok(v) = &r {
                     self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);
                     self.tokens.1 += v["usage"]["outputTokens"].as_u64().unwrap_or(0);
@@ -516,7 +501,7 @@ impl App {
                 }
                 self.after_turn(stopped);
                 // A plan proposed and nothing sent after it: ask whether to carry it out.
-                if !stopped && !self.busy && self.plan_proposed() {
+                if !stopped && !self.busy() && self.plan_proposed() {
                     self.offer_plan();
                 }
             }
@@ -581,10 +566,10 @@ impl App {
                 self.fetch_jobs();
             }
             Done::Jobs(session, r) => self.jobs_listed(session, r),
-            Done::Files(files) => self.files = Some(files),
+            Done::Files(files) => self.composer.files = Some(files),
             Done::Clipboard(clip) => match clip {
                 Ok(crate::images::Clip::Picture(png)) => {
-                    let label = self.images.add("image/png".into(), png);
+                    let label = self.composer.images.add("image/png".into(), png);
                     self.insert_str(&label);
                 }
                 Ok(crate::images::Clip::Text(text)) => self.paste(&text),
@@ -592,7 +577,7 @@ impl App {
                 Err(e) => self.error(format!("cannot read the clipboard: {e}")),
             },
             Done::Rewound(back, r) => {
-                self.going_back = false;
+                self.went_back();
                 self.rewound(back, r);
             }
             Done::Listed(all, r) => {

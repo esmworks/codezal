@@ -962,7 +962,11 @@ fn input_rows(text: &str, cursor: usize, width: usize) -> (Vec<String>, (usize, 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     // The input has borders above and below only, so its text has the whole width.
-    let (input_text, cursor_at) = input_rows(&app.input, app.cursor, area.width as usize);
+    let (input_text, cursor_at) = input_rows(
+        &app.composer.input,
+        app.composer.cursor,
+        area.width as usize,
+    );
     let input_lines = input_text.len().clamp(1, INPUT_ROWS) as u16;
     // The question and, on its own line so a long command cannot push it out of sight, what each key does.
     let permission_height = if app.permission.is_some() { 4 } else { 0 };
@@ -1063,9 +1067,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
-    } else if app.busy {
+    } else if app.busy() {
         " working · Enter adds to the turn · Tab sends after it · Esc stops "
-    } else if app.pastes.shown_in(&app.input) {
+    } else if app.composer.pastes.shown_in(&app.composer.input) {
         " message · paste again to expand "
     } else {
         " message "
@@ -1103,8 +1107,8 @@ pub fn draw(f: &mut Frame, app: &App) {
             main,
             input,
             &menu,
-            app.menu_selected,
-            app.menu_first,
+            app.composer.menu_selected,
+            app.composer.menu_first,
         );
     }
     // A permission question wins over a picker: the picker waits under it.

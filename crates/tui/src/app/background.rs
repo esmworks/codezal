@@ -50,7 +50,7 @@ impl App {
     /// Whether background commands are watched: the turn may start one, one runs, or one's output is open.
     pub(super) fn watching_jobs(&self) -> bool {
         self.session.is_some()
-            && (self.busy || crate::jobs::running(&self.jobs) > 0 || self.job_view().is_some())
+            && (self.busy() || crate::jobs::running(&self.jobs) > 0 || self.job_view().is_some())
     }
 
     /// Each second while something is watched: the open output is read again, and every other second the

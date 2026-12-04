@@ -1,10 +1,15 @@
 # Codezal
 
-A coding agent for the terminal, written in Rust. It runs on your machine, works with the model provider you
+[![Written in Rust](https://img.shields.io/badge/written_in-Rust-B7410E?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![npm](https://img.shields.io/npm/v/@esmworks/codezal?logo=npm&label=npm)](https://www.npmjs.com/package/@esmworks/codezal)
+[![CI](https://github.com/esmworks/codezal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/esmworks/codezal/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+A coding agent for the terminal, **written in Rust**. It runs on your machine, works with the model provider you
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
 terminal interface.
 
-Status: early; 0.1.0 is the first release. The agent, its ACP server, the terminal UI and `codezal exec` work and
+Status: early; 0.2.0 is the latest release. The agent, its ACP server, the terminal UI and `codezal exec` work and
 are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
