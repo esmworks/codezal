@@ -1,7 +1,7 @@
 //! Codezal's terminal UI. It starts `codezal acp` as a child process and talks to it over ACP only.
 //!
 //! Enter sends a message; while a turn runs, Enter adds the message to that turn (steering) and Esc stops it.
-//! Slash commands manage sessions: /new, /sessions, /load, /mode, /model, /help, /quit.
+//! Slash commands manage sessions: /new, /sessions, /resume, /mode, /model, /help, /quit.
 
 mod app;
 mod clipboard;

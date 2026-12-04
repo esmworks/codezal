@@ -14,7 +14,7 @@ pub struct Item {
 const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("new", None, "start a new session"),
     ("sessions", None, "find, open or delete a session"),
-    ("load", Some("<id>"), "open a session by its id"),
+    ("resume", None, "open a session; or /resume <id>"),
     ("model", None, "choose the model; or /model <name>"),
     ("providers", None, "connect a provider or forget its key"),
     (
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_list_closes_once_the_word_ends() {
-        assert!(names("/load 2", &[]).is_empty());
+        assert!(names("/resume 2", &[]).is_empty());
         assert!(names("/usr/bin", &[]).is_empty());
         assert!(names("hello", &[]).is_empty());
     }

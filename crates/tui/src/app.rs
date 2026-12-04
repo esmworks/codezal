@@ -606,9 +606,10 @@ impl App {
                 self.info("new session");
             }
             "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
+            // `/load <id>` is the older name, still taken but no longer listed.
             "/load" | "/resume" => {
                 if arg.is_empty() {
-                    self.error("usage: /load <session id>; /sessions lists them");
+                    self.error("usage: /resume <session id>; /sessions lists them");
                     return;
                 }
                 self.load(arg);

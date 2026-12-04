@@ -137,7 +137,6 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   `~/.codezal/skills/`, `~/.agents/skills/` and `~/.claude/skills/`; the nearest wins when names clash. The model
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
   directly; `disable-model-invocation: true` keeps a skill for that use only.
-- **Long sessions** are summarised when the context passes 80% of the window; the current turn stays as it is.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
