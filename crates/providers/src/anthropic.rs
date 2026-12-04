@@ -56,9 +56,9 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                     }
                 }
             }
-            Item::Summary { text } => push(
+            Item::Summary { .. } => push(
                 "user",
-                json!({"type": "text", "text": format!("Summary of the earlier conversation:\n{text}")}),
+                json!({"type": "text", "text": item.summary_message()}),
             ),
             Item::Reasoning {
                 redacted: Some(data),

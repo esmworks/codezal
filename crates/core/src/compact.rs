@@ -1,9 +1,15 @@
-//! What compaction summarises and what it keeps.
+//! What compaction summarises and what it keeps, and what the summariser is given.
 //!
 //! Compaction keeps the most recent part of the history as it is and replaces everything before it with a
 //! summary. The cut is made by size, not at the last user message: a long run of tool calls after one request is
 //! exactly what fills the context, and cutting at the request would keep all of it. Sizes are estimated from text
 //! length, since no tokenizer is at hand; the estimate only has to be good enough to choose a cut.
+//!
+//! The summariser gets the summarised part as one written-out transcript rather than as a conversation to
+//! continue: a model handed a conversation tends to carry on with the task instead of describing it, and a
+//! transcript needs no tool definitions and cannot break the pairing of calls and results. A summary from an
+//! earlier compaction is not part of the transcript; the summariser is asked to update it, so that what it says
+//! is carried forward rather than condensed again at every compaction.
 
 use std::collections::HashSet;
 
@@ -11,11 +17,8 @@ use codezal_providers::{Item, Part};
 
 /// Tokens counted for a picture; providers charge roughly this for a typical screenshot.
 const IMAGE_TOKENS: usize = 1500;
-/// Longest tool output given to the summariser. Outputs are most of a long history and the summary needs their
-/// gist, not their full text.
-const SUMMARY_RESULT_CHARS: usize = 2000;
 
-fn text_tokens(s: &str) -> usize {
+pub fn text_tokens(s: &str) -> usize {
     s.len().div_ceil(4)
 }
 
@@ -33,7 +36,21 @@ fn parts_tokens(parts: &[Part]) -> usize {
 pub fn estimate(item: &Item) -> usize {
     match item {
         Item::User { content } => parts_tokens(content),
-        Item::Assistant { text } | Item::Summary { text } => text_tokens(text),
+        Item::Assistant { text } => text_tokens(text),
+        Item::Summary {
+            text,
+            request,
+            read_files,
+            changed_files,
+        } => {
+            text_tokens(text)
+                + request.as_deref().map_or(0, text_tokens)
+                + read_files
+                    .iter()
+                    .chain(changed_files)
+                    .map(|f| text_tokens(f) + 1)
+                    .sum::<usize>()
+        }
         Item::ToolCall {
             name, arguments, ..
         } => text_tokens(name) + text_tokens(arguments),
@@ -105,83 +122,389 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
         .or_else(|| (1..start).rev().find(|&i| ok[i]))
 }
 
-/// The summarised items as the summariser gets them: long tool outputs shortened, pictures left out, and the
-/// oldest items dropped when even that is larger than `budget_tokens`. A summary from an earlier compaction is
-/// always kept, since it stands for everything before it.
-pub fn summary_input(items: &[Item], budget_tokens: usize) -> Vec<Item> {
-    let mut out: Vec<Item> = items
+/// The user's text of a message, with pictures named rather than shown.
+fn user_text(content: &[Part]) -> String {
+    content
         .iter()
-        .filter(|i| !matches!(i, Item::Reasoning { .. }))
-        .map(|item| match item {
+        .map(|p| match p {
+            Part::Text { text } => text.as_str(),
+            Part::Image { .. } => "[picture]",
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `text` with its middle left out when it is longer than `head + tail` characters. The end is kept as well as
+/// the start because that is where a command's error or a test's verdict usually is.
+pub fn clip_middle(text: &str, head: usize, tail: usize) -> String {
+    let count = text.chars().count();
+    if count <= head + tail {
+        return text.to_string();
+    }
+    let start_end = text.char_indices().nth(head).map_or(text.len(), |(i, _)| i);
+    let tail_start = if tail == 0 {
+        text.len()
+    } else {
+        text.char_indices()
+            .nth(count - tail)
+            .map_or(text.len(), |(i, _)| i)
+    };
+    format!(
+        "{}\n[… {} characters left out …]\n{}",
+        &text[..start_end],
+        count - head - tail,
+        &text[tail_start..]
+    )
+}
+
+/// How much of an exchange the transcript shows; each level leaves out more, and the last leaves it out whole.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Detail {
+    /// Everything, with long texts, tool inputs and outputs shortened.
+    Full,
+    /// The conversation and the tools used, without tool outputs.
+    NoOutputs,
+    /// Only what the user asked.
+    Requests,
+    Omitted,
+}
+
+impl Detail {
+    fn next(self) -> Detail {
+        match self {
+            Detail::Full => Detail::NoOutputs,
+            Detail::NoOutputs => Detail::Requests,
+            Detail::Requests | Detail::Omitted => Detail::Omitted,
+        }
+    }
+}
+
+/// Writes one exchange (a user message and what followed it) at the given level of detail.
+fn render(items: &[Item], detail: Detail) -> String {
+    let (text_room, input_room, output_room) = match detail {
+        Detail::Full => (4000, 500, 1000),
+        Detail::NoOutputs => (1000, 100, 0),
+        Detail::Requests => (500, 0, 0),
+        Detail::Omitted => return String::new(),
+    };
+    let mut out = String::new();
+    let mut steps = 0;
+    for item in items {
+        let line = match item {
+            Item::User { content } => {
+                format!(
+                    "[user]\n{}",
+                    clip_middle(&user_text(content), text_room, text_room)
+                )
+            }
+            _ if detail == Detail::Requests => {
+                steps += 1;
+                continue;
+            }
+            Item::Assistant { text } => {
+                format!("[assistant]\n{}", clip_middle(text, text_room, text_room))
+            }
+            Item::ToolCall {
+                name, arguments, ..
+            } => format!(
+                "[tool call] {name} {}",
+                clip_middle(arguments, input_room, input_room)
+            ),
             Item::ToolResult {
-                call_id,
                 output,
                 is_error,
                 images,
-            } => Item::ToolResult {
-                call_id: call_id.clone(),
-                output: shorten(output, !images.is_empty()),
-                is_error: *is_error,
-                images: Vec::new(),
-            },
-            // A whole file written or a long edit is as large as a long output.
-            Item::ToolCall {
-                call_id,
-                name,
-                arguments,
-            } if arguments.len() > SUMMARY_RESULT_CHARS => Item::ToolCall {
-                call_id: call_id.clone(),
-                name: name.clone(),
-                arguments: serde_json::json!({
-                    "shortenedForTheSummary": arguments.chars().take(SUMMARY_RESULT_CHARS).collect::<String>()
-                })
-                .to_string(),
-            },
-            Item::User { content } => Item::User {
-                content: content
-                    .iter()
-                    .map(|p| match p {
-                        Part::Image { .. } => Part::Text {
-                            text: "[picture]".into(),
-                        },
-                        other => other.clone(),
-                    })
-                    .collect(),
-            },
-            other => other.clone(),
-        })
-        .collect();
-    let mut total: usize = out.iter().map(estimate).sum();
-    if total <= budget_tokens {
-        return out;
+                ..
+            } => {
+                let label = if *is_error {
+                    "tool error"
+                } else {
+                    "tool result"
+                };
+                if detail == Detail::NoOutputs {
+                    // An error is short and says what went wrong, which matters more than what a read returned.
+                    if *is_error {
+                        format!("[{label}] {}", clip_middle(output, 150, 150))
+                    } else {
+                        format!("[{label} left out]")
+                    }
+                } else {
+                    let pictures = if images.is_empty() { "" } else { "\n[picture]" };
+                    format!(
+                        "[{label}]\n{}{pictures}",
+                        clip_middle(output, output_room, output_room)
+                    )
+                }
+            }
+            Item::Summary { .. } | Item::Reasoning { .. } => continue,
+        };
+        out.push_str(&line);
+        out.push_str("\n\n");
     }
-    let first = usize::from(matches!(out.first(), Some(Item::Summary { .. })));
-    let mut cut = first;
-    while cut < out.len() && total > budget_tokens {
-        total -= estimate(&out[cut]);
-        cut += 1;
+    if steps > 0 {
+        out.push_str(&format!("[{steps} assistant and tool steps left out]\n\n"));
     }
-    let ok = cut_points(&out);
-    while cut < out.len() && !ok[cut] {
-        cut += 1;
-    }
-    out.drain(first..cut);
     out
 }
 
-fn shorten(output: &str, had_images: bool) -> String {
-    let mut s = match output.char_indices().nth(SUMMARY_RESULT_CHARS) {
-        Some((i, _)) => format!(
-            "{}\n[… {} more characters not shown]",
-            &output[..i],
-            output.len() - i
-        ),
-        None => output.to_string(),
-    };
-    if had_images {
-        s.push_str("\n[picture]");
+/// Size from which a long exchange is cut in parts that lose detail separately: one request followed by a
+/// hundred tool calls would otherwise lose every output at once, the newest with the oldest.
+const PART_TOKENS: usize = 8000;
+
+/// The items grouped into exchanges, each starting at a user message (the first may start without one), and
+/// long ones in parts of about `PART_TOKENS`; only the first part of an exchange holds its user message.
+fn exchanges(items: &[Item]) -> Vec<&[Item]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut size = 0;
+    for (i, item) in items.iter().enumerate() {
+        if i > start && (matches!(item, Item::User { .. }) || size >= PART_TOKENS) {
+            out.push(&items[start..i]);
+            start = i;
+            size = 0;
+        }
+        size += estimate(item);
     }
-    s
+    if start < items.len() {
+        out.push(&items[start..]);
+    }
+    out
+}
+
+/// The summarised items written out as a transcript of about `budget_tokens` at most. When the whole of it is
+/// larger, parts lose detail a level at a time, oldest first, and no part loses a second level before every
+/// older one has lost the first: what happened long ago fades before anything recent does. A part that holds a
+/// user message keeps at least that message, and goes entirely only when everything else has gone and it still
+/// does not fit; the newest part never goes. Summaries and reasoning are not part of it.
+pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
+    let groups = exchanges(items);
+    let mut detail = vec![Detail::Full; groups.len()];
+    let mut texts: Vec<String> = groups.iter().map(|g| render(g, Detail::Full)).collect();
+    let mut total: usize = texts.iter().map(|t| text_tokens(t)).sum();
+    let last = groups.len().saturating_sub(1);
+    let asks = |i: usize| matches!(groups[i].first(), Some(Item::User { .. }));
+    // First requests are spared; only when that is not enough may older ones go too.
+    for spare_requests in [true, false] {
+        let cap = |i: usize| {
+            if i == last || (spare_requests && asks(i)) {
+                Detail::Requests
+            } else {
+                Detail::Omitted
+            }
+        };
+        while total > budget_tokens {
+            // The oldest part among those with the most detail left.
+            let Some(i) = (0..groups.len())
+                .filter(|&i| detail[i] < cap(i))
+                .min_by_key(|&i| (detail[i], i))
+            else {
+                break;
+            };
+            detail[i] = detail[i].next();
+            total -= text_tokens(&texts[i]);
+            texts[i] = render(groups[i], detail[i]);
+            total += text_tokens(&texts[i]);
+        }
+    }
+    // Parts left out are marked where they were, a run of them at a time.
+    let mut out = String::new();
+    let mut omitted = 0;
+    for (d, t) in detail.iter().zip(texts) {
+        if *d == Detail::Omitted {
+            omitted += 1;
+            continue;
+        }
+        if omitted > 0 {
+            out.push_str(&format!(
+                "[{omitted} parts of the conversation left out]\n\n"
+            ));
+            omitted = 0;
+        }
+        out.push_str(&t);
+    }
+    out.trim_end().to_string()
+}
+
+/// About how many tokens a request carries besides the history: the system prompt and the tool definitions.
+pub fn overhead_tokens(system: &str, tools: &[codezal_providers::ToolSpec]) -> usize {
+    text_tokens(system) + serde_json::to_string(tools).map_or(0, |t| text_tokens(&t))
+}
+
+/// The summary an earlier compaction left at the start of the history, if any.
+pub fn previous_summary(items: &[Item]) -> Option<&str> {
+    match items.first() {
+        Some(Item::Summary { text, .. }) => Some(text),
+        _ => None,
+    }
+}
+
+/// The request still being worked on when the history is cut at `split` inside its turn, word for word: the
+/// last user message before the cut, or, when there is none because an earlier cut in the same turn already
+/// took it, the request the summary at the start carries. The kept part otherwise starts in the middle of the
+/// work for that request, which would survive only as the summariser retold it.
+///
+/// `None` when that turn is over: the kept part holds a user message (a newer request, or a message added while
+/// the turn ran), or the history ends with an answer rather than a tool call or result, as it does between
+/// turns. An answered request carried as in progress would have the model do it again.
+pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
+    let kept = items.get(split..).filter(|k| !k.is_empty())?;
+    if kept.iter().any(|i| matches!(i, Item::User { .. }))
+        || matches!(items.last(), Some(Item::Assistant { .. }))
+    {
+        return None;
+    }
+    items[..split].iter().rev().find_map(|item| match item {
+        Item::User { content } => Some(clip_middle(&user_text(content), 3000, 1000)),
+        Item::Summary { request, .. } => request.clone(),
+        _ => None,
+    })
+}
+
+/// Whether the items before a cut hold anything besides an earlier summary; summarising only that summary
+/// would free nothing.
+pub fn anything_to_summarise(summarised: &[Item]) -> bool {
+    summarised
+        .iter()
+        .any(|i| !matches!(i, Item::Summary { .. } | Item::Reasoning { .. }))
+}
+
+/// Entries each file list keeps at most; the files touched longest ago go first.
+const MAX_FILES: usize = 100;
+/// Tools whose `path` argument names a file they read, and ones whose `path` names a file they change.
+const READING_TOOLS: [&str; 1] = ["read"];
+const CHANGING_TOOLS: [&str; 2] = ["write", "edit"];
+
+/// The files read and the files changed over the session up to the end of `items`: the lists of the summary at
+/// its start, if any, followed by the paths of the reads, writes and edits among the items that succeeded. Each
+/// list is ordered by when a file was last touched, oldest first, and a changed file is not listed as read.
+pub fn files_touched(items: &[Item]) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut changed) = match items.first() {
+        Some(Item::Summary {
+            read_files,
+            changed_files,
+            ..
+        }) => (read_files.clone(), changed_files.clone()),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let failed: HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResult {
+                call_id,
+                is_error: true,
+                ..
+            } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let answered: HashSet<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResult { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let touch = |list: &mut Vec<String>, path: &str| {
+        list.retain(|p| p != path);
+        list.push(path.to_string());
+    };
+    for item in items {
+        let Item::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } = item
+        else {
+            continue;
+        };
+        if failed.contains(call_id.as_str()) || !answered.contains(call_id.as_str()) {
+            continue;
+        }
+        let Some(path) = serde_json::from_str::<serde_json::Value>(arguments)
+            .ok()
+            .and_then(|v| v.get("path")?.as_str().map(str::to_string))
+            .filter(|p| !p.trim().is_empty())
+        else {
+            continue;
+        };
+        if READING_TOOLS.contains(&name.as_str()) {
+            touch(&mut read, &path);
+        } else if CHANGING_TOOLS.contains(&name.as_str()) {
+            touch(&mut changed, &path);
+        }
+    }
+    read.retain(|p| !changed.contains(p));
+    for list in [&mut read, &mut changed] {
+        let extra = list.len().saturating_sub(MAX_FILES);
+        list.drain(..extra);
+    }
+    (read, changed)
+}
+
+/// The instructions for the summariser's system prompt.
+pub const SUMMARISER_SYSTEM: &str = "You turn transcripts of coding sessions into working notes for the \
+assistant that will continue the session with nothing but those notes. Reply with the notes only. Do not \
+answer the user, carry on with the task, or call tools.";
+
+const NOTES_FORMAT: &str = "Write the notes under these headings, in this order, as short bullet points; leave a \
+heading out when there is nothing under it:
+
+## Task
+What the user wants overall, in their terms.
+
+## Requirements
+Constraints, preferences and corrections the user gave. Keep their exact words where wording matters.
+
+## Decisions
+What was decided and why, including approaches tried and given up.
+
+## State of the work
+- Finished: what is done and works.
+- Underway: what is half done, and where it stands.
+- Stuck: failures, errors and open questions.
+
+## Next steps
+In order, the first one being what to do right away.
+
+## Files
+The files that matter for what is left, each with a few words on why. Not every file that was opened.
+
+## Details to keep
+Anything else the work cannot go on without: exact commands, error messages, identifiers, values, URLs, and \
+the state of version control (uncommitted changes, branches, what was pushed).
+
+Rules: keep paths, names, error messages and numbers exactly as they appear. Copy any request of the user that \
+is not yet answered word for word. Leave out project instructions and environment details, which the assistant \
+gets again anyway. Do not mention that this is a summary.";
+
+/// The one message the summariser gets: the earlier notes if any, the transcript, and what to do with them.
+/// `focus` is what the user asked the notes to concentrate on, when they asked for the compaction.
+pub fn summary_request(previous: Option<&str>, transcript: &str, focus: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(previous) = previous {
+        out.push_str("<earlier-notes>\n");
+        out.push_str(previous.trim());
+        out.push_str("\n</earlier-notes>\n\n");
+    }
+    out.push_str("<transcript>\n");
+    out.push_str(transcript);
+    out.push_str("\n</transcript>\n\n");
+    if previous.is_some() {
+        out.push_str(
+            "The earlier notes cover the session before this transcript. Write one new set of notes that \
+covers both: keep what still holds, add what the transcript adds, move work that is now done to Finished, \
+replace the next steps, and drop what no longer matters. Where they disagree, the transcript is newer and \
+wins.\n\n",
+        );
+    } else {
+        out.push_str("Write notes on this session.\n\n");
+    }
+    out.push_str(NOTES_FORMAT);
+    if let Some(focus) = focus.map(str::trim).filter(|f| !f.is_empty()) {
+        out.push_str("\n\nThe user asked the notes to concentrate on this: ");
+        out.push_str(focus);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -271,38 +594,251 @@ mod tests {
     }
 
     #[test]
-    fn summary_input_shortens_outputs_and_drops_the_oldest_when_too_big() {
+    fn clipping_keeps_both_ends_and_respects_characters() {
+        let text = format!("{}MIDDLE{}", "ğ".repeat(10), "ü".repeat(10));
+        let out = clip_middle(&text, 10, 10);
+        assert!(
+            out.starts_with(&"ğ".repeat(10)) && out.ends_with(&"ü".repeat(10)),
+            "{out}"
+        );
+        assert!(out.contains("6 characters left out"), "{out}");
+        assert_eq!(clip_middle("short", 3, 3), "short");
+        assert!(clip_middle("abcdefgh", 2, 0).starts_with("ab\n"));
+    }
+
+    #[test]
+    fn the_transcript_shows_every_kind_of_item_and_leaves_out_summaries_and_reasoning() {
+        let items = vec![
+            Item::summary("old notes"),
+            Item::User {
+                content: vec![
+                    Part::Text {
+                        text: "fix the build".into(),
+                    },
+                    Part::Image {
+                        mime_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    },
+                ],
+            },
+            Item::Reasoning {
+                text: "secret thoughts".into(),
+                signature: None,
+                redacted: None,
+            },
+            Item::Assistant {
+                text: "looking".into(),
+            },
+            Item::ToolCall {
+                call_id: "a".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"cargo build"}"#.into(),
+            },
+            Item::ToolResult {
+                call_id: "a".into(),
+                output: format!("{}error[E0308]: mismatched types", "warning\n".repeat(1000)),
+                is_error: true,
+                images: Vec::new(),
+            },
+        ];
+        let t = transcript(&items, 1_000_000);
+        assert!(
+            !t.contains("old notes") && !t.contains("secret thoughts"),
+            "{t}"
+        );
+        assert!(t.contains("[user]\nfix the build\n[picture]"), "{t}");
+        assert!(
+            t.contains("[tool call] bash {\"command\":\"cargo build\"}"),
+            "{t}"
+        );
+        // The error at the end of a long output survives the clipping.
+        assert!(
+            t.contains("[tool error]") && t.ends_with("mismatched types"),
+            "{t}"
+        );
+        assert!(t.len() < 3000, "{}", t.len());
+    }
+
+    #[test]
+    fn the_transcript_fades_old_exchanges_first_and_keeps_the_newest_request() {
+        let mut items = Vec::new();
+        for n in 0..6 {
+            items.push(user(&format!("request {n}")));
+            items.push(Item::Assistant {
+                text: format!("answer {n}"),
+            });
+            items.push(call(&format!("c{n}")));
+            items.push(result(&format!("c{n}"), 3000));
+        }
+        let full = transcript(&items, 1_000_000);
+        assert!(!full.contains("left out]"), "{full}");
+
+        // Room for a little less than everything: the oldest outputs go first, the newest stay whole.
+        let t = transcript(&items, text_tokens(&full) - 200);
+        assert!(t.contains("request 0\n\n[assistant]\nanswer 0\n\n[tool call] read {}\n\n[tool result left out]"), "{t}");
+        assert!(t.ends_with(&"x".repeat(1000)), "{t}");
+
+        // Every older exchange gives up its outputs before any loses its answers.
+        let t = transcript(&items, 300);
+        assert!(!t.contains(&"x".repeat(100)), "{t}");
+        assert!(t.contains("answer 5"), "{t}");
+
+        // Short of room, every request stays after all else has gone.
+        let t = transcript(&items, 92);
+        assert!((0..6).all(|n| t.contains(&format!("request {n}"))), "{t}");
+        assert!(!t.contains("answer"), "{t}");
+
+        // With almost no room, old requests go too, oldest first, and the newest one is still there.
+        let t = transcript(&items, 5);
+        assert!(
+            t.starts_with("[5 parts of the conversation left out]"),
+            "{t}"
+        );
+        assert!(t.contains("request 5") && !t.contains("request 4"), "{t}");
+        assert!(t.contains("[3 assistant and tool steps left out]"), "{t}");
+    }
+
+    #[test]
+    fn carries_the_request_whose_work_is_cut_in_two() {
+        let items = vec![
+            user("first"),
+            Item::Assistant {
+                text: "done".into(),
+            },
+            user("second"),
+            call("a"),
+            result("a", 10),
+        ];
+        // Cut at the call or its answer: the second request's work goes on in the kept part.
+        assert_eq!(request_in_progress(&items, 3).as_deref(), Some("second"));
+        assert_eq!(request_in_progress(&items, 4).as_deref(), Some("second"));
+        // A newer request in the kept part means the one before the cut was answered, at the cut or after it.
+        assert_eq!(request_in_progress(&items, 2), None);
+        assert_eq!(request_in_progress(&items, 1), None);
+        // Nothing kept, or no request before the cut.
+        assert_eq!(request_in_progress(&items, 5), None);
+        assert_eq!(request_in_progress(&items[3..], 1), None);
+        // Between turns the history ends with the answer: the turn is over even with only its end kept.
+        let mut answered = items.clone();
+        answered.push(Item::Assistant {
+            text: "all done".into(),
+        });
+        assert_eq!(request_in_progress(&answered, 5), None);
+
+        // A second cut in the same turn finds no user message before it; the first cut's summary has the request.
+        let after_first_cut = vec![
+            Item::Summary {
+                text: "notes".into(),
+                request: Some("second".into()),
+                read_files: Vec::new(),
+                changed_files: Vec::new(),
+            },
+            call("a"),
+            result("a", 10),
+            call("b"),
+            result("b", 10),
+        ];
+        assert_eq!(
+            request_in_progress(&after_first_cut, 3).as_deref(),
+            Some("second")
+        );
+        // Once the user writes again, the old request is no longer the one in progress.
+        let mut next_turn = after_first_cut.clone();
+        next_turn.push(user("third"));
+        assert_eq!(request_in_progress(&next_turn, 5), None);
+        assert!(!anything_to_summarise(&after_first_cut[..1]));
+        assert!(anything_to_summarise(&after_first_cut[..2]));
+    }
+
+    #[test]
+    fn a_long_turn_fades_in_parts_oldest_first() {
+        let mut items = vec![user("one long request")];
+        for n in 0..30 {
+            items.push(call(&format!("c{n}")));
+            items.push(result(&format!("c{n}"), 3000));
+        }
+        let t = transcript(&items, 6000);
+        // The newest outputs are still there while the oldest are gone, and the request survives.
+        assert!(t.contains("one long request"), "{t}");
+        assert!(t.ends_with(&"x".repeat(1000)), "{t}");
+        assert!(t.contains("[tool result left out]"), "{t}");
+
+        // So tight that whole parts go: the request's part stays, the steps after it go, where they were.
+        let t = transcript(&items, 30);
+        assert!(t.starts_with("[user]\none long request"), "{t}");
+        assert!(t.contains("parts of the conversation left out]"), "{t}");
+        assert!(t.ends_with("steps left out]"), "{t}");
+    }
+
+    #[test]
+    fn file_lists_carry_over_and_count_only_calls_that_worked() {
+        let tool = |id: &str, name: &str, path: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({ "path": path }).to_string(),
+        };
+        let failed = |id: &str| Item::ToolResult {
+            call_id: id.into(),
+            output: "no such file".into(),
+            is_error: true,
+            images: Vec::new(),
+        };
         let items = vec![
             Item::Summary {
-                text: "before".into(),
+                text: "notes".into(),
+                request: None,
+                read_files: vec!["old.rs".into(), "lib.rs".into()],
+                changed_files: vec!["done.rs".into()],
             },
-            user("first"),
-            call("a"),
-            result("a", 100_000),
-            user("second"),
+            tool("1", "read", "a.rs"),
+            result("1", 5),
+            tool("2", "edit", "lib.rs"),
+            result("2", 5),
+            tool("3", "read", "missing.rs"),
+            failed("3"),
+            tool("4", "bash", "ignored"),
+            result("4", 5),
+            tool("5", "write", "done.rs"),
+            result("5", 5),
+            tool("6", "read", "old.rs"),
+            result("6", 5),
+            // Never answered, for example cut off by a cancel.
+            tool("7", "write", "half.rs"),
         ];
-        let out = summary_input(&items, 1_000_000);
-        let Item::ToolResult { output, .. } = &out[3] else {
-            panic!()
-        };
-        assert!(output.len() < 2200 && output.contains("more characters not shown"));
+        let (read, changed) = files_touched(&items);
+        // `lib.rs` was changed, so it is no longer only read; touching a file again moves it to the end.
+        assert_eq!(read, ["a.rs", "old.rs"]);
+        assert_eq!(changed, ["lib.rs", "done.rs"]);
 
-        let long_call = vec![Item::ToolCall {
-            call_id: "w".into(),
-            name: "write".into(),
-            arguments: format!("{{\"content\":\"{}\"}}", "y".repeat(50_000)),
-        }];
-        let Item::ToolCall { arguments, .. } = &summary_input(&long_call, 1_000_000)[0] else {
-            panic!()
-        };
-        assert!(arguments.len() < 2200, "{}", arguments.len());
-        assert!(serde_json::from_str::<serde_json::Value>(arguments).is_ok());
+        let mut many = Vec::new();
+        for n in 0..(MAX_FILES + 5) {
+            many.push(tool(&n.to_string(), "read", &format!("f{n}")));
+            many.push(result(&n.to_string(), 1));
+        }
+        let (read, _) = files_touched(&many);
+        assert_eq!(read.len(), MAX_FILES);
+        assert_eq!(read[0], "f5");
+    }
 
-        let out = summary_input(&items, 10);
-        assert!(matches!(out[0], Item::Summary { .. }), "{out:?}");
+    #[test]
+    fn the_request_updates_earlier_notes_and_adds_the_focus() {
+        let first = summary_request(None, "T", None);
         assert!(
-            !out.iter().any(|i| matches!(i, Item::ToolResult { .. })),
-            "{out:?}"
+            first.contains("<transcript>\nT\n</transcript>") && first.contains("## Next steps")
         );
+        assert!(!first.contains("earlier-notes") && !first.contains("concentrate"));
+
+        let update = summary_request(Some("old"), "T", Some(" the parser "));
+        assert!(
+            update.starts_with("<earlier-notes>\nold\n</earlier-notes>"),
+            "{update}"
+        );
+        assert!(
+            update.contains("covers both") && update.ends_with("concentrate on this: the parser")
+        );
+        assert!(!summary_request(None, "T", Some("  ")).contains("concentrate"));
+
+        assert_eq!(previous_summary(&[Item::summary("s")]), Some("s"));
+        assert_eq!(previous_summary(&[user("u")]), None);
     }
 }

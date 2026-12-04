@@ -98,9 +98,9 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
             }
             // Only Anthropic takes reasoning back; leaving it out keeps the assistant message whole.
             Item::Reasoning { .. } => {}
-            Item::Summary { text } => {
+            Item::Summary { .. } => {
                 flush(&mut out, &mut pending_assistant);
-                out.push(json!({"role": "user", "content": format!("Summary of the earlier conversation:\n{text}")}));
+                out.push(json!({"role": "user", "content": item.summary_message()}));
             }
         }
     }

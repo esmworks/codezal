@@ -60,8 +60,15 @@ pub struct State {
     pub allowed_commands: Vec<Rule>,
     /// Folders outside the working one the user allowed for the rest of the session.
     pub allowed_folders: Vec<PathBuf>,
-    /// Tokens of the last model call (input plus output), which is what the next call starts from.
+    /// Tokens of the last model call (input plus output), which is what the next call starts from; 0 when no
+    /// call has been made since the session was opened or compacted.
     pub context_tokens: u64,
+    /// How many items of the history `context_tokens` covers; items after them (tool results, mostly) are not
+    /// counted by any call yet.
+    pub context_len: usize,
+    /// Set by a compaction and cleared by the next answer: until a call has measured the new history, the
+    /// estimate alone does not start another one.
+    pub compacted: bool,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
 }
@@ -206,14 +213,43 @@ pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
-/// Most of the newest history compaction keeps as it is; the rest is summarised.
-const KEEP_RECENT_TOKENS: u64 = 20_000;
-/// Summary requests sent before compaction gives up, each with half the history of the one before.
-const SUMMARY_ATTEMPTS: u32 = 3;
+/// The room the summary request's transcript gets at each attempt, in percent of the first: a request refused
+/// as too long is sent again a little shorter each time, so that as much detail as fits survives.
+const SUMMARY_ROOM_PERCENT: [usize; 4] = [100, 70, 50, 35];
+/// Longest summary asked for; notes much longer than this would take back the room compaction freed.
+const SUMMARY_MAX_TOKENS: u32 = 16_384;
 
-const COMPACT_PROMPT: &str = "Summarise the conversation so far for yourself, so that work can continue from the \
-summary alone. Keep: the user's goals and constraints, decisions made and why, files and commands involved, what \
-was done, what failed, and what is still open. Be specific and concise; do not call tools.";
+/// Why a compaction runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Why<'a> {
+    /// Checked before every model call; runs only when the context is full enough.
+    Full,
+    /// The provider refused a request as too long.
+    TooLong,
+    /// The user asked, with what the summary should concentrate on.
+    Asked { focus: Option<&'a str> },
+}
+
+/// What a compaction did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Compacted {
+    /// The history was replaced by a summary; estimated tokens before and after.
+    Done {
+        before: usize,
+        after: usize,
+    },
+    /// The context is not full enough to compact on its own.
+    NotNeeded,
+    /// There is no place to cut, for example a history of one message.
+    NothingToCut,
+    Failed(String),
+}
+
+impl Compacted {
+    fn done(&self) -> bool {
+        matches!(self, Compacted::Done { .. })
+    }
+}
 
 enum StreamEnd {
     Done(Option<FinishReason>),
@@ -248,6 +284,8 @@ impl Session {
                 allowed_commands: Vec::new(),
                 allowed_folders: Vec::new(),
                 context_tokens: 0,
+                context_len: 0,
+                compacted: false,
                 nested_instructions: HashSet::new(),
             }),
             registry: StdMutex::new(Registry::builtin()),
@@ -390,16 +428,80 @@ impl Session {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
         let mut parts = blocks_to_parts(&blocks);
-        let result = match self.expand_skill_command(eng, &mut parts) {
-            Err(e) => Err(e),
-            Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
-            Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+        let result = if let Some(focus) = self.compact_command(&parts) {
+            self.compact_on_request(eng, client, &cancel, focus.as_deref())
+                .await
+        } else {
+            match self.expand_skill_command(eng, &mut parts) {
+                Err(e) => Err(e),
+                Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
+                Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+            }
         };
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
         rx.close();
         while rx.try_recv().is_ok() {}
         result
+    }
+
+    /// The focus of a `/compact [focus]` message, `Some(None)` for a bare `/compact`; `None` for any other
+    /// message. A subagent's task is never taken as the command: it comes from a model, not from the user.
+    fn compact_command(&self, parts: &[Part]) -> Option<Option<String>> {
+        if self.parent.is_some() || parts.len() != 1 {
+            return None;
+        }
+        let Some(Part::Text { text }) = parts.first() else {
+            return None;
+        };
+        let rest = text.trim().strip_prefix("/compact")?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let focus = rest.trim();
+        Some((!focus.is_empty()).then(|| focus.to_string()))
+    }
+
+    /// Compacts because the user asked, and answers with what it did. Nothing goes into the history, so the
+    /// request does not take the room it frees.
+    async fn compact_on_request(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        cancel: &CancellationToken,
+        focus: Option<&str>,
+    ) -> Result<PromptResponse, RpcError> {
+        let model_override = self.state.lock().await.model.clone();
+        let (provider, model) = eng.resolve(model_override.as_deref())?;
+        let outcome = self
+            .compact(eng, client, &provider, &model, cancel, Why::Asked { focus })
+            .await;
+        if cancel.is_cancelled() {
+            return Ok(PromptResponse {
+                stop_reason: StopReason::Cancelled,
+                usage: None,
+            });
+        }
+        let text = match outcome {
+            Compacted::Done { before, after } => {
+                format!("Conversation compacted: about {before} → {after} tokens.")
+            }
+            Compacted::NotNeeded | Compacted::NothingToCut => {
+                "There is nothing to compact yet.".to_string()
+            }
+            Compacted::Failed(e) => format!("Compaction failed: {e}"),
+        };
+        self.notify(
+            client,
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::text(text),
+                message_id: None,
+            },
+        );
+        Ok(PromptResponse {
+            stop_reason: StopReason::EndTurn,
+            usage: None,
+        })
     }
 
     /// Replaces a `/skill:<name>` message with the skill's text; see [`crate::prompt::expand_skill_command`].
@@ -486,7 +588,7 @@ impl Session {
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
-            self.compact(eng, client, &provider, &model, cancel, false)
+            self.compact(eng, client, &provider, &model, cancel, Why::Full)
                 .await;
 
             let registry = self.registry();
@@ -508,8 +610,9 @@ impl Session {
                 Err(e) if e.is_context_overflow() && !compacted_for_overflow => {
                     compacted_for_overflow = true;
                     if self
-                        .compact(eng, client, &provider, &model, cancel, true)
+                        .compact(eng, client, &provider, &model, cancel, Why::TooLong)
                         .await
+                        .done()
                     {
                         continue;
                     }
@@ -540,6 +643,8 @@ impl Session {
             };
             let mut calls: Vec<ToolCallItem> = Vec::new();
             let mut stream_error = None;
+            // Whether this call reported its usage; `usage` is the whole turn's and says nothing about it.
+            let mut measured = false;
             let end = loop {
                 tokio::select! {
                     biased;
@@ -576,7 +681,13 @@ impl Session {
                                 *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
                             }
                             usage.total_tokens = usage.input_tokens + usage.output_tokens;
-                            self.state.lock().await.context_tokens = input_tokens + output_tokens;
+                            measured = true;
+                            {
+                                let mut st = self.state.lock().await;
+                                st.context_tokens = input_tokens + output_tokens;
+                                st.context_len = st.items.len();
+                                st.compacted = false;
+                            }
                             self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window });
                         }
                         Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
@@ -609,8 +720,9 @@ impl Session {
                         {
                             compacted_for_overflow = true;
                             if self
-                                .compact(eng, client, &provider, &model, cancel, true)
+                                .compact(eng, client, &provider, &model, cancel, Why::TooLong)
                                 .await
+                                .done()
                             {
                                 continue;
                             }
@@ -623,6 +735,16 @@ impl Session {
                     stripped_reasoning = false;
                     flush(&mut body, &mut segment);
                     self.push(eng, body).await;
+                    {
+                        let mut st = self.state.lock().await;
+                        // The answer is counted in the call's output tokens; only what comes after it is
+                        // estimated.
+                        if measured {
+                            st.context_len = st.items.len();
+                        }
+                        // Cleared here as well as at a usage report, for providers that send none.
+                        st.compacted = false;
+                    }
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
                             self.inject(eng, s).await;
@@ -978,10 +1100,8 @@ impl Session {
         }
     }
 
-    /// Replaces older history with a summary once the context passes 80% of the window. The current turn's
-    /// items (from the last user message on) stay as they are.
-    /// Summarises the older part of the history once the last call used 80% of the context window, or at once
-    /// with `force` (the provider refused a request as too long). Returns whether the history was shortened.
+    /// Summarises the older part of the history: on its own once the context passes the window minus the
+    /// configured reserve, at once when the provider refused a request as too long or the user asked.
     async fn compact(
         &self,
         eng: &Arc<Engine>,
@@ -989,63 +1109,104 @@ impl Session {
         provider: &Arc<dyn codezal_providers::Provider>,
         model: &str,
         cancel: &CancellationToken,
-        force: bool,
-    ) -> bool {
-        let (items, tokens) = {
+        why: Why<'_>,
+    ) -> Compacted {
+        let focus = match why {
+            Why::Asked { focus } => focus,
+            Why::Full | Why::TooLong => None,
+        };
+        // What every request carries besides the history. The check before each call needs it only where no call
+        // has measured the context yet, and building the system prompt reads files, so it is not worked out for
+        // nothing.
+        let unmeasured = self.state.lock().await.context_tokens == 0;
+        let overhead = (unmeasured || why != Why::Full).then(|| self.overhead(eng));
+        let (items, due) = {
             let st = self.state.lock().await;
-            (st.items.clone(), st.context_tokens)
+            (
+                st.items.clone(),
+                compaction_due(
+                    &st,
+                    &eng.config.compaction,
+                    eng.config.context_window,
+                    overhead.unwrap_or(0),
+                ),
+            )
         };
-        let window = eng.config.context_window;
-        if !force && tokens * 10 < window * 8 {
-            return false;
+        if why == Why::Full && !due {
+            return Compacted::NotNeeded;
         }
-        let keep = (window / 5).min(KEEP_RECENT_TOKENS) as usize;
-        let Some(split) = crate::compact::split_point(&items, keep) else {
-            return false;
+        let overhead = overhead.unwrap_or_else(|| self.overhead(eng));
+        let window = eng.config.context_window;
+        let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
+        let Some(split) = crate::compact::split_point(&items, keep)
+            .filter(|&split| crate::compact::anything_to_summarise(&items[..split]))
+        else {
+            return Compacted::NothingToCut;
         };
-        // The summary request carries the summarised part, which can itself be too long when the configured
-        // window is larger than the model's real one; then it is sent again with half the room, a few times.
-        let mut budget = (window as usize) * 6 / 10;
-        let mut attempts = 0;
-        let summary = loop {
-            attempts += 1;
-            let mut old = crate::compact::summary_input(&items[..split], budget);
-            old.push(Item::user_text(COMPACT_PROMPT));
+        let before: usize = overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
+        let previous = crate::compact::previous_summary(&items[..split]);
+        let request = crate::compact::request_in_progress(&items, split);
+        // The transcript can itself be too long when the configured window is larger than the model's real one;
+        // then it is sent again with less room, each time shortened further.
+        let room = ((window as usize) * 6 / 10)
+            .saturating_sub(previous.map_or(0, crate::compact::text_tokens));
+        let mut attempt = 0;
+        let notes = loop {
+            let budget = room * SUMMARY_ROOM_PERCENT[attempt] / 100;
+            attempt += 1;
+            let transcript = crate::compact::transcript(&items[..split], budget);
             let req = ModelRequest {
                 model: model.into(),
-                system: "You write summaries of coding sessions.".into(),
-                items: old,
-                // The history may hold tool calls; some APIs reject those without the tool definitions.
-                tools: self.registry().specs(),
-                max_tokens: 4096,
+                system: crate::compact::SUMMARISER_SYSTEM.into(),
+                items: vec![Item::user_text(crate::compact::summary_request(
+                    previous,
+                    &transcript,
+                    focus,
+                ))],
+                tools: Vec::new(),
+                max_tokens: eng.config.max_output_tokens.min(SUMMARY_MAX_TOKENS),
                 cache_key: Some(self.id.clone()),
                 effort: None,
             };
             let summary = tokio::select! {
                 s = collect_text(provider.as_ref(), &req) => s,
-                _ = cancel.cancelled() => return false,
+                _ = cancel.cancelled() => return Compacted::Failed("cancelled".into()),
             };
             match summary {
-                Ok(s) if !s.trim().is_empty() => break s,
-                Ok(_) => return false,
-                Err(e) if e.is_context_overflow() && attempts < SUMMARY_ATTEMPTS => {
+                // Notes cut off by the length limit lose their last sections, the next steps among them.
+                Ok((_, Some(FinishReason::Length))) => {
+                    return Compacted::Failed("the summary was cut off at its length limit".into())
+                }
+                Ok((s, _)) if !s.trim().is_empty() => break s,
+                Ok(_) => return Compacted::Failed("the summary came back empty".into()),
+                Err(e) if e.is_context_overflow() && attempt < SUMMARY_ROOM_PERCENT.len() => {
                     tracing::warn!(
                         "the summary request was too long; retrying with less of the history"
                     );
-                    budget /= 2;
                 }
                 Err(e) => {
                     tracing::warn!("compaction failed: {e}");
-                    return false;
+                    return Compacted::Failed(e.to_string());
                 }
             }
         };
-        let mut new_items = vec![Item::Summary { text: summary }];
+        let (read_files, changed_files) = crate::compact::files_touched(&items[..split]);
+        let mut new_items = vec![Item::Summary {
+            text: notes.trim().to_string(),
+            request,
+            read_files,
+            changed_files,
+        }];
         new_items.extend(crate::compact::without_reasoning(&items[split..]));
         if let Err(e) = eng.store.rewrite(&self.id, &new_items) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
-            return false;
+            return Compacted::Failed(format!("cannot write the session file: {e:#}"));
         }
+        let after: usize = overhead
+            + new_items
+                .iter()
+                .map(crate::compact::estimate)
+                .sum::<usize>();
         let mut st = self.state.lock().await;
         // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
         let start = items.len().min(st.items.len());
@@ -1053,15 +1214,35 @@ impl Session {
         st.items = new_items;
         st.items.extend(extra);
         st.context_tokens = 0;
+        st.context_len = 0;
+        st.compacted = true;
         drop(st);
+        // The client's context meter would otherwise show the old size until the next call.
         self.notify(
             client,
-            SessionUpdate::AgentThoughtChunk {
-                content: ContentBlock::text("[Earlier conversation summarised to free context]"),
-                message_id: None,
+            SessionUpdate::UsageUpdate {
+                used: after as u64,
+                size: eng.config.context_window,
             },
         );
-        true
+        // One the user asked for is reported by the caller, as the answer to the request.
+        if !matches!(why, Why::Asked { .. }) {
+            self.notify(
+                client,
+                SessionUpdate::AgentThoughtChunk {
+                    content: ContentBlock::text(format!(
+                        "[Earlier conversation summarised to free context: about {before} → {after} tokens]"
+                    )),
+                    message_id: None,
+                },
+            );
+        }
+        Compacted::Done { before, after }
+    }
+
+    /// About how many tokens a request carries besides the history: the system prompt and tool definitions.
+    fn overhead(&self, eng: &Engine) -> usize {
+        crate::compact::overhead_tokens(&self.system_prompt(eng), &self.registry().specs())
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
@@ -1126,20 +1307,45 @@ fn provider_error(e: ProviderError) -> RpcError {
     }
 }
 
+/// About how many tokens the next call starts from: what the last call measured, plus an estimate of what was
+/// added after it, which is mostly tool output and can be large. With no measurement (a session just opened or
+/// compacted) the whole history is estimated, with `overhead`: the system prompt and tool definitions, which a
+/// measurement includes.
+fn context_estimate(st: &State, overhead: usize) -> u64 {
+    let (base, from) = if st.context_tokens == 0 {
+        (overhead as u64, 0)
+    } else {
+        (st.context_tokens, st.context_len.min(st.items.len()))
+    };
+    let added: usize = st.items[from..].iter().map(crate::compact::estimate).sum();
+    base + added as u64
+}
+
+/// Whether the context is full enough to compact on its own.
+fn compaction_due(
+    st: &State,
+    c: &crate::config::Compaction,
+    context_window: u64,
+    overhead: usize,
+) -> bool {
+    c.auto && !st.compacted && context_estimate(st, overhead) >= c.threshold(context_window)
+}
+
+/// The text of a model call's answer, and why it ended.
 async fn collect_text(
     provider: &dyn codezal_providers::Provider,
     req: &ModelRequest,
-) -> Result<String, ProviderError> {
+) -> Result<(String, Option<FinishReason>), ProviderError> {
     let mut stream = provider.stream(req).await?;
     let mut text = String::new();
     while let Some(ev) = stream.next().await {
         match ev? {
             ModelEvent::TextDelta(t) => text.push_str(&t),
-            ModelEvent::Finished(_) => break,
+            ModelEvent::Finished(r) => return Ok((text, Some(r))),
             _ => {}
         }
     }
-    Ok(text)
+    Ok((text, None))
 }
 
 #[cfg(test)]
@@ -1178,8 +1384,75 @@ mod tests {
             allowed_commands: vec![],
             allowed_folders: vec![],
             context_tokens: 0,
+            context_len: 0,
+            compacted: false,
             nested_instructions: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn reads_the_compact_command_and_its_focus() {
+        let mut s = Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        );
+        let text = |t: &str| vec![Part::Text { text: t.into() }];
+        assert_eq!(s.compact_command(&text("/compact")), Some(None));
+        assert_eq!(
+            s.compact_command(&text("  /compact  keep the parser plan \n")),
+            Some(Some("keep the parser plan".into()))
+        );
+        assert_eq!(s.compact_command(&text("/compaction please")), None);
+        assert_eq!(s.compact_command(&text("please /compact")), None);
+        let with_picture = vec![
+            Part::Text {
+                text: "/compact".into(),
+            },
+            Part::Image {
+                mime_type: "image/png".into(),
+                data: "AAAA".into(),
+            },
+        ];
+        assert_eq!(s.compact_command(&with_picture), None);
+        s.parent = Some("p".into());
+        assert_eq!(s.compact_command(&text("/compact")), None);
+    }
+
+    #[test]
+    fn compaction_counts_what_came_after_the_last_call() {
+        let c = crate::config::Compaction {
+            auto: true,
+            reserve_tokens: 200,
+            keep_recent_tokens: 100,
+        };
+        let mut st = state();
+        st.items = vec![
+            Item::user_text("x".repeat(400)),
+            Item::user_text("y".repeat(400)),
+        ];
+        // Nothing measured yet: the whole history is estimated (200 tokens), with the system prompt and tools.
+        assert_eq!(context_estimate(&st, 0), 200);
+        assert!(!compaction_due(&st, &c, 1000, 0));
+        assert!(compaction_due(&st, &c, 400, 0));
+        assert_eq!(context_estimate(&st, 650), 850);
+        assert!(compaction_due(&st, &c, 1000, 650));
+
+        // A call measured the first item, system prompt and tools included; a large tool output after it pushes
+        // the context over the line.
+        st.context_tokens = 700;
+        st.context_len = 1;
+        assert_eq!(context_estimate(&st, 650), 800);
+        assert!(compaction_due(&st, &c, 1000, 0));
+
+        // Not again before a call has measured the compacted history, and never with auto off.
+        st.compacted = true;
+        assert!(!compaction_due(&st, &c, 1000, 0));
+        st.compacted = false;
+        let off = crate::config::Compaction { auto: false, ..c };
+        assert!(!compaction_due(&st, &off, 1000, 0));
     }
 
     fn bash(command: &str) -> Request {
