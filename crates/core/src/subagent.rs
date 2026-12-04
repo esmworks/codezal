@@ -361,9 +361,12 @@ impl Session {
         })?)?;
         let mut items = data.items;
         codezal_providers::history::close_dangling_calls(&mut items);
-        Ok(self
+        let child = self
             .make_child(eng, data.id, items, data.title, agent)
-            .await)
+            .await;
+        // Its own total goes on from what it had, as the parent's does when it is loaded.
+        child.state.lock().await.spent = data.spent;
+        Ok(child)
     }
 
     /// Runs a `subagent` call: sets up or finds the subagent, runs its turn and returns its last answer.
@@ -432,7 +435,11 @@ impl Session {
             call_id: c.call_id.clone(),
             lock: self.permission_lock.clone(),
         });
+        let spent_before = child.state.lock().await.spent;
         let result = run_child(&child, eng, &child_client, start, args.prompt).await;
+        // What the subagent's calls cost is the parent's too; a continued subagent adds only this run's.
+        let spent = child.state.lock().await.spent - spent_before;
+        self.add_spent(eng, spent).await;
         let answer = final_answer(&child.state.lock().await.items);
         let footer = footer(&child.id);
         let problem = match result {

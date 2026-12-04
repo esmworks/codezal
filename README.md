@@ -129,6 +129,17 @@ read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over 
 their effort level, with a summary of their reasoning shown; OpenAI's APIs get `reasoning_effort` (`xhigh` and
 `max` become `high`). Left out, each model thinks as much as it does by default.
 
+**What a session costs.** Codezal comes with the prices of the models these providers sell, taken from
+[models.dev](https://models.dev), and adds up what each model call costs, subagents and compaction included; the
+TUI's status line shows the total, and it is kept with the session. Nothing is fetched to do this. `codezal prices
+update` fetches the list anew into `~/.codezal/prices.json`, used from the next start on. A model no list has, or
+one you pay another rate for, is priced in the config, in US dollars per million tokens, by `provider::model` or
+the bare model id; the cache rates are the input rate when left out:
+
+```json
+{ "prices": { "work::claude-sonnet-5-5": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite": 2.5 } } }
+```
+
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 
 ## Behaviour worth knowing
@@ -327,6 +338,8 @@ call of the running turn, one still waiting for a place included, and leaves the
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the
 session is opened), advertised in `agentCapabilities._meta.codezal.instructions`. A
 provider that rejects the key ends the prompt with error `-32000` and `data.reason: "provider_auth"`.
+`usage_update` carries the session's `cost` so far once a model with a known price was used; `session/load` and
+`session/resume` send one before they answer.
 
 ## Development
 

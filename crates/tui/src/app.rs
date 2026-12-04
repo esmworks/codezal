@@ -200,6 +200,8 @@ pub struct App {
     before_plan: Option<String>,
     pub model: String,
     pub context: Option<(u64, u64)>,
+    /// What the session has cost so far, as the agent reports it; none while no model with a known price was used.
+    pub cost: Option<codezal_protocol::Cost>,
     pub selection: Option<Selection>,
     /// List rows the picker had room for when last drawn: what PgUp and PgDn move.
     pub picker_rows: std::cell::Cell<usize>,
@@ -271,6 +273,7 @@ pub async fn run(opts: Options) -> Result<()> {
         modes: Vec::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
+        cost: None,
         selection: None,
         picker_rows: std::cell::Cell::new(8),
         transcript: Default::default(),

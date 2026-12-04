@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use codezal_protocol::{
-    ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest,
-    RpcError, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate, ToolKind, Usage,
+    ContentBlock, Cost, PermissionOption, PermissionOutcome, PromptResponse,
+    RequestPermissionRequest, RpcError, SessionNotification, SessionUpdate, StopReason, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind, Usage,
 };
 use codezal_providers::{
     FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, SearchSupport,
@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
 use crate::convert::{clip, title_from};
 use crate::folders::{self, Folders};
+use crate::prices::Tokens;
 use crate::snapshot::{CaptureError, Snapshots};
 use crate::{Client, Engine};
 
@@ -83,6 +84,9 @@ pub struct State {
     pub nested_instructions: HashSet<PathBuf>,
     /// What the last rewind took away, until the next message: [`Session::redo`] puts it back.
     pub redo: Option<Redo>,
+    /// What the session's model calls have cost, in US dollars, its subagents' included; only calls whose
+    /// model's price is known count.
+    pub spent: f64,
 }
 
 /// The history and files as they were before a rewind.
@@ -424,6 +428,7 @@ impl Session {
                 context_tokens: 0,
                 context_len: 0,
                 compacted: false,
+                spent: 0.0,
                 nested_instructions: HashSet::new(),
                 redo: None,
                 thinking: None,
@@ -815,6 +820,59 @@ impl Session {
         });
     }
 
+    /// Adds what a model call cost to the session's total and the session file, when the model's price is known.
+    pub(crate) async fn charge(
+        &self,
+        eng: &Engine,
+        provider: Option<&str>,
+        model: &str,
+        t: Tokens,
+    ) {
+        if let Some(cost) = eng.prices.cost(provider, model, t) {
+            self.add_spent(eng, cost).await;
+        }
+    }
+
+    /// Adds `usd` to the session's total and writes the new total to the session file.
+    pub(crate) async fn add_spent(&self, eng: &Engine, usd: f64) {
+        if usd <= 0.0 {
+            return;
+        }
+        let total = {
+            let mut st = self.state.lock().await;
+            st.spent += usd;
+            st.spent
+        };
+        if let Err(e) = eng.store.append(&self.id, &[Record::Spent { usd: total }]) {
+            tracing::error!("session {}: cannot write its cost: {e:#}", self.id);
+        }
+    }
+
+    /// The session's cost so far as ACP reports it; none until a call of a priced model was made.
+    pub async fn cost(&self) -> Option<Cost> {
+        let spent = self.state.lock().await.spent;
+        (spent > 0.0).then(|| Cost {
+            amount: spent,
+            currency: "USD".into(),
+        })
+    }
+
+    /// How full the context is and what the session has cost, for a client that opened the session again: the
+    /// context is estimated, as no call has measured it yet.
+    pub async fn usage(&self, eng: &Engine) -> SessionUpdate {
+        let model = self.state.lock().await.model.clone();
+        let overhead = eng
+            .resolve(model.as_deref())
+            .map(|(p, _)| self.overhead(eng, p.as_ref()))
+            .unwrap_or(0);
+        let used = context_estimate(&*self.state.lock().await, overhead);
+        SessionUpdate::UsageUpdate {
+            used,
+            size: eng.config.context_window,
+            cost: self.cost().await,
+        }
+    }
+
     /// Appends items to the history and the session file.
     async fn push(&self, eng: &Engine, items: Vec<Item>) {
         if items.is_empty() {
@@ -1079,6 +1137,7 @@ impl Session {
             }
             let model_override = self.state.lock().await.model.clone();
             let (provider, model) = eng.resolve(model_override.as_deref())?;
+            let provider_id = eng.provider_id(model_override.as_deref());
             self.compact(eng, client, &provider, &model, cancel, Why::Full)
                 .await;
 
@@ -1188,7 +1247,9 @@ impl Session {
                                 st.context_len = st.items.len();
                                 st.compacted = false;
                             }
-                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window });
+                            let tokens = Tokens { input: input_tokens, output: output_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens };
+                            self.charge(eng, provider_id.as_deref(), &model, tokens).await;
+                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window, cost: self.cost().await });
                         }
                         Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
                         Some(Err(e)) => { stream_error = Some(e); break StreamEnd::Done(None); }
@@ -1837,12 +1898,19 @@ impl Session {
                 s = collect_text(provider.as_ref(), &req) => s,
                 _ = cancel.cancelled() => return Compacted::Failed("cancelled".into()),
             };
+            // The summary is paid for whether or not it is used.
+            if let Ok((_, _, tokens)) = &summary {
+                let model_override = self.state.lock().await.model.clone();
+                let provider_id = eng.provider_id(model_override.as_deref());
+                self.charge(eng, provider_id.as_deref(), model, *tokens)
+                    .await;
+            }
             match summary {
                 // Notes cut off by the length limit lose their last sections, the next steps among them.
-                Ok((_, Some(FinishReason::Length))) => {
+                Ok((_, Some(FinishReason::Length), _)) => {
                     return Compacted::Failed("the summary was cut off at its length limit".into())
                 }
-                Ok((s, _)) if !s.trim().is_empty() => break s,
+                Ok((s, _, _)) if !s.trim().is_empty() => break s,
                 Ok(_) => return Compacted::Failed("the summary came back empty".into()),
                 Err(e) if e.is_context_overflow() && attempt < SUMMARY_ROOM_PERCENT.len() => {
                     tracing::warn!(
@@ -1891,6 +1959,7 @@ impl Session {
             SessionUpdate::UsageUpdate {
                 used: after as u64,
                 size: eng.config.context_window,
+                cost: self.cost().await,
             },
         );
         // One the user asked for is reported by the caller, as the answer to the request.
@@ -2037,21 +2106,33 @@ fn compaction_due(
     c.auto && !st.compacted && context_estimate(st, overhead) >= c.threshold(context_window)
 }
 
-/// The text of a model call's answer, and why it ended.
+/// The text of a model call's answer, why it ended, and the tokens it took.
 async fn collect_text(
     provider: &dyn codezal_providers::Provider,
     req: &ModelRequest,
-) -> Result<(String, Option<FinishReason>), ProviderError> {
+) -> Result<(String, Option<FinishReason>, Tokens), ProviderError> {
     let mut stream = provider.stream(req).await?;
     let mut text = String::new();
+    let mut tokens = Tokens::default();
     while let Some(ev) = stream.next().await {
         match ev? {
             ModelEvent::TextDelta(t) => text.push_str(&t),
-            ModelEvent::Finished(r) => return Ok((text, Some(r))),
+            ModelEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+            } => {
+                tokens.input += input_tokens;
+                tokens.output += output_tokens;
+                tokens.cache_read += cache_read_tokens;
+                tokens.cache_write += cache_write_tokens;
+            }
+            ModelEvent::Finished(r) => return Ok((text, Some(r), tokens)),
             _ => {}
         }
     }
-    Ok((text, None))
+    Ok((text, None, tokens))
 }
 
 #[cfg(test)]
@@ -2146,6 +2227,7 @@ mod tests {
             nested_instructions: HashSet::new(),
             redo: None,
             thinking: None,
+            spent: 0.0,
         }
     }
 

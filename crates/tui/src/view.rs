@@ -1155,6 +1155,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(read) = app.cache_read {
         left.push(cache_label(read, app.tokens.0));
     }
+    if let Some(c) = &app.cost {
+        left.push(cost_label(c));
+    }
     if let Some(jobs) = crate::jobs::status_label(&app.jobs) {
         left.push(format!("{jobs} · /jobs"));
     }
@@ -1612,6 +1615,16 @@ fn context_label(used: u64, size: u64) -> String {
         Some(p) => format!("{p}%"),
     };
     format!("context {}/{} {pct}", tokens(used), tokens(size))
+}
+
+/// What the session has cost: cents and below with a third digit, so the first calls of a cheap model do not
+/// read as nothing.
+fn cost_label(c: &codezal_protocol::Cost) -> String {
+    let digits = if c.amount < 1.0 { 3 } else { 2 };
+    match c.currency.as_str() {
+        "USD" => format!("${:.*}", digits, c.amount),
+        other => format!("{:.*} {other}", digits, c.amount),
+    }
 }
 
 /// Tokens read from the prompt cache and their share of all input: how much of each request was not paid for
@@ -2254,6 +2267,21 @@ mod tests {
         assert_eq!(cache_label(64_000, 81_000), "cache 64k 79%");
         assert_eq!(cache_label(0, 5_000), "cache 0 0%");
         assert_eq!(cache_label(10, 0), "cache 10");
+    }
+
+    #[test]
+    fn the_cost_shows_cents_and_below() {
+        let usd = |amount| codezal_protocol::Cost {
+            amount,
+            currency: "USD".into(),
+        };
+        assert_eq!(cost_label(&usd(0.0042)), "$0.004");
+        assert_eq!(cost_label(&usd(12.345)), "$12.35");
+        let eur = codezal_protocol::Cost {
+            amount: 2.0,
+            currency: "EUR".into(),
+        };
+        assert_eq!(cost_label(&eur), "2.00 EUR");
     }
 
     #[test]

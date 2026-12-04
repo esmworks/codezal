@@ -223,7 +223,10 @@ impl App {
                         self.mode = current_mode_id
                     }
                     SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t),
-                    SessionUpdate::UsageUpdate { used, size } => self.context = Some((used, size)),
+                    SessionUpdate::UsageUpdate { used, size, cost } => {
+                        self.context = Some((used, size));
+                        self.cost = cost;
+                    }
                     SessionUpdate::AvailableCommandsUpdate { available_commands } => {
                         self.commands = available_commands
                             .iter()

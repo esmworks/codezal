@@ -13,6 +13,7 @@ pub mod connect;
 pub mod convert;
 pub mod folders;
 pub mod pictures;
+pub mod prices;
 pub mod project_mcp;
 pub mod prompt;
 pub mod server;
@@ -80,6 +81,8 @@ pub struct Engine {
     pub reaper: Option<Arc<Reaper>>,
     /// Environment handed to commands, with secrets removed.
     pub env: Vec<(String, String)>,
+    /// What models cost, read once when the engine starts.
+    pub prices: prices::Prices,
     providers: RwLock<Providers>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
@@ -87,7 +90,9 @@ pub struct Engine {
 impl Engine {
     pub fn new(config: Config, reaper: Option<Arc<Reaper>>) -> anyhow::Result<Arc<Engine>> {
         let store = Store::open(&config.home)?;
+        let prices = prices::Prices::load(&config.home, config.prices.clone());
         Ok(Arc::new(Engine {
+            prices,
             config,
             store,
             http: codezal_providers::http_client(),
@@ -200,6 +205,14 @@ impl Engine {
             )
         })?;
         Ok((make_provider(cfg, self.http.clone()), model))
+    }
+
+    /// The provider a call with the session's model goes to, as [`Engine::resolve`] picks it; for pricing the call.
+    pub fn provider_id(&self, session_model: Option<&str>) -> Option<String> {
+        let model = session_model
+            .map(str::to_string)
+            .or_else(|| self.default_model())?;
+        split_model(&self.qualify_model(&model)).map(|(p, _)| p.to_string())
     }
 
     /// The model new sessions use, naming its provider when one is in use.

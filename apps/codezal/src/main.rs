@@ -45,6 +45,25 @@ enum Command {
         ask: bool,
         prompt: Vec<String>,
     },
+    /// What models cost, which codezal uses to tell what a session has cost.
+    Prices {
+        #[command(subcommand)]
+        command: PricesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PricesCommand {
+    /// Fetch the prices anew from models.dev. codezal comes with a list; the fetched one is used in its place
+    /// from the next start on. Nothing is fetched unless asked for here.
+    Update {
+        /// Where to read the list from: a URL or a file in models.dev's format.
+        #[arg(long, default_value = codezal_core::prices::SOURCE)]
+        from: String,
+        /// Where to write it (default: prices.json in codezal's home).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn init_logging() {
@@ -147,6 +166,20 @@ fn main() -> Result<()> {
                 ask,
                 prompt,
             }) => exec::run(cwd, model, ask, prompt).await,
+            Some(Command::Prices {
+                command: PricesCommand::Update { from, out },
+            }) => {
+                let out = out.unwrap_or_else(|| {
+                    codezal_store::default_home().join(codezal_core::prices::FILE)
+                });
+                let done = codezal_core::prices::update(&from, &out).await?;
+                println!(
+                    "Prices of {} models written to {}.",
+                    done.models,
+                    done.path.display()
+                );
+                Ok(())
+            }
             None => {
                 let home = codezal_store::default_home();
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.

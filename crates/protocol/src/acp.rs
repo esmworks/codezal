@@ -206,6 +206,14 @@ pub struct ToolCallUpdate {
     pub meta: Option<Value>,
 }
 
+/// An amount of money: what a session has cost so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cost {
+    pub amount: f64,
+    /// ISO 4217 code, such as `USD`.
+    pub currency: String,
+}
+
 // ---------- plan ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -265,6 +273,9 @@ pub enum SessionUpdate {
     UsageUpdate {
         used: u64,
         size: u64,
+        /// What the session has cost so far, when the prices of the models it used are known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<Cost>,
     },
     #[serde(other)]
     Unknown,

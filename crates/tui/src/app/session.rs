@@ -97,6 +97,7 @@ impl App {
                 self.session = v["sessionId"].as_str().map(str::to_string);
                 self.title = None;
                 self.context = None;
+                self.cost = None;
                 let wanted = self.model.clone();
                 let wanted_mode = self.mode.clone();
                 self.apply_state(&v);
