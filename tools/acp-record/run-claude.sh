@@ -21,8 +21,11 @@ CLAUDE_BIN="${CLAUDE_BIN:-$(command -v claude)}"
 python3 -I "$HERE/fake_anthropic.py" 0 > "$HERE/port.txt" &
 FAKE=$!
 trap 'kill $FAKE 2>/dev/null; rm -rf "$ISO"' EXIT
-for _ in $(seq 50); do [ -s "$HERE/port.txt" ] && break; sleep 0.1; done
+# A cold Python on a CI machine can take several seconds to start. Without a port every request would go to
+# port 80 and fail as a network error, so stop here instead.
+for _ in $(seq 300); do [ -s "$HERE/port.txt" ] && break; sleep 0.1; done
 PORT=$(cat "$HERE/port.txt")
+[ -n "$PORT" ] || { echo "the fake provider did not start within 30 s" >&2; exit 1; }
 
 env -i PATH="$PATH" \
   HOME="$ISO/home" TMPDIR="$ISO/tmp/" LANG=C.UTF-8 \

@@ -21,8 +21,11 @@ else
 fi
 FAKE=$!
 trap 'kill $FAKE 2>/dev/null; [ -z "${KEEP_ISO:-}" ] && rm -rf "$ISO"' EXIT
-for _ in $(seq 50); do [ -s "$OUT/port.txt" ] && break; sleep 0.1; done
+# A cold Python on a CI machine can take several seconds to start. Without a port every request would go to
+# port 80 and fail as a network error, so stop here instead.
+for _ in $(seq 300); do [ -s "$OUT/port.txt" ] && break; sleep 0.1; done
 PORT=$(cat "$OUT/port.txt")
+[ -n "$PORT" ] || { echo "the fake provider did not start within 30 s" >&2; exit 1; }
 
 if [ "${FAKE_API:-}" = anthropic ]; then
   PROVIDER="{\"providerId\":\"fake\",\"apiType\":\"anthropic\",\"baseUrl\":\"http://127.0.0.1:$PORT\",\"headers\":{\"x-api-key\":\"test-key\"},\"_meta\":{\"model\":\"fake-model\"}}"
