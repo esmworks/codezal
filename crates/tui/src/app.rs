@@ -12,8 +12,9 @@ use codezal_protocol::{
 };
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, MouseEventKind,
+    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use ratatui::layout::{Position, Rect};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -45,6 +46,18 @@ pub enum Entry {
     Info(String),
     Error(String),
 }
+
+/// Text being selected with the mouse, in screen cells: where the drag started and where it is now.
+#[derive(Clone, Copy)]
+pub struct Selection {
+    pub anchor: Position,
+    pub head: Position,
+    /// Set when the button is released after a drag; the next frame copies the cells it covers.
+    pub copy: bool,
+}
+
+/// How long the note that text was copied stays on screen.
+const FLASH: Duration = Duration::from_secs(2);
 
 pub struct Permission {
     pub request: RequestPermissionRequest,
@@ -93,6 +106,13 @@ pub struct App {
     pub mode: String,
     pub model: String,
     pub context: Option<(u64, u64)>,
+    pub selection: Option<Selection>,
+    /// Where the transcript was last drawn, so a drag starts only on it.
+    pub transcript: std::cell::Cell<Rect>,
+    /// Text a frame took from the screen to put on the clipboard.
+    pub copied: std::cell::RefCell<Option<String>>,
+    /// A short note in the input's border, and when it goes away.
+    pub flash: Option<(String, tokio::time::Instant)>,
     listed: Vec<String>,
     quit: bool,
     /// Set when the agent's output ended; the UI then exits and says where the agent's log is.
@@ -101,7 +121,7 @@ pub struct App {
 }
 
 pub const HELP: &str = "Enter send · Ctrl+J new line · Enter during a turn adds to it · Esc stop\n\
-wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output (Shift-drag selects text)\n\
+wheel, PgUp/PgDn scroll · Ctrl+End latest · Ctrl+O show whole tool output · drag to copy text\n\
 /new  new session · /sessions  list sessions · /load <n|id>  open one · /mode ask|full-access · /model <name> · /quit";
 
 pub async fn run(opts: Options) -> Result<()> {
@@ -133,6 +153,10 @@ pub async fn run(opts: Options) -> Result<()> {
         mode: String::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
+        selection: None,
+        transcript: Default::default(),
+        copied: Default::default(),
+        flash: None,
         commands: Vec::new(),
         listed: Vec::new(),
         quit: false,
@@ -157,8 +181,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
-    // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection; most
-    // terminals still select with Shift (or Option) held while dragging.
+    // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection, so the TUI
+    // selects and copies what you drag over itself; most terminals still select with Shift (or Option) held.
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     // Frames are drawn at most every MIN_FRAME. A fast stream sends many small updates; all that arrive between
     // two frames are applied first and drawn once. Keys are drawn at once, so typing never waits for a frame.
@@ -173,7 +197,13 @@ pub async fn run(opts: Options) -> Result<()> {
                 last_draw = Some(tokio::time::Instant::now());
                 dirty = false;
                 urgent = false;
+                let copied = app.copied.get_mut().take();
+                if let Some(text) = copied {
+                    app.copy(&text);
+                    dirty = true;
+                }
             }
+            let flash_end = app.flash.as_ref().map(|(_, end)| *end);
             let wake = due.unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
                 Some(ev) = keys.recv() => {
@@ -201,6 +231,9 @@ pub async fn run(opts: Options) -> Result<()> {
                 Some(d) = done_rx.recv() => app.on_done(d),
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
+                _ = tokio::time::sleep_until(flash_end.unwrap_or(wake)), if flash_end.is_some() => {
+                    app.flash = None;
+                }
             }
             dirty = true;
             if app.quit || app.agent_gone {
@@ -229,6 +262,13 @@ pub async fn run(opts: Options) -> Result<()> {
 
 /// Lines the wheel moves per event. Local macOS terminals send one event per line, already sped up by the
 /// system; elsewhere, and over SSH, an event is one notch.
+/// The cell nearest `at` inside `area`: a drag past the transcript's edge selects up to that edge.
+fn clamp(at: Position, area: Rect) -> Position {
+    let right = (area.x + area.width).saturating_sub(1).max(area.x);
+    let bottom = (area.y + area.height).saturating_sub(1).max(area.y);
+    Position::new(at.x.clamp(area.x, right), at.y.clamp(area.y, bottom))
+}
+
 fn wheel_lines() -> u16 {
     let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
@@ -526,17 +566,47 @@ impl App {
 
     async fn on_term(&mut self, ev: TermEvent) {
         if let TermEvent::Mouse(m) = &ev {
+            let at = Position::new(m.column, m.row);
             match m.kind {
-                MouseEventKind::ScrollUp => self.scroll(wheel_lines() as isize),
-                MouseEventKind::ScrollDown => self.scroll(-(wheel_lines() as isize)),
+                MouseEventKind::ScrollUp => {
+                    self.selection = None;
+                    self.scroll(wheel_lines() as isize);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.selection = None;
+                    self.scroll(-(wheel_lines() as isize));
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.selection = self.transcript.get().contains(at).then_some(Selection {
+                        anchor: at,
+                        head: at,
+                        copy: false,
+                    });
+                }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if let Some(s) = &mut self.selection {
+                        s.head = clamp(at, self.transcript.get());
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) => match &mut self.selection {
+                    // A click without a drag selects nothing.
+                    Some(s) if s.head == s.anchor => self.selection = None,
+                    Some(s) => s.copy = true,
+                    None => {}
+                },
                 _ => {}
             }
+            return;
+        }
+        if let TermEvent::Resize(..) = ev {
+            self.selection = None;
             return;
         }
         let TermEvent::Key(key) = ev else { return };
         if key.kind != KeyEventKind::Press {
             return;
         }
+        self.selection = None;
         if self.permission.is_some() {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => self.answer_permission("allow_once"),
@@ -551,6 +621,22 @@ impl App {
             return;
         }
         self.on_key(key).await;
+    }
+
+    fn copy(&mut self, text: &str) {
+        if let Some(s) = &mut self.selection {
+            s.copy = false;
+        }
+        if text.is_empty() {
+            return;
+        }
+        crate::clipboard::copy(text);
+        let n = text.chars().count();
+        let note = format!(
+            "copied {n} char{} to clipboard",
+            if n == 1 { "" } else { "s" }
+        );
+        self.flash = Some((note, tokio::time::Instant::now() + FLASH));
     }
 
     fn stop(&mut self) {

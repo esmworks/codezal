@@ -349,6 +349,13 @@ pub fn draw(f: &mut Frame, app: &App) {
     let (first, skip) = window(&rows, main.height as usize, up);
     draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
     drop(cache);
+    app.transcript.set(main);
+    if let Some(sel) = app.selection {
+        let text = select(f.buffer_mut(), main, sel.anchor, sel.head);
+        if sel.copy {
+            *app.copied.borrow_mut() = Some(text);
+        }
+    }
     if up > 0 && main.height > 0 {
         let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
         f.render_widget(
@@ -387,10 +394,15 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else {
         " message "
     };
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(dim)
         .title(Span::styled(hint, dim));
+    if let Some((note, _)) = &app.flash {
+        block = block.title(
+            Line::styled(format!(" {note} "), Style::default().fg(Color::Green)).right_aligned(),
+        );
+    }
     let inner = block.inner(input);
     f.render_widget(Paragraph::new(app.input.clone()).block(block), input);
     if app.permission.is_none() {
@@ -456,6 +468,37 @@ pub fn draw(f: &mut Frame, app: &App) {
         Paragraph::new(Line::styled(right.join(" · "), dim)).alignment(Alignment::Right),
         second_line,
     );
+}
+
+/// Marks the cells from `a` to `b` in reading order, as a terminal's own selection does, and returns their text:
+/// a line per row without the spaces at its end. A wide character fills two cells and is taken once.
+fn select(buf: &mut Buffer, area: Rect, a: Position, b: Position) -> String {
+    let (start, end) = if (a.y, a.x) <= (b.y, b.x) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let right = area.x + area.width;
+    let mut rows = Vec::new();
+    for y in start.y.max(area.y)..=end.y.min(area.bottom().saturating_sub(1)) {
+        let from = if y == start.y { start.x } else { area.x };
+        let to = if y == end.y { end.x + 1 } else { right }.min(right);
+        let mut line = String::new();
+        let mut covered = 0;
+        for x in from..to {
+            let cell = &mut buf[(x, y)];
+            cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+            if covered > 0 {
+                covered -= 1;
+                continue;
+            }
+            let symbol = cell.symbol();
+            line.push_str(symbol);
+            covered = Span::raw(symbol).width().saturating_sub(1);
+        }
+        rows.push(line.trim_end().to_string());
+    }
+    rows.join("\n").trim_end().to_string()
 }
 
 /// Context use as tokens and a share of the window. Tokens are shown because a short conversation stays under 1%
@@ -546,6 +589,28 @@ mod tests {
             "y yes · a always · n no"
         );
         assert_eq!(permission_keys(None), "y yes · n no");
+    }
+
+    #[test]
+    fn a_selection_takes_the_text_in_reading_order() {
+        let mut buf = Buffer::with_lines(["one two   ", "three     ", "four five "]);
+        let area = buf.area;
+        // From "two" on the first row to "four" on the last, dragged backwards.
+        let text = select(&mut buf, area, Position::new(3, 2), Position::new(4, 0));
+        assert_eq!(text, "two\nthree\nfour");
+        assert!(buf[(4, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(3, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(4, 2)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_wide_character_is_taken_once() {
+        let mut buf = Buffer::with_lines(["a界b  "]);
+        let area = buf.area;
+        assert_eq!(
+            select(&mut buf, area, Position::new(0, 0), Position::new(5, 0)),
+            "a界b"
+        );
     }
 
     #[test]
