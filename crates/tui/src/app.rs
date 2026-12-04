@@ -46,6 +46,9 @@ enum Done {
 
 pub struct App {
     pub client: Arc<AcpClient>,
+    /// Commands the agent offers (`/skill:<name>`), with their descriptions. They depend only on the folder,
+    /// which the TUI never changes, so they are kept across sessions.
+    pub commands: Vec<(String, String)>,
     pub cwd: String,
     pub session: Option<String>,
     pub title: Option<String>,
@@ -95,6 +98,7 @@ pub async fn run(opts: Options) -> Result<()> {
         mode: String::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
+        commands: Vec::new(),
         listed: Vec::new(),
         quit: false,
         agent_gone: false,
@@ -291,12 +295,31 @@ impl App {
         let mut parts = line.splitn(2, ' ');
         let cmd = parts.next().unwrap_or_default();
         let arg = parts.next().unwrap_or_default().trim().to_string();
+        if self
+            .commands
+            .iter()
+            .any(|(n, _)| cmd.strip_prefix('/') == Some(n.as_str()))
+        {
+            // The agent's own command: it goes to the agent as the message.
+            if self.busy {
+                self.error("a turn is running; stop it with Esc first");
+            } else {
+                self.send_prompt(line.to_string());
+            }
+            return;
+        }
         if self.busy && !matches!(cmd, "/help" | "/quit" | "/exit") {
             self.error("a turn is running; stop it with Esc first");
             return;
         }
         match cmd {
-            "/help" => self.info(HELP),
+            "/help" => {
+                let mut text = HELP.to_string();
+                for (name, description) in &self.commands {
+                    text.push_str(&format!("\n/{name}  {description}"));
+                }
+                self.info(text);
+            }
             "/quit" | "/exit" => self.quit = true,
             "/new" => {
                 self.entries.clear();
@@ -647,6 +670,20 @@ impl App {
                     }
                     SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t),
                     SessionUpdate::UsageUpdate { used, size } => self.context = Some((used, size)),
+                    SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                        self.commands = available_commands
+                            .iter()
+                            .filter_map(|c| {
+                                let name = c.get("name")?.as_str()?.to_string();
+                                let description = c
+                                    .get("description")
+                                    .and_then(|d| d.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                Some((name, description))
+                            })
+                            .collect();
+                    }
                     _ => {}
                 }
             }

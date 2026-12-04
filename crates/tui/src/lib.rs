@@ -4,6 +4,7 @@
 //! Slash commands manage sessions: /new, /sessions, /load, /mode, /model, /help, /quit.
 
 mod app;
+mod markdown;
 mod view;
 
 use std::path::{Path, PathBuf};

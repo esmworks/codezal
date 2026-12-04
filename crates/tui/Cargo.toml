@@ -12,3 +12,4 @@ tokio.workspace = true
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 codezal-client.workspace = true
 codezal-protocol.workspace = true
+pulldown-cmark.workspace = true
