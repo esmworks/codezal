@@ -776,14 +776,16 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let (repo, s) = repo(tmp.path());
-        write(&repo.join("*"), "star");
+        // Windows allows no `*` in a name; `[ab]` is a pattern to git as well.
+        let wild = if cfg!(windows) { "[ab]" } else { "*" };
+        write(&repo.join(wild), "star");
         write(&repo.join("a b.txt"), "1");
         write(&repo.join("other.txt"), "keep");
         let first = s.capture("s1", None, "start").await.unwrap();
-        write(&repo.join("*"), "changed");
+        write(&repo.join(wild), "changed");
         write(&repo.join("a b.txt"), "2");
         s.restore("s1", &first, &since(&first)).await.unwrap();
-        assert_eq!(read(&repo.join("*")).unwrap(), "star");
+        assert_eq!(read(&repo.join(wild)).unwrap(), "star");
         assert_eq!(read(&repo.join("a b.txt")).unwrap(), "1");
         assert_eq!(read(&repo.join("other.txt")).unwrap(), "keep");
     }
