@@ -153,32 +153,88 @@ const SUBSUBCOMMAND_PAIRS: &[(&str, &str)] = &[
     ("git", "remote"),
 ];
 
+/// Programs that run the code they are given. One approved script must not let any code run: `python3 *` would
+/// cover `python3 -c '<anything>'`. Their rule names the script (`python3 manage.py *`) or the module
+/// (`python3 -m pytest *`), and code given inline (`-c`, `-e`), read from stdin or behind another flag gets none.
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "pypy",
+    "pypy3",
+    "node",
+    "nodejs",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "rscript",
+    "osascript",
+    "tsx",
+    "ts-node",
+    "pwsh",
+    "powershell",
+];
+
+/// A program's name as the lists hold it. Lowercase: on a case-insensitive disk `SUDO` runs `sudo`.
+fn program_name(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or(word).to_lowercase()
+}
+
+fn interpreter(name: &str) -> bool {
+    // `python3`, `python3.12` too.
+    let versioned = name
+        .strip_prefix("python")
+        .is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    versioned || INTERPRETERS.contains(&name)
+}
+
+/// How many words of an interpreter's command its rule takes: the interpreter and the script, or the interpreter,
+/// `-m` and the module. A bare interpreter gets one more than it has, so its rule covers only that very command.
+fn interpreter_words(command: &[String]) -> Option<usize> {
+    match command.get(1).map(String::as_str) {
+        None => Some(2),
+        Some("-m") => command
+            .get(2)
+            .filter(|module| !module.starts_with('-'))
+            .map(|_| 3),
+        Some(w) if w.starts_with(['-', '+']) => None,
+        Some(_) => Some(2),
+    }
+}
+
 /// The rule "always allow" would remember for a simple command, or `None` when it offers none.
 pub fn rule(command: &[String]) -> Option<Rule> {
-    let program = command.first()?;
-    // Lowercase for the lists: on a case-insensitive disk `SUDO` runs `sudo`.
-    let name = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+    let name = program_name(command.first()?);
     let name = name.as_str();
     if RUNS_OTHERS.contains(&name) {
         return None;
     }
-    let len = if SUBSUBCOMMANDS.contains(&name)
-        || command
-            .get(1)
-            .is_some_and(|second| SUBSUBCOMMAND_PAIRS.contains(&(name, second.as_str())))
+    let second = command.get(1).map(String::as_str);
+    // `uv run python3 x.py` runs the interpreter as `python3 x.py` would.
+    let wrapped = matches!((name, second), ("uv" | "poetry", Some("run")))
+        && command
+            .get(2)
+            .is_some_and(|w| interpreter(&program_name(w)));
+    let (len, flags_checked) = if wrapped {
+        (2 + interpreter_words(&command[2..])?, true)
+    } else if interpreter(name) {
+        (interpreter_words(command)?, true)
+    } else if SUBSUBCOMMANDS.contains(&name)
+        || second.is_some_and(|second| SUBSUBCOMMAND_PAIRS.contains(&(name, second)))
     {
-        3
+        (3, false)
     } else if SUBCOMMANDS.contains(&name) {
-        2
+        (2, false)
     } else {
-        1
+        (1, false)
     };
     let words = &command[..len.min(command.len())];
     let plain =
         |w: &String| !w.is_empty() && !w.contains(['$', '*', '?', '[', '{', '~', '=', '\\']);
     // A flag or toolchain before the subcommand (`git -C dir`, `cargo +nightly`) would make the rule cover
     // every subcommand.
-    if !words.iter().all(plain) || words[1..].iter().any(|w| w.starts_with(['-', '+'])) {
+    if !words.iter().all(plain)
+        || (!flags_checked && words[1..].iter().any(|w| w.starts_with(['-', '+'])))
+    {
         return None;
     }
     Some(Rule {
@@ -631,6 +687,59 @@ mod tests {
         // Shorter than the usual prefix: only that very command, not every `git` command.
         assert_eq!(rules("git").unwrap(), ["git"]);
         assert_eq!(rules("npm run").unwrap(), ["npm run"]);
+    }
+
+    #[test]
+    fn an_interpreters_rule_names_the_script_or_module_and_never_inline_code() {
+        let rule_of = |c: &str| rule(&words(c)[0]).map(|r| r.to_string());
+        assert_eq!(
+            rule_of("python3 manage.py runserver").as_deref(),
+            Some("python3 manage.py *")
+        );
+        assert_eq!(
+            rule_of("python3.12 tools/gen.py").as_deref(),
+            Some("python3.12 tools/gen.py *")
+        );
+        assert_eq!(
+            rule_of("python3 -m pytest -x tests").as_deref(),
+            Some("python3 -m pytest *")
+        );
+        assert_eq!(
+            rule_of("node server.js --port 3000").as_deref(),
+            Some("node server.js *")
+        );
+        assert_eq!(
+            rule_of("/usr/bin/perl x.pl").as_deref(),
+            Some("/usr/bin/perl x.pl *")
+        );
+        assert_eq!(
+            rule_of("uv run python3 -m pytest").as_deref(),
+            Some("uv run python3 -m pytest *")
+        );
+        // A bare interpreter reads code from stdin: only that very command.
+        assert_eq!(rule_of("python3").as_deref(), Some("python3"));
+        // Code given inline, or behind any flag, could be anything.
+        for c in [
+            "python3 -c pass",
+            "node -e 1",
+            "perl -e 1",
+            "ruby -e 1",
+            "python3 -",
+            "python3 -m",
+            "python3 -u x.py",
+            "uv run python -c 1",
+        ] {
+            assert_eq!(rule_of(c), None, "{c}");
+        }
+        // A wrapper that runs something else keeps its usual rule.
+        assert_eq!(
+            rule_of("uv run pytest -x").as_deref(),
+            Some("uv run pytest *")
+        );
+        let r = rule(&words("python3 manage.py migrate")[0]).unwrap();
+        assert!(r.covers(&words("python3 manage.py test")[0]));
+        assert!(!r.covers(&words("python3 -c manage.py")[0]));
+        assert!(!r.covers(&words("python3 other.py")[0]));
     }
 
     #[test]
