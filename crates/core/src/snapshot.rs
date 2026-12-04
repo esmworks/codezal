@@ -70,9 +70,7 @@ impl Snapshots {
     /// home folder or the root (a snapshot would take in everything).
     pub fn for_folder(codezal_home: &Path, cwd: &Path) -> Option<Snapshots> {
         let root = crate::folders::real(&crate::prompt::git_root(&crate::folders::real(cwd))?);
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(|h| crate::folders::real(Path::new(&h)));
+        let home = codezal_store::home_dir().map(|h| crate::folders::real(&h));
         if root.parent().is_none() || home.as_deref() == Some(root.as_path()) {
             return None;
         }
