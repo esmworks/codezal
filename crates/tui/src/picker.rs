@@ -29,6 +29,8 @@ pub enum Kind {
     RewindHow {
         index: usize,
     },
+    /// Whether to carry out the plan the model proposed in plan mode, and in which mode.
+    Plan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -364,6 +366,7 @@ impl Screen {
             ),
             Kind::Rewind => "↑↓ choose · Enter go back to it · Esc back".into(),
             Kind::RewindHow { .. } => "↑↓ choose · Enter go back · Esc back".into(),
+            Kind::Plan => "↑↓ choose · Enter pick · Esc keep planning".into(),
         }
     }
 }

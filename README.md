@@ -46,7 +46,8 @@ pasted or dragged onto the terminal adds that picture; each shows as `[Image #1]
 picture wider or taller than 2000 pixels, or larger than 3.75 MB, is sent as a smaller copy, and a model set up
 without image input refuses the message, which goes back into the input. A `/` lists the commands. `/sessions`
 finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
-(or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say. `/rewind`, or
+(or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say; Shift+Tab
+goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
 Markdown.
 
@@ -141,7 +142,14 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   and `..`; the skill folders and the folder of saved command output count as inside. "Always" then also covers
   that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
-  In both modes a recursive or forced `rm` (`-r`, `-R`, `-f`, also through `sudo`, `sh -c`, `$(...)` or `xargs`) is
+  `plan` is for working out what to do before anything is changed. The model is told to look around, ask about
+  choices that are yours, and end with a plan between `<proposed_plan>` lines. `write` and `edit` are refused, as
+  is the to-do list. A shell command runs unasked only when every command in it only reads (`ls`, `cat`, `rg`,
+  `git log`, `git diff` and the like, with arguments that cannot make them write or run another program). Any
+  other command, a build or a test included, is asked about as in `ask`. Subagents take the mode of the session
+  that started them. In the terminal UI, Shift+Tab goes through the modes, and once a turn ends with a plan you are
+  asked whether to carry it out: in the mode you were in before planning, in the other one, or not yet.
+  In every mode a recursive or forced `rm` (`-r`, `-R`, `-f`, also through `sudo`, `sh -c`, `$(...)` or `xargs`) is
   asked about each time, never with "always", unless every path it names lies inside the working folder or its
   repository, or inside the temporary folder: `rm -rf target`, `rm -rf */dist` and `cd app && rm -rf dist` run
   (a relative path after `cd` is judged from every folder the command may be in), while `rm -rf ~`, `rm -rf .`,

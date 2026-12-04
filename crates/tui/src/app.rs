@@ -478,6 +478,8 @@ pub struct App {
     /// Rows in the transcript when it was last drawn, to keep your place when text arrives below it.
     pub drawn_rows: std::cell::Cell<usize>,
     pub mode: String,
+    /// The mode the session was in before plan mode, offered first for carrying the plan out.
+    before_plan: Option<String>,
     pub model: String,
     pub context: Option<(u64, u64)>,
     pub selection: Option<Selection>,
@@ -529,6 +531,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+J", "new line"),
     ("@", "name a file or folder"),
     ("Ctrl+V", "paste a picture from the clipboard"),
+    ("Shift+Tab", "next mode: full access, ask, plan"),
     ("Esc", "stop the turn, or clear the input"),
     ("Esc Esc", "go back to an earlier message"),
     ("Ctrl+C", "stop the turn, clear the input, or quit"),
@@ -626,6 +629,7 @@ pub async fn run(opts: Options) -> Result<()> {
         scroll_up: Default::default(),
         drawn_rows: Default::default(),
         mode: String::new(),
+        before_plan: None,
         modes: Vec::new(),
         model: opts.model.clone().unwrap_or_default(),
         context: None,
@@ -842,6 +846,9 @@ pub fn git_branch(dir: &std::path::Path) -> Option<String> {
     }
     None
 }
+
+/// The agent's plan mode: the model proposes a plan and changes nothing, and the TUI then offers to carry it out.
+const PLAN: &str = "plan";
 
 /// JSON-RPC's code for a request the agent refuses as it stands.
 const INVALID_PARAMS: i64 = -32602;
@@ -1477,8 +1484,67 @@ impl App {
             )
             .await
             .map_err(|e| error_text(&e))?;
+        if id == PLAN && self.mode != PLAN {
+            self.before_plan = Some(std::mem::take(&mut self.mode));
+        }
         self.mode = id;
         Ok(())
+    }
+
+    /// Shift+Tab: the next of the agent's modes, round to the first after the last.
+    async fn next_mode(&mut self) {
+        if self.modes.is_empty() {
+            self.error("the agent offers no modes to choose from");
+            return;
+        }
+        let at = self.modes.iter().position(|(id, ..)| *id == self.mode);
+        let next = self.modes[at.map_or(0, |i| (i + 1) % self.modes.len())]
+            .0
+            .clone();
+        self.set_mode(next).await;
+    }
+
+    /// Whether the turn that just ended gave a plan in plan mode: an answer since the last message that holds
+    /// one between `<proposed_plan>` lines.
+    fn plan_proposed(&self) -> bool {
+        self.mode == PLAN
+            && self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|e| !matches!(e, Entry::User(_)))
+                .any(|e| matches!(e, Entry::Agent(t) if t.contains("<proposed_plan>")))
+    }
+
+    /// Asks whether to carry the plan out: in the mode the session was in before planning (offered first), in
+    /// the other, or not yet.
+    fn offer_plan(&mut self) {
+        let before = self
+            .before_plan
+            .clone()
+            .filter(|m| m != PLAN)
+            .unwrap_or_else(|| "ask".to_string());
+        let mut screen =
+            crate::picker::Screen::new(crate::picker::Kind::Plan, "Carry out the plan?");
+        let rows = [
+            ("ask", "Yes, asking before changes", "ask mode"),
+            ("full-access", "Yes, with full access", "full-access mode"),
+            (PLAN, "No, keep planning", "say what to change"),
+        ];
+        screen.set_rows(
+            rows.iter()
+                .filter(|(id, ..)| *id == PLAN || self.modes.iter().any(|(m, ..)| m == id))
+                .map(|(id, title, detail)| crate::picker::Row {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    detail: detail.to_string(),
+                    group: String::new(),
+                    current: *id == before,
+                    deletable: false,
+                })
+                .collect(),
+        );
+        self.picker.push(screen);
     }
 
     /// The subagents of this session, the latest first, to open one's work.
@@ -1832,6 +1898,17 @@ impl App {
                     }
                 }
                 Kind::RewindHow { index } => self.rewind(index, id == "files"),
+                Kind::Plan => {
+                    self.picker.clear();
+                    if id == PLAN {
+                        self.info("still planning; say what to change");
+                    } else {
+                        match self.request_mode(id).await {
+                            Ok(()) => self.send_prompt("Carry out the plan.".to_string()),
+                            Err(e) => self.error(e),
+                        }
+                    }
+                }
             },
         }
     }
@@ -2181,6 +2258,7 @@ impl App {
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
             KeyCode::Tab if self.busy => self.queue(),
+            KeyCode::BackTab => self.next_mode().await,
             KeyCode::Up => self.up(),
             KeyCode::Down => self.down(),
             _ => {}
@@ -2279,6 +2357,10 @@ impl App {
                     Err(e) => self.error(error_text(&e)),
                 }
                 self.after_turn(stopped);
+                // A plan proposed and nothing sent after it: ask whether to carry it out.
+                if !stopped && !self.busy && self.plan_proposed() {
+                    self.offer_plan();
+                }
             }
             Done::Steer(text, at, r) => {
                 if let Err(e) = r {

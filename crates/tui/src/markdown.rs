@@ -12,6 +12,22 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_TABLES);
 
+/// A plan from plan mode, which the model gives between `<proposed_plan>` and `</proposed_plan>` lines, drawn
+/// under a "Plan" heading rather than with the tags, which Markdown would show as they are and which would make
+/// the list in between one block of raw text.
+pub fn plan_heading(text: &str) -> String {
+    if !text.contains("proposed_plan>") {
+        return text.to_string();
+    }
+    text.split_inclusive('\n')
+        .map(|line| match line.trim() {
+            "<proposed_plan>" => "\n**Plan**\n\n",
+            "</proposed_plan>" => "\n",
+            _ => line,
+        })
+        .collect()
+}
+
 /// Expands tabs and drops escape sequences and other control characters. The terminal acts on them instead of
 /// drawing them: a tab moves the cursor past cells ratatui thinks it filled, leaving old text on screen, and
 /// colour codes from command output do the same.
@@ -192,7 +208,7 @@ impl Renderer {
 /// Draws Markdown. Soft line breaks are kept as breaks: models write line by line and expect it to look that way.
 /// Tables are left as their source text, which reads well in a fixed-width font.
 pub fn render(text: &str) -> Vec<Line<'static>> {
-    let text = clean(text);
+    let text = plan_heading(&clean(text));
     let text = trim_partial_fence(&text);
     let mut r = Renderer {
         lines: Vec::new(),
@@ -473,7 +489,7 @@ fn top_blocks(
 
 /// [`render`], reusing what `cache` drew of the same answer before. The result is the same as `render`'s.
 pub fn render_cached(text: &str, cache: &mut Blocks) -> Vec<Line<'static>> {
-    let cleaned = clean(text);
+    let cleaned = plan_heading(&clean(text));
     let text = trim_partial_fence(&cleaned);
     let settled = std::mem::take(&mut cache.settled);
     let (base, mut out, mut last_kind) =
@@ -537,6 +553,22 @@ pub fn render_cached(text: &str, cache: &mut Blocks) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_is_drawn_under_a_heading_without_its_tags() {
+        let text = "Here it is.\n<proposed_plan>\n1. Write a.txt\n2. Test it\n</proposed_plan>\n";
+        let drawn: Vec<String> = render(text).iter().map(|l| l.to_string()).collect();
+        assert!(
+            !drawn.iter().any(|l| l.contains("proposed_plan")),
+            "{drawn:?}"
+        );
+        assert!(drawn.iter().any(|l| l.trim() == "Plan"), "{drawn:?}");
+        assert!(
+            drawn.iter().any(|l| l.contains("1. Write a.txt")),
+            "{drawn:?}"
+        );
+        assert!(drawn.iter().any(|l| l.contains("2. Test it")), "{drawn:?}");
+    }
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {
         lines
