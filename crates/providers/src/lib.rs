@@ -111,6 +111,9 @@ pub struct ModelRequest {
     /// Names the conversation, so a provider that routes requests to caches by key sends a session's requests
     /// to the same cache.
     pub cache_key: Option<String>,
+    /// How hard the model should think: `low`, `medium`, `high`, `xhigh` or `max`. `None` leaves it to the
+    /// provider's default.
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +128,12 @@ pub enum FinishReason {
 pub enum ModelEvent {
     TextDelta(String),
     ReasoningDelta(String),
+    /// A finished reasoning block that has to be sent back with the history (see [`Item::Reasoning`]).
+    Reasoning {
+        text: String,
+        signature: Option<String>,
+        redacted: Option<String>,
+    },
     /// A complete tool call; emitted once its arguments are fully streamed.
     ToolCall {
         call_id: String,
@@ -192,6 +201,22 @@ impl ProviderError {
         };
         let message = message.to_lowercase();
         OVERFLOW_PHRASES.iter().any(|p| message.contains(p))
+    }
+
+    /// Whether Anthropic refused reasoning blocks sent back with the history, as it does once the conversation
+    /// before them changed (another system prompt or tool set) or the block came from another model or account.
+    /// Sending the history without them fixes it.
+    pub fn is_reasoning_rejected(&self) -> bool {
+        match self {
+            ProviderError::Http {
+                status: 400,
+                message,
+            } => {
+                let m = message.to_lowercase();
+                m.contains("thinking") && (m.contains("signature") || m.contains("block"))
+            }
+            _ => false,
+        }
     }
 
     fn retryable(&self) -> bool {
@@ -333,6 +358,15 @@ pub(crate) fn openai_cache_key(req: &ModelRequest, base_url: &str) -> Option<Str
     req.cache_key.as_ref().map(|k| k.chars().take(64).collect())
 }
 
+/// The `reasoning_effort` OpenAI's APIs take for a configured effort. They know `low`, `medium` and `high`; the
+/// higher levels some other APIs have are sent as `high`.
+pub(crate) fn openai_effort(effort: &str) -> &str {
+    match effort {
+        "low" | "medium" | "high" => effort,
+        _ => "high",
+    }
+}
+
 /// Joins a base URL and a path without doubling or dropping the slash.
 pub(crate) fn join(base: &str, path: &str) -> String {
     format!(
@@ -371,14 +405,38 @@ mod tests {
             status,
             message: message.into(),
         };
-        assert!(http(400, "prompt is too long: 213462 tokens > 200000 maximum").is_context_overflow());
-        assert!(http(400, "Your input exceeds the context window of this model").is_context_overflow());
-        assert!(http(400, "This endpoint's maximum context length is 131072 tokens").is_context_overflow());
+        assert!(
+            http(400, "prompt is too long: 213462 tokens > 200000 maximum").is_context_overflow()
+        );
+        assert!(
+            http(400, "Your input exceeds the context window of this model").is_context_overflow()
+        );
+        assert!(http(
+            400,
+            "This endpoint's maximum context length is 131072 tokens"
+        )
+        .is_context_overflow());
         assert!(http(413, "").is_context_overflow());
         assert!(ProviderError::Protocol("context_length_exceeded".into()).is_context_overflow());
         assert!(!http(429, "Too many tokens per minute").is_context_overflow());
         assert!(!http(400, "invalid tool schema").is_context_overflow());
         assert!(!ProviderError::Network("prompt too long".into()).is_context_overflow());
+    }
+
+    #[test]
+    fn recognises_refused_reasoning_blocks() {
+        let refused = ProviderError::Http {
+            status: 400,
+            message: "messages.5.content.0: Invalid `signature` in `thinking` block.".into(),
+        };
+        assert!(refused.is_reasoning_rejected());
+        assert!(!ProviderError::Http {
+            status: 400,
+            message: "invalid tool schema".into()
+        }
+        .is_reasoning_rejected());
+        assert_eq!(openai_effort("max"), "high");
+        assert_eq!(openai_effort("low"), "low");
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
                 };
                 Some(json!({"type": "function_call_output", "call_id": call_id, "output": output}))
             }
+            Item::Reasoning { .. } => None,
             Item::Summary { text } => Some(json!({
                 "role": "user",
                 "content": [{"type": "input_text", "text": format!("Summary of the earlier conversation:\n{text}")}],
@@ -65,6 +66,9 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
     });
     if let Some(key) = crate::openai_cache_key(req, base_url) {
         b["prompt_cache_key"] = json!(key);
+    }
+    if let Some(effort) = &req.effort {
+        b["reasoning"] = json!({"effort": crate::openai_effort(effort), "summary": "auto"});
     }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
@@ -263,6 +267,7 @@ mod tests {
             tools: vec![],
             max_tokens: 10,
             cache_key: None,
+            effort: None,
         };
         let i = input(&req);
         assert_eq!(i.len(), 3);

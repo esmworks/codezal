@@ -57,9 +57,14 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
   "models": ["my-model", "my-other-model"],
   "provider": { "apiType": "openai", "baseUrl": "http://localhost:11434/v1", "apiKeyEnv": "MY_KEY" },
   "contextWindow": 128000,
-  "defaultMode": "full-access"
+  "defaultMode": "full-access",
+  "thinking": "high"
 }
 ```
+
+`thinking` sets how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`. Anthropic models get it as
+their effort level, with a summary of their reasoning shown; OpenAI's APIs get `reasoning_effort` (`xhigh` and
+`max` become `high`). Left out, each model thinks as much as it does by default.
 
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 
@@ -77,6 +82,11 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
 - **Prompt caching.** Anthropic requests mark the system prompt and the end of the conversation for the cache, as
   do Claude models on OpenRouter; OpenAI requests carry the session id as `prompt_cache_key` so a session's turns
   reach the same cache. The TUI's status line shows how much input came from the cache.
+- **Reasoning.** Anthropic models' reasoning blocks are kept in the session and sent back unchanged, so the model
+  keeps its line of thought across tool calls. If the API refuses them (the conversation before them changed, or
+  the model did), the history is sent once more without them.
+- **Compaction.** When a call has used 80% of `contextWindow`, or the provider refuses a request as too long, the
+  older part of the conversation is replaced by a summary and about the newest 20k tokens are kept as they are.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the

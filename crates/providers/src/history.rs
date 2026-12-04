@@ -38,6 +38,18 @@ pub enum Item {
     Summary {
         text: String,
     },
+    /// A block of the model's reasoning, kept to be sent back unchanged: Anthropic models continue their line of
+    /// thought from it across tool calls, and check it against its signature. Other APIs leave it out.
+    Reasoning {
+        /// What the provider showed of the reasoning; often empty, or only a summary.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        /// The opaque content of a redacted block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redacted: Option<String>,
+    },
 }
 
 impl Item {

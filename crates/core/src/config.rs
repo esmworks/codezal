@@ -34,9 +34,15 @@ pub struct Config {
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
     /// every later request fail.
     pub image_input: bool,
+    /// How hard models think (`low`, `medium`, `high`, `xhigh`, `max`); `None` leaves it to each model's
+    /// default.
+    pub thinking: Option<String>,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
     pub mcp_servers: Vec<McpServer>,
 }
+
+/// The `thinking` levels: the effort levels Anthropic models take; OpenAI's APIs get the nearest they know.
+pub const THINKING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +56,7 @@ struct FileConfig {
     max_iterations: Option<u32>,
     default_mode: Option<String>,
     image_input: Option<bool>,
+    thinking: Option<String>,
     #[serde(default)]
     mcp_servers: BTreeMap<String, FileMcpServer>,
 }
@@ -147,6 +154,14 @@ impl Config {
                 anyhow::bail!("unknown defaultMode `{other}`; use {MODE_ASK} or {MODE_FULL_ACCESS}")
             }
         };
+        let thinking = match file.thinking.as_deref() {
+            None => None,
+            Some(level) if THINKING_LEVELS.contains(&level) => Some(level.to_string()),
+            Some(other) => anyhow::bail!(
+                "unknown thinking level `{other}`; use {}",
+                THINKING_LEVELS.join(", ")
+            ),
+        };
         let mcp_servers = mcp_servers(&file.mcp_servers, env)?;
         Ok(Config {
             home: home.into(),
@@ -158,6 +173,7 @@ impl Config {
             max_iterations: file.max_iterations.unwrap_or(200),
             default_mode,
             image_input: file.image_input.unwrap_or(true),
+            thinking,
             mcp_servers,
         })
     }
@@ -408,5 +424,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.default_mode, MODE_FULL_ACCESS);
+        assert_eq!(c.thinking, None);
+        let e =
+            Config::from_parts(Path::new("/h"), file(r#"{"thinking":"hihg"}"#), &env).unwrap_err();
+        assert!(
+            e.to_string().contains("unknown thinking level `hihg`"),
+            "{e}"
+        );
+        let c = Config::from_parts(Path::new("/h"), file(r#"{"thinking":"high"}"#), &env).unwrap();
+        assert_eq!(c.thinking.as_deref(), Some("high"));
     }
 }

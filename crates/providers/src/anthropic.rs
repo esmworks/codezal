@@ -60,6 +60,23 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 "user",
                 json!({"type": "text", "text": format!("Summary of the earlier conversation:\n{text}")}),
             ),
+            Item::Reasoning {
+                redacted: Some(data),
+                ..
+            } => push(
+                "assistant",
+                json!({"type": "redacted_thinking", "data": data}),
+            ),
+            Item::Reasoning {
+                text,
+                signature: Some(signature),
+                ..
+            } => push(
+                "assistant",
+                json!({"type": "thinking", "thinking": text, "signature": signature}),
+            ),
+            // Without a signature the API would refuse the block.
+            Item::Reasoning { .. } => {}
             Item::Assistant { text } if text.is_empty() => {}
             Item::Assistant { text } => push("assistant", json!({"type": "text", "text": text})),
             Item::ToolCall {
@@ -128,6 +145,11 @@ pub fn body(req: &ModelRequest) -> Value {
     if !req.system.is_empty() {
         b["system"] = json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]);
     }
+    if let Some(effort) = &req.effort {
+        // A summary of the reasoning is shown; without asking, current models send its blocks empty.
+        b["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+        b["output_config"] = json!({ "effort": effort });
+    }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
             req.tools
@@ -151,6 +173,8 @@ fn messages_url(base: &str) -> String {
 #[derive(Default)]
 pub struct AnthropicDecoder {
     tool_blocks: BTreeMap<u64, (String, String, String)>,
+    /// Reasoning blocks being streamed: their text and signature.
+    thinking_blocks: BTreeMap<u64, (String, Option<String>)>,
     /// The whole prompt: uncached input plus what was written to and read from the cache.
     input_tokens: u64,
     cache_read: u64,
@@ -213,6 +237,30 @@ impl AnthropicDecoder {
                             String::new(),
                         ),
                     );
+                } else if block.get("type").and_then(Value::as_str) == Some("thinking") {
+                    let text = block
+                        .get("thinking")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    if !text.is_empty() {
+                        out.push(ModelEvent::ReasoningDelta(text.clone()));
+                    }
+                    let signature = block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    self.thinking_blocks.insert(index, (text, signature));
+                } else if block.get("type").and_then(Value::as_str) == Some("redacted_thinking") {
+                    out.push(ModelEvent::Reasoning {
+                        text: String::new(),
+                        signature: None,
+                        redacted: block
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    });
                 } else if let Some(t) = block
                     .get("text")
                     .and_then(Value::as_str)
@@ -232,7 +280,18 @@ impl AnthropicDecoder {
                     }
                     Some("thinking_delta") => {
                         if let Some(t) = d.get("thinking").and_then(Value::as_str) {
+                            if let Some(b) = self.thinking_blocks.get_mut(&index) {
+                                b.0.push_str(t);
+                            }
                             out.push(ModelEvent::ReasoningDelta(t.into()));
+                        }
+                    }
+                    Some("signature_delta") => {
+                        if let (Some(b), Some(s)) = (
+                            self.thinking_blocks.get_mut(&index),
+                            d.get("signature").and_then(Value::as_str),
+                        ) {
+                            b.1.get_or_insert_with(String::new).push_str(s);
                         }
                     }
                     Some("input_json_delta") => {
@@ -248,6 +307,13 @@ impl AnthropicDecoder {
             }
             "content_block_stop" => {
                 let index = v.get("index").and_then(Value::as_u64).unwrap_or(0);
+                if let Some((text, signature)) = self.thinking_blocks.remove(&index) {
+                    out.push(ModelEvent::Reasoning {
+                        text,
+                        signature,
+                        redacted: None,
+                    });
+                }
                 if let Some((id, name, args)) = self.tool_blocks.remove(&index) {
                     let arguments = if args.trim().is_empty() {
                         "{}".to_string()
@@ -396,6 +462,7 @@ mod tests {
             tools: vec![],
             max_tokens: 10,
             cache_key: None,
+            effort: None,
         };
         let m = messages(&req);
         assert_eq!(m.len(), 3);
@@ -430,6 +497,7 @@ mod tests {
             tools: vec![],
             max_tokens: 10,
             cache_key: None,
+            effort: None,
         };
         let content = &messages(&req)[2]["content"][0]["content"];
         assert_eq!(content[0]["text"], "Read image file a.png");
@@ -460,6 +528,7 @@ mod tests {
             tools: vec![],
             max_tokens: 10,
             cache_key: None,
+            effort: None,
         };
         let b = body(&req);
         assert_eq!(b["system"][0]["text"], "s");
@@ -475,6 +544,80 @@ mod tests {
         assert_eq!(marked[0]["type"], "tool_result");
         req.system.clear();
         assert!(body(&req).get("system").is_none());
+    }
+
+    #[test]
+    fn reasoning_blocks_are_collected_with_their_signature_and_sent_back() {
+        let mut d = AnthropicDecoder::default();
+        let mut evs = Vec::new();
+        for line in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Look first."}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig1"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+        ] {
+            evs.extend(d.feed(None, line).unwrap());
+        }
+        assert_eq!(
+            evs,
+            vec![
+                ModelEvent::ReasoningDelta("Look first.".into()),
+                ModelEvent::Reasoning {
+                    text: "Look first.".into(),
+                    signature: Some("sig1".into()),
+                    redacted: None
+                },
+                ModelEvent::Reasoning {
+                    text: String::new(),
+                    signature: None,
+                    redacted: Some("opaque".into())
+                },
+            ]
+        );
+
+        let req = ModelRequest {
+            model: "m".into(),
+            system: String::new(),
+            items: vec![
+                Item::user_text("go"),
+                Item::Reasoning {
+                    text: "Look first.".into(),
+                    signature: Some("sig1".into()),
+                    redacted: None,
+                },
+                Item::Reasoning {
+                    text: String::new(),
+                    signature: None,
+                    redacted: Some("opaque".into()),
+                },
+                // Not replayable: no signature.
+                Item::Reasoning {
+                    text: "from another API".into(),
+                    signature: None,
+                    redacted: None,
+                },
+                Item::ToolCall {
+                    call_id: "t1".into(),
+                    name: "ls".into(),
+                    arguments: "{}".into(),
+                },
+            ],
+            tools: vec![],
+            max_tokens: 10,
+            cache_key: None,
+            effort: Some("high".into()),
+        };
+        let b = body(&req);
+        let content = &b["messages"][1]["content"];
+        assert_eq!(content[0]["type"], "thinking");
+        assert_eq!(content[0]["signature"], "sig1");
+        assert_eq!(content[1]["type"], "redacted_thinking");
+        assert_eq!(content[2]["type"], "tool_use");
+        assert_eq!(content.as_array().unwrap().len(), 3);
+        assert_eq!(b["thinking"]["type"], "adaptive");
+        assert_eq!(b["output_config"]["effort"], "high");
     }
 
     #[test]

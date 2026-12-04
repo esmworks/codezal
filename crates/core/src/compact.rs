@@ -5,6 +5,8 @@
 //! exactly what fills the context, and cutting at the request would keep all of it. Sizes are estimated from text
 //! length, since no tokenizer is at hand; the estimate only has to be good enough to choose a cut.
 
+use std::collections::HashSet;
+
 use codezal_providers::{Item, Part};
 
 /// Tokens counted for a picture; providers charge roughly this for a typical screenshot.
@@ -36,17 +38,47 @@ pub fn estimate(item: &Item) -> usize {
             name, arguments, ..
         } => text_tokens(name) + text_tokens(arguments),
         Item::ToolResult { output, images, .. } => text_tokens(output) + parts_tokens(images),
+        Item::Reasoning {
+            text,
+            signature,
+            redacted,
+        } => {
+            text_tokens(text)
+                + signature.as_deref().map_or(0, text_tokens)
+                + redacted.as_deref().map_or(0, text_tokens)
+        }
     }
 }
 
-/// Whether the history can be cut before item `i`. Every kept tool result needs its call kept, so a cut never
-/// falls on a result or between calls made in the same response (their results follow all of them).
-fn can_cut_at(items: &[Item], i: usize) -> bool {
-    match &items[i] {
-        Item::ToolResult { .. } => false,
-        Item::ToolCall { .. } => !matches!(items[i - 1], Item::ToolCall { .. }),
-        _ => true,
+/// For each index, whether the history can be cut before it: every tool result from there on has its call from
+/// there on too. A cut that kept a result without its call would be refused by every API; this rules out cuts on
+/// a result and between calls made in one response, whose results follow all of them.
+fn cut_points(items: &[Item]) -> Vec<bool> {
+    let mut ok = vec![false; items.len()];
+    let mut waiting: HashSet<&str> = HashSet::new();
+    for i in (0..items.len()).rev() {
+        match &items[i] {
+            Item::ToolResult { call_id, .. } => {
+                waiting.insert(call_id);
+            }
+            Item::ToolCall { call_id, .. } => {
+                waiting.remove(call_id.as_str());
+            }
+            _ => {}
+        }
+        ok[i] = waiting.is_empty();
     }
+    ok
+}
+
+/// The items without reasoning blocks. Kept items lose theirs at a compaction: Anthropic checks each block
+/// against the conversation before it, which the summary has just replaced.
+pub fn without_reasoning(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .filter(|i| !matches!(i, Item::Reasoning { .. }))
+        .cloned()
+        .collect()
 }
 
 /// Where to cut so that about `keep_tokens` of the newest items are kept: the items from the returned index on
@@ -67,9 +99,10 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
         start -= 1;
     }
     // Keep less rather than more: a cut that keeps too much may not fix an overflow.
+    let ok = cut_points(items);
     (start..items.len())
-        .find(|&i| can_cut_at(items, i))
-        .or_else(|| (1..start).rev().find(|&i| can_cut_at(items, i)))
+        .find(|&i| ok[i])
+        .or_else(|| (1..start).rev().find(|&i| ok[i]))
 }
 
 /// The summarised items as the summariser gets them: long tool outputs shortened, pictures left out, and the
@@ -78,6 +111,7 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
 pub fn summary_input(items: &[Item], budget_tokens: usize) -> Vec<Item> {
     let mut out: Vec<Item> = items
         .iter()
+        .filter(|i| !matches!(i, Item::Reasoning { .. }))
         .map(|item| match item {
             Item::ToolResult {
                 call_id,
@@ -114,7 +148,8 @@ pub fn summary_input(items: &[Item], budget_tokens: usize) -> Vec<Item> {
         total -= estimate(&out[cut]);
         cut += 1;
     }
-    while cut < out.len() && !can_cut_at(&out, cut) {
+    let ok = cut_points(&out);
+    while cut < out.len() && !ok[cut] {
         cut += 1;
     }
     out.drain(first..cut);
@@ -189,11 +224,31 @@ mod tests {
         // A budget that would start at the second call or a result moves to a whole group.
         for keep in 0..60 {
             let s = split_point(&items, keep).unwrap();
-            assert!(can_cut_at(&items, s), "keep {keep} -> {s}");
             assert!(!matches!(items[s], Item::ToolResult { .. }));
             assert!(s != 3, "keep {keep} cut between calls made together");
         }
         assert_eq!(split_point(&[user("only")], 10), None);
+
+        // Reasoning between calls of one response does not open a place to cut either.
+        let reasoning = || Item::Reasoning {
+            text: String::new(),
+            signature: Some("s".into()),
+            redacted: None,
+        };
+        let items = vec![
+            user("a"),
+            reasoning(),
+            call("a"),
+            reasoning(),
+            call("b"),
+            result("a", 40),
+            result("b", 40),
+        ];
+        assert_eq!(
+            cut_points(&items),
+            [true, true, true, false, false, false, false]
+        );
+        assert_eq!(without_reasoning(&items).len(), 5);
     }
 
     #[test]

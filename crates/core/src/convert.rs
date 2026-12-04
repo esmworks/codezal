@@ -80,6 +80,13 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 })
             }
             Item::Assistant { .. } => {}
+            Item::Reasoning { text, .. } if !text.is_empty() => {
+                out.push(SessionUpdate::AgentThoughtChunk {
+                    content: ContentBlock::text(text.clone()),
+                    message_id: None,
+                })
+            }
+            Item::Reasoning { .. } => {}
             Item::Summary { text } => out.push(SessionUpdate::AgentMessageChunk {
                 content: ContentBlock::text(format!(
                     "[Summary of the earlier conversation]\n{text}"

@@ -96,6 +96,8 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "user", "content": user_content(content)}));
             }
+            // Only Anthropic takes reasoning back; leaving it out keeps the assistant message whole.
+            Item::Reasoning { .. } => {}
             Item::Summary { text } => {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "user", "content": format!("Summary of the earlier conversation:\n{text}")}));
@@ -168,6 +170,9 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
     b[limit] = json!(req.max_tokens);
     if let Some(key) = crate::openai_cache_key(req, base_url) {
         b["prompt_cache_key"] = json!(key);
+    }
+    if let Some(effort) = &req.effort {
+        b["reasoning_effort"] = json!(crate::openai_effort(effort));
     }
     if !req.tools.is_empty() {
         b["tools"] = Value::Array(
@@ -368,6 +373,7 @@ mod tests {
             tools: vec![],
             max_tokens: 100,
             cache_key: None,
+            effort: None,
         }
     }
 

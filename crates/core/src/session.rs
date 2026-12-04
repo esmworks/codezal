@@ -386,6 +386,8 @@ impl Session {
         // Set once a too-long request was answered by compacting, so a second refusal ends the turn instead of
         // compacting again and again; cleared by the next answer.
         let mut compacted_for_overflow = false;
+        // Likewise for reasoning blocks the provider refused, which are dropped from the history once.
+        let mut stripped_reasoning = false;
         loop {
             if cancel.is_cancelled() {
                 return Ok(done(StopReason::Cancelled, &usage));
@@ -407,6 +409,7 @@ impl Session {
                 tools: registry.specs(),
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
+                effort: eng.config.thinking.clone(),
             };
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
@@ -424,10 +427,29 @@ impl Session {
                     }
                     return Err(provider_error(e));
                 }
+                Err(e) if e.is_reasoning_rejected() && !stripped_reasoning => {
+                    stripped_reasoning = true;
+                    if self.strip_reasoning(eng).await {
+                        continue;
+                    }
+                    return Err(provider_error(e));
+                }
                 Err(e) => return Err(provider_error(e)),
             };
 
+            // All the answer's text, kept if the response is cut short.
             let mut text = String::new();
+            // The response as it goes into the history: reasoning, text and tool calls in the order the model
+            // produced them, which Anthropic checks reasoning blocks against. `segment` is text not placed yet.
+            let mut body: Vec<Item> = Vec::new();
+            let mut segment = String::new();
+            let flush = |body: &mut Vec<Item>, segment: &mut String| {
+                if !segment.is_empty() {
+                    body.push(Item::Assistant {
+                        text: std::mem::take(segment),
+                    });
+                }
+            };
             let mut calls: Vec<ToolCallItem> = Vec::new();
             let mut stream_error = None;
             let end = loop {
@@ -439,12 +461,19 @@ impl Session {
                         None => break StreamEnd::Done(None),
                         Some(Ok(ModelEvent::TextDelta(t))) => {
                             text.push_str(&t);
+                            segment.push_str(&t);
                             self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(t), message_id: None });
                         }
                         Some(Ok(ModelEvent::ReasoningDelta(t))) => {
                             self.notify(client, SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(t), message_id: None });
                         }
+                        Some(Ok(ModelEvent::Reasoning { text, signature, redacted })) => {
+                            flush(&mut body, &mut segment);
+                            body.push(Item::Reasoning { text, signature, redacted });
+                        }
                         Some(Ok(ModelEvent::ToolCall { call_id, name, arguments })) => {
+                            flush(&mut body, &mut segment);
+                            body.push(Item::ToolCall { call_id: call_id.clone(), name: name.clone(), arguments: arguments.clone() });
                             self.announce_call(client, &registry, &call_id, &name, &arguments);
                             calls.push(ToolCallItem { call_id, name, arguments });
                         }
@@ -503,13 +532,9 @@ impl Session {
                         return Err(provider_error(e));
                     }
                     compacted_for_overflow = false;
-                    let mut items: Vec<Item> = partial.into_iter().collect();
-                    items.extend(calls.iter().map(|c| Item::ToolCall {
-                        call_id: c.call_id.clone(),
-                        name: c.name.clone(),
-                        arguments: c.arguments.clone(),
-                    }));
-                    self.push(eng, items).await;
+                    stripped_reasoning = false;
+                    flush(&mut body, &mut segment);
+                    self.push(eng, body).await;
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
                             self.inject(eng, s).await;
@@ -818,6 +843,7 @@ impl Session {
             tools: self.registry().specs(),
             max_tokens: 4096,
             cache_key: Some(self.id.clone()),
+            effort: None,
         };
         let summary = tokio::select! {
             s = collect_text(provider.as_ref(), &req) => s,
@@ -832,7 +858,7 @@ impl Session {
             }
         };
         let mut new_items = vec![Item::Summary { text: summary }];
-        new_items.extend_from_slice(&items[split..]);
+        new_items.extend(crate::compact::without_reasoning(&items[split..]));
         if let Err(e) = eng.store.append(
             &self.id,
             &[Record::Replace {
@@ -857,6 +883,30 @@ impl Session {
                 message_id: None,
             },
         );
+        true
+    }
+
+    /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
+    /// were any. The model then goes on without the reasoning those blocks carried.
+    async fn strip_reasoning(&self, eng: &Engine) -> bool {
+        let mut st = self.state.lock().await;
+        let items = crate::compact::without_reasoning(&st.items);
+        if items.len() == st.items.len() {
+            return false;
+        }
+        if let Err(e) = eng.store.append(
+            &self.id,
+            &[Record::Replace {
+                items: items.clone(),
+            }],
+        ) {
+            tracing::error!(
+                "session {}: cannot write the history without reasoning: {e:#}",
+                self.id
+            );
+        }
+        tracing::warn!("session {}: the provider refused earlier reasoning blocks; sending the history without them", self.id);
+        st.items = items;
         true
     }
 
