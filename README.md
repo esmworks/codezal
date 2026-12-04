@@ -85,8 +85,14 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
 - **Reasoning.** Anthropic models' reasoning blocks are kept in the session and sent back unchanged, so the model
   keeps its line of thought across tool calls. If the API refuses them (the conversation before them changed, or
   the model did), the history is sent once more without them.
-- **Compaction.** When a call has used 80% of `contextWindow`, or the provider refuses a request as too long, the
-  older part of the conversation is replaced by a summary and about the newest 20k tokens are kept as they are.
+- **Compaction.** When the context passes `contextWindow` minus a reserve, or the provider refuses a request as too
+  long, the older part of the conversation is replaced by notes and about the newest 20k tokens are kept as they
+  are. The context is what the last call measured plus an estimate of the tool output added since. The reserve is
+  15% of the window or a full answer plus 4096 tokens, whichever is larger. The summariser gets the old part as a
+  transcript and updates the notes of an earlier compaction rather than summarising them again; a request still
+  being worked on is kept word for word. `compaction` in the config changes this:
+  `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still happens when a
+  request is refused as too long).
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the

@@ -60,8 +60,15 @@ pub struct State {
     pub allowed_commands: Vec<Rule>,
     /// Folders outside the working one the user allowed for the rest of the session.
     pub allowed_folders: Vec<PathBuf>,
-    /// Tokens of the last model call (input plus output), which is what the next call starts from.
+    /// Tokens of the last model call (input plus output), which is what the next call starts from; 0 when no
+    /// call has been made since the session was opened or compacted.
     pub context_tokens: u64,
+    /// How many items of the history `context_tokens` covers; items after them (tool results, mostly) are not
+    /// counted by any call yet.
+    pub context_len: usize,
+    /// Set by a compaction and cleared by the next answer: until a call has measured the new history, the
+    /// estimate alone does not start another one.
+    pub compacted: bool,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
 }
@@ -206,8 +213,6 @@ pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
-/// Most of the newest history compaction keeps as it is; the rest is summarised.
-const KEEP_RECENT_TOKENS: u64 = 20_000;
 /// The room the summary request's transcript gets at each attempt, in percent of the first: a request refused
 /// as too long is sent again a little shorter each time, so that as much detail as fits survives.
 const SUMMARY_ROOM_PERCENT: [usize; 4] = [100, 70, 50, 35];
@@ -277,6 +282,8 @@ impl Session {
                 allowed_commands: Vec::new(),
                 allowed_folders: Vec::new(),
                 context_tokens: 0,
+                context_len: 0,
+                compacted: false,
                 nested_instructions: HashSet::new(),
             }),
             registry: StdMutex::new(Registry::builtin()),
@@ -606,7 +613,12 @@ impl Session {
                                 *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
                             }
                             usage.total_tokens = usage.input_tokens + usage.output_tokens;
-                            self.state.lock().await.context_tokens = input_tokens + output_tokens;
+                            {
+                                let mut st = self.state.lock().await;
+                                st.context_tokens = input_tokens + output_tokens;
+                                st.context_len = st.items.len();
+                                st.compacted = false;
+                            }
                             self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window });
                         }
                         Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
@@ -654,6 +666,11 @@ impl Session {
                     stripped_reasoning = false;
                     flush(&mut body, &mut segment);
                     self.push(eng, body).await;
+                    // The answer is counted in the call's output tokens; only what comes after it is estimated.
+                    if usage.total_tokens > 0 {
+                        let mut st = self.state.lock().await;
+                        st.context_len = st.items.len();
+                    }
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
                             self.inject(eng, s).await;
@@ -1009,8 +1026,8 @@ impl Session {
         }
     }
 
-    /// Summarises the older part of the history: on its own once the last call used 80% of the context window,
-    /// at once when the provider refused a request as too long or the user asked.
+    /// Summarises the older part of the history: on its own once the context passes the window minus the
+    /// configured reserve, at once when the provider refused a request as too long or the user asked.
     async fn compact(
         &self,
         eng: &Arc<Engine>,
@@ -1021,15 +1038,18 @@ impl Session {
         why: Why,
     ) -> Compacted {
         let focus = None;
-        let (items, tokens) = {
+        let (items, due) = {
             let st = self.state.lock().await;
-            (st.items.clone(), st.context_tokens)
+            (
+                st.items.clone(),
+                compaction_due(&st, &eng.config.compaction, eng.config.context_window),
+            )
         };
-        let window = eng.config.context_window;
-        if why == Why::Full && tokens * 10 < window * 8 {
+        if why == Why::Full && !due {
             return Compacted::NotNeeded;
         }
-        let keep = (window / 5).min(KEEP_RECENT_TOKENS) as usize;
+        let window = eng.config.context_window;
+        let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some(split) = crate::compact::split_point(&items, keep) else {
             return Compacted::NothingToCut;
         };
@@ -1095,6 +1115,8 @@ impl Session {
         st.items = new_items;
         st.items.extend(extra);
         st.context_tokens = 0;
+        st.context_len = 0;
+        st.compacted = true;
         drop(st);
         self.notify(
             client,
@@ -1171,6 +1193,24 @@ fn provider_error(e: ProviderError) -> RpcError {
     }
 }
 
+/// About how many tokens the next call starts from: what the last call measured, plus an estimate of what was
+/// added after it, which is mostly tool output and can be large. With no measurement (a session just opened or
+/// compacted) the whole history is estimated.
+fn context_estimate(st: &State) -> u64 {
+    let from = if st.context_tokens == 0 {
+        0
+    } else {
+        st.context_len.min(st.items.len())
+    };
+    let added: usize = st.items[from..].iter().map(crate::compact::estimate).sum();
+    st.context_tokens + added as u64
+}
+
+/// Whether the context is full enough to compact on its own.
+fn compaction_due(st: &State, c: &crate::config::Compaction, context_window: u64) -> bool {
+    c.auto && !st.compacted && context_estimate(st) >= c.threshold(context_window)
+}
+
 /// The text of a model call's answer, and why it ended.
 async fn collect_text(
     provider: &dyn codezal_providers::Provider,
@@ -1224,8 +1264,41 @@ mod tests {
             allowed_commands: vec![],
             allowed_folders: vec![],
             context_tokens: 0,
+            context_len: 0,
+            compacted: false,
             nested_instructions: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn compaction_counts_what_came_after_the_last_call() {
+        let c = crate::config::Compaction {
+            auto: true,
+            reserve_tokens: 200,
+            keep_recent_tokens: 100,
+        };
+        let mut st = state();
+        st.items = vec![
+            Item::user_text("x".repeat(400)),
+            Item::user_text("y".repeat(400)),
+        ];
+        // Nothing measured yet: the whole history is estimated (200 tokens).
+        assert_eq!(context_estimate(&st), 200);
+        assert!(!compaction_due(&st, &c, 1000));
+        assert!(compaction_due(&st, &c, 400));
+
+        // A call measured the first item; a large tool output after it pushes the context over the line.
+        st.context_tokens = 700;
+        st.context_len = 1;
+        assert_eq!(context_estimate(&st), 800);
+        assert!(compaction_due(&st, &c, 1000));
+
+        // Not again before a call has measured the compacted history, and never with auto off.
+        st.compacted = true;
+        assert!(!compaction_due(&st, &c, 1000));
+        st.compacted = false;
+        let off = crate::config::Compaction { auto: false, ..c };
+        assert!(!compaction_due(&st, &off, 1000));
     }
 
     fn bash(command: &str) -> Request {

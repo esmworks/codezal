@@ -38,10 +38,45 @@ pub struct Config {
     /// How hard models think (`low`, `medium`, `high`, `xhigh`, `max`); `None` leaves it to each model's
     /// default.
     pub thinking: Option<String>,
+    pub compaction: Compaction,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
     pub mcp_servers: Vec<McpServer>,
     /// Why servers of the config file were left out, for the client to show.
     pub mcp_problems: Vec<String>,
+}
+
+/// When the history is summarised to free context, and how much of it is kept as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compaction {
+    /// Whether it happens on its own as the context fills; off, it still happens when the provider refuses a
+    /// request as too long, and when the user asks.
+    pub auto: bool,
+    /// Context left free: compaction starts once the context passes the window minus this.
+    pub reserve_tokens: u64,
+    /// About how much of the newest history stays as it is.
+    pub keep_recent_tokens: u64,
+}
+
+impl Compaction {
+    /// The default headroom: room for a full answer and the tool output that may follow it, and at least 15% of
+    /// the window, since the context is measured only at each answer and estimated in between.
+    pub fn default_reserve(context_window: u64, max_output_tokens: u32) -> u64 {
+        (context_window * 15 / 100).max(u64::from(max_output_tokens) + 4096)
+    }
+
+    /// The context size from which compaction starts. The reserve never takes more than half the window, so a
+    /// large one on a small window still leaves a conversation room to grow.
+    pub fn threshold(&self, context_window: u64) -> u64 {
+        context_window - self.reserve_tokens.min(context_window / 2)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FileCompaction {
+    auto: Option<bool>,
+    reserve_tokens: Option<u64>,
+    keep_recent_tokens: Option<u64>,
 }
 
 /// The `thinking` levels: the effort levels Anthropic models take; OpenAI's APIs get the nearest they know.
@@ -60,6 +95,8 @@ struct FileConfig {
     default_mode: Option<String>,
     image_input: Option<bool>,
     thinking: Option<String>,
+    #[serde(default)]
+    compaction: FileCompaction,
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
@@ -175,17 +212,28 @@ impl Config {
         for p in &mcp_problems {
             tracing::warn!("{p}");
         }
+        let context_window = file.context_window.unwrap_or(200_000);
+        let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
+        let compaction = Compaction {
+            auto: file.compaction.auto.unwrap_or(true),
+            reserve_tokens: file
+                .compaction
+                .reserve_tokens
+                .unwrap_or_else(|| Compaction::default_reserve(context_window, max_output_tokens)),
+            keep_recent_tokens: file.compaction.keep_recent_tokens.unwrap_or(20_000),
+        };
         Ok(Config {
             home: home.into(),
             model,
             provider,
             models: file.models,
-            context_window: file.context_window.unwrap_or(200_000),
-            max_output_tokens: file.max_output_tokens.unwrap_or(16_384),
+            context_window,
+            max_output_tokens,
             max_iterations: file.max_iterations.unwrap_or(200),
             default_mode,
             image_input: file.image_input.unwrap_or(true),
             thinking,
+            compaction,
             mcp_servers,
             mcp_problems,
         })
@@ -354,6 +402,33 @@ mod tests {
         assert_eq!(p.headers["Authorization"], "Bearer sk-x");
         assert_eq!(c.model.as_deref(), Some("m1"));
         assert_eq!(c.default_mode, MODE_FULL_ACCESS);
+    }
+
+    #[test]
+    fn compaction_defaults_to_a_reserve_and_reads_the_file() {
+        let c = Config::from_parts(Path::new("/h"), FileConfig::default(), &|_| None).unwrap();
+        assert_eq!(
+            c.compaction,
+            Compaction {
+                auto: true,
+                reserve_tokens: 30_000,
+                keep_recent_tokens: 20_000
+            }
+        );
+        assert_eq!(c.compaction.threshold(200_000), 170_000);
+        // A small window keeps room for a whole answer; a reserve larger than half the window is capped.
+        assert_eq!(Compaction::default_reserve(32_000, 16_384), 20_480);
+        assert_eq!(c.compaction.threshold(40_000), 20_000);
+
+        let file: FileConfig = serde_json::from_str(
+            r#"{"contextWindow":1000000,"compaction":{"auto":false,"reserveTokens":50000,"keepRecentTokens":8000}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        assert!(!c.compaction.auto);
+        assert_eq!(c.compaction.threshold(c.context_window), 950_000);
+        assert_eq!(c.compaction.keep_recent_tokens, 8000);
+        assert!(serde_json::from_str::<FileConfig>(r#"{"compaction":{"reserve":1}}"#).is_err());
     }
 
     #[test]
