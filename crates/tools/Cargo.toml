@@ -20,6 +20,9 @@ codezal-protocol.workspace = true
 codezal-exec.workspace = true
 codezal-providers.workspace = true
 base64.workspace = true
+ignore = "0.4"
+globset = "0.4"
+regex = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

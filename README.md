@@ -68,6 +68,9 @@ OpenAI Responses and Anthropic Messages. It picks a provider in this order:
 - **Tools.** The model gets four tools and a plan: `read` (a file, 2000 lines or 50 KB at a time, or a PNG, JPEG,
   GIF or WebP picture, which goes to the model as an image), `bash` (a command, with a timeout in seconds), `edit`
   (exact replacements, each unique in the file) and `write` (a new file or a whole rewrite), plus `update_plan`.
+  Three read-only tools search without asking in either mode: `grep` (contents, by regex or literal text), `find`
+  (paths, by glob) and `ls`. The first two skip what `.gitignore` ignores and binary files, and all three cap
+  their output.
   Long command output keeps its end, where errors and results are, and the whole output is saved to a temporary
   file readable only by you, whose path the model is given. `"imageInput": false` in the config turns pictures off
   for models that cannot take them.

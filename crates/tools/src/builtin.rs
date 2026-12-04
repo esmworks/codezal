@@ -1,4 +1,4 @@
-//! Built-in tools: bash, read, edit, write and update_plan.
+//! Built-in tools: bash, read, edit, write and update_plan, plus the search tools in [`crate::search`].
 //!
 //! The first four are the whole of what a coding agent needs to work in a project; models know them well under
 //! these names and argument shapes. update_plan adds nothing the model must use, but gives ACP clients a plan to
@@ -22,6 +22,9 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(EditTool),
         Arc::new(WriteTool),
         Arc::new(UpdatePlan),
+        Arc::new(crate::search::GrepTool),
+        Arc::new(crate::search::FindTool),
+        Arc::new(crate::search::LsTool),
     ]
 }
 

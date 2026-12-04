@@ -6,6 +6,7 @@
 
 pub mod builtin;
 pub mod mcp;
+pub mod search;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
