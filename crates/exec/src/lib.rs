@@ -14,7 +14,7 @@ mod shell;
 pub use env::{is_secret_name, scrubbed_env};
 pub use group::ProcessGroup;
 pub use reaper::{reaper_main, Reaper};
-pub use shell::{program, shell};
+pub use shell::{native_path, program, shell};
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

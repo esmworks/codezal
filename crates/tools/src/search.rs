@@ -51,14 +51,7 @@ fn root(args: &Value, ctx: &ToolContext) -> PathBuf {
 
 fn root_location(args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
     let path = match str_arg(args, "path") {
-        Some(p) if !p.trim().is_empty() => {
-            let p = Path::new(p);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                cwd.join(p)
-            }
-        }
+        Some(p) if !p.trim().is_empty() => crate::resolve_path(cwd, p),
         _ => cwd.to_path_buf(),
     };
     vec![ToolCallLocation {

@@ -114,6 +114,14 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
             std::iter::once(word.as_str()).chain(value)
         });
         for w in candidates {
+            // Windows programs read `\` as a folder separator too: `..\x` climbs like `../x`.
+            let slashed;
+            let w = if cfg!(windows) && w.contains('\\') && !from_root(w) {
+                slashed = w.replace('\\', "/");
+                slashed.as_str()
+            } else {
+                w
+            };
             if names_variable(w) || (w.starts_with('~') && w != "~" && !w.starts_with("~/")) {
                 reach.unknown = true;
                 continue;
@@ -127,7 +135,7 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
                     }
                 }
             } else if from_root(w) {
-                native(w)
+                codezal_exec::native_path(w)
             } else if w == ".." || w.starts_with("../") || w.contains("/../") || w.ends_with("/..")
             {
                 cwd.join(w)
@@ -225,7 +233,7 @@ fn place(name: &str, base: &Path, home: Option<&Path>) -> Option<PathBuf> {
     } else if name.starts_with('~') {
         None
     } else {
-        Some(base.join(native(name)))
+        Some(base.join(codezal_exec::native_path(name)))
     }
 }
 
@@ -237,26 +245,6 @@ fn from_root(word: &str) -> bool {
         || cfg!(windows)
             && (word.starts_with('\\')
                 || b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
-}
-
-/// A path as the system reads it. Git for Windows' bash writes drive `C:` as `/c`, which Windows would read as
-/// the folder `c` at the top of the current drive.
-fn native(word: &str) -> PathBuf {
-    if cfg!(windows) {
-        let b = word.as_bytes();
-        if b.len() >= 2
-            && b[0] == b'/'
-            && b[1].is_ascii_alphabetic()
-            && (b.len() == 2 || b[2] == b'/')
-        {
-            return PathBuf::from(format!(
-                "{}:/{}",
-                b[1].to_ascii_uppercase() as char,
-                word[2..].trim_start_matches('/')
-            ));
-        }
-    }
-    PathBuf::from(word)
 }
 
 /// Where a path an `rm` names leads. A pattern may match all of the folder before its first wildcard when the

@@ -84,3 +84,41 @@ pub fn program(name: &str) -> PathBuf {
     }
     PathBuf::from(name)
 }
+
+/// A path as the system reads it. Git for Windows' bash writes drive `C:` as `/c`, which Windows would read as
+/// the folder `c` at the top of the current drive. Elsewhere the path is unchanged.
+pub fn native_path(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(p) = msys_drive(path) {
+            return PathBuf::from(p);
+        }
+    }
+    PathBuf::from(path)
+}
+
+/// `/c/x` as `C:/x`; `None` for a path that does not start with a drive written that way.
+fn msys_drive(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    (b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/'))
+        .then(|| {
+            format!(
+                "{}:/{}",
+                b[1].to_ascii_uppercase() as char,
+                path[2..].trim_start_matches('/')
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_bash_drive_path_as_a_drive() {
+        assert_eq!(msys_drive("/c/Users/x").as_deref(), Some("C:/Users/x"));
+        assert_eq!(msys_drive("/d").as_deref(), Some("D:/"));
+        for other in ["/cx/y", "/usr/bin", "c/x", "/", "C:/x", "/1/x"] {
+            assert_eq!(msys_drive(other), None, "{other}");
+        }
+    }
+}

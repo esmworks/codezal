@@ -745,17 +745,7 @@ fn location(path: &Path, line: Option<u32>) -> ToolCallLocation {
 
 fn path_location(args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
     match str_arg(args, "path") {
-        Some(p) => {
-            let p = Path::new(p);
-            vec![location(
-                &if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    cwd.join(p)
-                },
-                None,
-            )]
-        }
+        Some(p) => vec![location(&crate::resolve_path(cwd, p), None)],
         None => Vec::new(),
     }
 }

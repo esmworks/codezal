@@ -32,13 +32,14 @@ pub struct ToolContext {
 impl ToolContext {
     /// Resolves a path argument against the session's working directory.
     pub fn resolve(&self, p: &str) -> PathBuf {
-        let p = Path::new(p);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.cwd.join(p)
-        }
+        resolve_path(&self.cwd, p)
     }
+}
+
+/// A path argument from `cwd`. The places a call reaches are worked out with this too, so the path asked about
+/// is the path used. A drive written as bash on Windows writes it (`/c/x`) is read as that drive.
+pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
+    cwd.join(codezal_exec::native_path(p))
 }
 
 #[derive(Debug, Clone, PartialEq)]
