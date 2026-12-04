@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
 use crate::convert::{blocks_to_parts, clip, title_from};
+use crate::folders::{self, Folders};
 use crate::{Client, Engine};
 
 /// A steering message waiting to go into the turn; `ack` is answered once it is in the history.
@@ -57,6 +58,8 @@ pub struct State {
     pub always_allow: HashSet<String>,
     /// Shell commands the user allowed for the rest of the session, by their first words.
     pub allowed_commands: Vec<Rule>,
+    /// Folders outside the working one the user allowed for the rest of the session.
+    pub allowed_folders: Vec<PathBuf>,
     /// Tokens of the last model call (input plus output), which is what the next call starts from.
     pub context_tokens: u64,
     /// Instruction files below the working directory already given to the model with a file read.
@@ -73,69 +76,106 @@ impl Drop for EndTurn<'_> {
     }
 }
 
-/// What answering "always allow" remembers.
-#[derive(Debug, PartialEq)]
-enum Remember {
-    Tool,
-    Commands(Vec<Rule>),
+/// What a call needs allowed in the asking mode.
+#[derive(Debug, Default)]
+struct Request {
+    /// The tool's own approval, when the tool is asked about at all.
+    tool: Option<Approval>,
+    /// Places outside the working folder it reaches, as [`folders::real`] paths.
+    outside: Vec<PathBuf>,
+    /// Whether it names a place that cannot be known before it runs (`$HOME/x`).
+    unknown: bool,
+}
+
+/// What answering "always allow" remembers: the tool, rules for shell commands, folders outside the working one.
+#[derive(Debug, Default, PartialEq)]
+struct Remember {
+    tool: bool,
+    rules: Vec<Rule>,
+    folders: Vec<PathBuf>,
 }
 
 impl Remember {
     /// What "always" would remember for a call, or `None` when it is not offered.
-    fn offer(approval: &Approval) -> Option<Remember> {
-        match approval {
-            Approval::Tool => Some(Remember::Tool),
-            Approval::Commands(commands) => commands
-                .iter()
-                .map(|cmd| command::rule(cmd))
-                .collect::<Option<Vec<_>>>()
-                .map(Remember::Commands),
-            Approval::Once => None,
+    fn offer(req: &Request) -> Option<Remember> {
+        if req.unknown {
+            return None;
         }
+        let mut r = Remember::default();
+        match &req.tool {
+            Some(Approval::Tool) => r.tool = true,
+            Some(Approval::Commands(commands)) => {
+                r.rules = commands
+                    .iter()
+                    .map(|cmd| command::rule(cmd))
+                    .collect::<Option<_>>()?
+            }
+            Some(Approval::Once) => return None,
+            None => {}
+        }
+        for path in &req.outside {
+            let folder = folders::boundary(path)?;
+            if !r.folders.contains(&folder) {
+                r.folders.push(folder);
+            }
+        }
+        Some(r)
     }
 
-    /// The option's label, naming the rules so the user sees what they allow.
+    /// The option's label, naming the rules and folders so the user sees what they allow.
     fn option_name(&self) -> String {
-        match self {
-            Remember::Tool => "Always allow".into(),
-            Remember::Commands(rules) => format!(
-                "Always allow {}",
-                rules
-                    .iter()
-                    .map(|r| format!("`{r}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+        let mut name = "Always allow".to_string();
+        if !self.rules.is_empty() {
+            let rules: Vec<String> = self.rules.iter().map(|r| format!("`{r}`")).collect();
+            name = format!("{name} {}", rules.join(", "));
         }
+        if !self.folders.is_empty() {
+            let folders: Vec<String> = self.folders.iter().map(|f| folders::display(f)).collect();
+            let join = if self.tool || !self.rules.is_empty() {
+                "; also files in"
+            } else {
+                " files in"
+            };
+            name = format!("{name}{join} {}", folders.join(", "));
+        }
+        name
     }
 }
 
 impl State {
-    /// Whether an earlier "always" covers this call.
-    fn allows(&self, tool: &str, approval: &Approval) -> bool {
-        match approval {
-            Approval::Tool => self.always_allow.contains(tool),
-            Approval::Commands(commands) => {
+    /// Whether earlier "always" answers cover this call.
+    fn allows(&self, tool: &str, req: &Request) -> bool {
+        let tool_allowed = match &req.tool {
+            None => true,
+            Some(Approval::Tool) => self.always_allow.contains(tool),
+            Some(Approval::Commands(commands)) => {
                 !commands.is_empty()
                     && commands
                         .iter()
                         .all(|cmd| self.allowed_commands.iter().any(|r| r.covers(cmd)))
             }
-            Approval::Once => false,
-        }
+            Some(Approval::Once) => false,
+        };
+        tool_allowed
+            && !req.unknown
+            && req
+                .outside
+                .iter()
+                .all(|p| self.allowed_folders.iter().any(|f| p.starts_with(f)))
     }
 
     fn remember(&mut self, tool: &str, what: Remember) {
-        match what {
-            Remember::Tool => {
-                self.always_allow.insert(tool.to_string());
+        if what.tool {
+            self.always_allow.insert(tool.to_string());
+        }
+        for r in what.rules {
+            if !self.allowed_commands.contains(&r) {
+                self.allowed_commands.push(r);
             }
-            Remember::Commands(rules) => {
-                for r in rules {
-                    if !self.allowed_commands.contains(&r) {
-                        self.allowed_commands.push(r);
-                    }
-                }
+        }
+        for f in what.folders {
+            if !self.allowed_folders.contains(&f) {
+                self.allowed_folders.push(f);
             }
         }
     }
@@ -194,6 +234,7 @@ impl Session {
                 mode,
                 always_allow: HashSet::new(),
                 allowed_commands: Vec::new(),
+                allowed_folders: Vec::new(),
                 context_tokens: 0,
                 nested_instructions: HashSet::new(),
             }),
@@ -710,13 +751,15 @@ impl Session {
             Ok(a) => a,
             Err(e) => return ToolOutput::error(e),
         };
-        let approval = tool.approval(&args);
-        let (mode, allowed) = {
-            let st = self.state.lock().await;
-            (st.mode.clone(), st.allows(&c.name, &approval))
+        let mode = self.state.lock().await.mode.clone();
+        let req = if mode == MODE_ASK {
+            self.request(eng, tool.as_ref(), &args)
+        } else {
+            Request::default()
         };
-        if mode == MODE_ASK && tool.needs_permission() && !allowed {
-            let offer = Remember::offer(&approval);
+        let allowed = mode != MODE_ASK || self.state.lock().await.allows(&c.name, &req);
+        if !allowed {
+            let offer = Remember::offer(&req);
             let always = offer.as_ref().map(Remember::option_name);
             match self
                 .ask(client, tool.as_ref(), c, &args, always, cancel)
@@ -761,6 +804,31 @@ impl Session {
             }
         }
         out
+    }
+
+    /// What this call needs allowed in the asking mode: the tool itself if it is asked about, and the places
+    /// outside the working folder it reaches (the files a tool names, the paths in a command's arguments).
+    fn request(&self, eng: &Engine, tool: &dyn Tool, args: &Value) -> Request {
+        let inside = Folders::new(&self.cwd, eng.home());
+        let approval = tool.approval(args);
+        let (paths, unknown) = match &approval {
+            Approval::Commands(commands) => {
+                let reach = folders::command_reach(commands, &self.cwd);
+                (reach.paths, reach.unknown)
+            }
+            _ => (
+                tool.locations(args, &self.cwd)
+                    .iter()
+                    .map(|l| folders::real(Path::new(&l.path)))
+                    .collect(),
+                false,
+            ),
+        };
+        Request {
+            tool: tool.needs_permission().then_some(approval),
+            outside: paths.into_iter().filter(|p| !inside.contains(p)).collect(),
+            unknown,
+        }
     }
 
     async fn ask(
@@ -1010,13 +1078,24 @@ mod tests {
             mode: MODE_ASK.into(),
             always_allow: HashSet::new(),
             allowed_commands: vec![],
+            allowed_folders: vec![],
             context_tokens: 0,
             nested_instructions: HashSet::new(),
         }
     }
 
-    fn bash(command: &str) -> Approval {
-        command::split(command).map_or(Approval::Once, Approval::Commands)
+    fn bash(command: &str) -> Request {
+        Request {
+            tool: Some(command::split(command).map_or(Approval::Once, Approval::Commands)),
+            ..Default::default()
+        }
+    }
+
+    fn tool() -> Request {
+        Request {
+            tool: Some(Approval::Tool),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1049,10 +1128,52 @@ mod tests {
     #[test]
     fn other_tools_are_remembered_whole() {
         let mut st = state();
-        st.remember("edit", Remember::offer(&Approval::Tool).unwrap());
-        assert!(st.allows("edit", &Approval::Tool));
-        assert!(!st.allows("write", &Approval::Tool));
-        assert!(!st.allows("edit", &Approval::Once));
-        assert!(!st.allows("bash", &Approval::Commands(vec![])));
+        st.remember("edit", Remember::offer(&tool()).unwrap());
+        assert!(st.allows("edit", &tool()));
+        assert!(!st.allows("write", &tool()));
+        let once = Request {
+            tool: Some(Approval::Once),
+            ..Default::default()
+        };
+        assert!(!st.allows("edit", &once));
+        let empty = Request {
+            tool: Some(Approval::Commands(vec![])),
+            ..Default::default()
+        };
+        assert!(!st.allows("bash", &empty));
+    }
+
+    #[test]
+    fn reading_outside_is_asked_until_its_folder_is_allowed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = folders::real(tmp.path()).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let read = |file: &str| Request {
+            tool: None,
+            outside: vec![notes.join(file)],
+            unknown: false,
+        };
+        let mut st = state();
+        assert!(st.allows("read", &Request::default()));
+        assert!(!st.allows("read", &read("a.md")));
+        let offer = Remember::offer(&read("a.md")).unwrap();
+        assert_eq!(offer.folders, [notes.as_path()]);
+        assert!(offer.option_name().starts_with("Always allow files in "));
+        st.remember("read", offer);
+        assert!(st.allows("read", &read("b.md")));
+        assert!(st.allows("grep", &read("sub/c.md")));
+        // A command reaching the same folder still needs its own rule.
+        let mut cat = bash("cat x");
+        cat.outside = vec![notes.join("a.md")];
+        assert!(!st.allows("bash", &cat));
+        let offer = Remember::offer(&cat).unwrap();
+        assert!(offer
+            .option_name()
+            .starts_with("Always allow `cat *`; also files in "));
+        st.remember("bash", offer);
+        assert!(st.allows("bash", &cat));
+        cat.unknown = true;
+        assert!(!st.allows("bash", &cat));
+        assert_eq!(Remember::offer(&cat), None);
     }
 }

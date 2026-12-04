@@ -286,13 +286,18 @@ pub fn save_output(text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// A new file, readable only by this user, in a per-user folder under the temporary directory.
+/// The per-user folder under the temporary directory where long command output is saved for the model to read.
+pub fn spill_dir() -> PathBuf {
+    // SAFETY: getuid has no failure mode.
+    std::env::temp_dir().join(format!("codezal-{}", unsafe { libc::getuid() }))
+}
+
+/// A new file, readable only by this user, in [`spill_dir`].
 fn spill_file() -> Result<(PathBuf, std::fs::File), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    // SAFETY: getuid has no failure mode.
-    let dir = std::env::temp_dir().join(format!("codezal-{}", unsafe { libc::getuid() }));
+    let dir = spill_dir();
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

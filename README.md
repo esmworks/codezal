@@ -95,6 +95,12 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   every time and is never offered "always": substitutions such as `$(...)`, subshells, heredocs, redirects into
   files, variables or assignments in front of the program, and programs that run another command (`sudo`, `env`,
   `xargs`, `sh -c`, `find`).
+  `ask` also asks before any tool reaches outside the working folder and the repository it is in, since what is read
+  goes to the model provider: `read`, `grep`, `find` and `ls` on another path, an edit there, or a command whose
+  arguments name one (`cat ~/.ssh/config`, `ls ../other`, `cp x /tmp`). Paths are compared after following links
+  and `..`; the skill folders and the folder of saved command output count as inside. "Always" then also covers
+  that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
+  or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
   headers stay in memory. A session that stopped while a tool ran gets a placeholder result for that call when it
   is opened again.

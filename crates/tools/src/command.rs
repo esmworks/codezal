@@ -326,6 +326,12 @@ impl Splitter {
             {
                 return None
             }
+            // Reading a file from elsewhere hides a path the command's words do not show.
+            Some(Redirect::In)
+                if word.starts_with(['/', '~']) || word.contains("..") || word.contains('$') =>
+            {
+                return None
+            }
             Some(_) => {}
         }
         Some(())
@@ -417,6 +423,9 @@ mod tests {
             "echo hi &> out",
             "echo hi >&file",
             "echo hi >",
+            "wc -l < ~/.ssh/id_rsa",
+            "wc -l < /etc/passwd",
+            "wc -l < ../x",
             "FOO=1 git push",
             "PATH=/tmp git status",
             "if true; then rm x; fi",

@@ -41,7 +41,7 @@ pub fn git_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The user's home folder, for the files other agents keep there.
-fn user_home() -> Option<PathBuf> {
+pub(crate) fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
@@ -245,7 +245,7 @@ fn scan_skills(dir: &Path, depth: usize, out: &mut Vec<Skill>) {
 }
 
 /// Folders searched for skills, nearest first.
-fn skill_dirs(cwd: &Path, home: &Path, user_home: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn skill_dirs(cwd: &Path, home: &Path, user_home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for d in agents_dirs(cwd).iter().rev() {
         dirs.push(d.join(".agents").join("skills"));
