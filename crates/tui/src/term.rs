@@ -74,7 +74,9 @@ static ANSWERS: OnceLock<Answers> = OnceLock::new();
 /// Text typed while the terminal was being asked, which the asking read with the answers.
 static TYPED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-/// How long to wait for a terminal that answers nothing, not even the question every terminal answers.
+/// How long to wait for a terminal that answers nothing, not even the question every terminal answers. Only a Unix
+/// terminal is asked, so this and the reading of its answers exist there, the reading in the tests everywhere too.
+#[cfg(unix)]
 const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Asks the terminal its background colour and whether it speaks the kitty keyboard protocol. Done once, as early
@@ -159,6 +161,7 @@ fn ask_terminal() -> (Answers, String) {
 }
 
 /// What the terminal sent while being asked.
+#[cfg(any(unix, test))]
 #[derive(Debug, Default, PartialEq)]
 struct Parsed {
     answers: Answers,
@@ -168,6 +171,7 @@ struct Parsed {
     typed: String,
 }
 
+#[cfg(any(unix, test))]
 fn parse_answers(b: &[u8]) -> Parsed {
     let mut p = Parsed::default();
     let mut plain = Vec::new();
@@ -223,6 +227,7 @@ fn parse_answers(b: &[u8]) -> Parsed {
 }
 
 /// `rgb:R/G/B` with one to four hex digits a component, as X11 writes colours.
+#[cfg(any(unix, test))]
 fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let mut parts = s.strip_prefix("rgb:")?.split('/').map(|p| {
         let v = u32::from_str_radix(p, 16).ok()?;
