@@ -235,6 +235,8 @@ enum Done {
     Checkpoints(Result<Value, RpcError>),
     /// A subagent's work so far, for the call it was asked for.
     History(String, Result<Value, RpcError>),
+    /// The answer to stopping one subagent.
+    Stopped(Result<Value, RpcError>),
     /// The answer to going back (`true`) or to redoing (`false`).
     Rewound(bool, Result<Value, RpcError>),
 }
@@ -303,6 +305,23 @@ fn mode_rows(modes: &[(String, String, String)], current: &str) -> Vec<crate::pi
 }
 
 /// The rows of the subagent list: each subagent's name and task, and how it stands, the latest first.
+/// The subagent call `step` places from `call` among those of the transcript, in their order and going round; none
+/// when it is the only one.
+fn sibling(entries: &[Entry], call: &str, step: isize) -> Option<String> {
+    let calls: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Tool {
+                id, subagent: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let at = calls.iter().position(|c| *c == call)? as isize;
+    let n = calls.len() as isize;
+    (n > 1).then(|| calls[(at + step).rem_euclid(n) as usize].to_string())
+}
+
 fn agent_rows(entries: &[Entry]) -> Vec<crate::picker::Row> {
     entries
         .iter()
@@ -479,6 +498,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Enter", "send; during a turn, add to it"),
     ("Tab", "during a turn, send after it"),
     ("↑↓", "messages typed before, in an empty input"),
+    ("↓", "past the last of them, the subagents of the session"),
     ("Ctrl+J", "new line"),
     ("Esc", "stop the turn, or clear the input"),
     ("Esc Esc", "go back to an earlier message"),
@@ -489,6 +509,10 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+O", "show whole tool output"),
     ("drag", "copy text"),
     ("click a subagent", "see its work; or /agents"),
+    (
+        "in its work",
+        "←→ the others, ↑ back, ↓ the list, Esc Esc stop it",
+    ),
 ];
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
@@ -1068,6 +1092,8 @@ impl App {
             self.cursor = to;
         } else if let Some(text) = self.history.newer(&self.input) {
             self.recall(text);
+        } else if self.input.is_empty() && self.entries.iter().any(Entry::is_subagent) {
+            self.open_agents();
         } else {
             self.cursor = self.input.chars().count();
         }
@@ -2138,6 +2164,12 @@ impl App {
                 }
             }
             Done::History(call, r) => self.history_read(call, r),
+            Done::Stopped(r) => {
+                if let Err(e) = r {
+                    let note = format!("cannot stop it: {}", error_text(&e));
+                    self.flash = Some((note, tokio::time::Instant::now() + FLASH));
+                }
+            }
             Done::Rewound(back, r) => {
                 self.going_back = false;
                 self.rewound(back, r);
@@ -2315,22 +2347,69 @@ impl App {
         at.set(at.get().saturating_add_signed(by));
     }
 
-    /// Keys while a subagent's work is open: they read it, and Esc goes back. Ctrl+C goes back too rather than
-    /// stopping the turn, which a press meant for this view should not do.
+    /// Keys while a subagent's work is open: ← and → go to the others, ↑ back to the transcript, ↓ to the list of
+    /// them, and Esc twice stops this one while it works, once going back when it is done. Ctrl+C goes back too
+    /// rather than stopping the turn, which a press meant for this view should not do.
     fn on_view_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(call) = self.sub_view.as_ref().map(|v| v.call.clone()) else {
+            return;
+        };
+        let last_esc = self.last_esc.take();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.sub_view = None,
+            KeyCode::Esc => {
+                let now = tokio::time::Instant::now();
+                if !self.subagent_runs(&call) {
+                    self.sub_view = None;
+                } else if last_esc.is_some_and(|t| now - t < FLASH) {
+                    self.flash = None;
+                    self.stop_subagent(call);
+                } else {
+                    self.last_esc = Some(now);
+                    self.flash = Some(("Esc again stops this subagent".into(), now + FLASH));
+                }
+            }
+            KeyCode::Char('q') | KeyCode::Up => self.sub_view = None,
             KeyCode::Char('c') if ctrl => self.sub_view = None,
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
-            KeyCode::Up => self.scroll(1),
-            KeyCode::Down => self.scroll(-1),
+            KeyCode::Left | KeyCode::Right => {
+                let step = if key.code == KeyCode::Left { -1 } else { 1 };
+                if let Some(to) = sibling(&self.entries, &call, step) {
+                    self.open_subagent(to);
+                }
+            }
+            KeyCode::Down => self.open_agents(),
             KeyCode::PageUp => self.scroll(10),
             KeyCode::PageDown => self.scroll(-10),
             KeyCode::Home => self.sub_scroll.set(usize::MAX),
             KeyCode::End => self.sub_scroll.set(0),
             _ => {}
         }
+    }
+
+    /// Whether the subagent of `call` still works or waits to start, and so can be stopped.
+    fn subagent_runs(&self, call: &str) -> bool {
+        self.entries.iter().any(|e| {
+            matches!(e, Entry::Tool { id, subagent: true, status: ToolCallStatus::Pending | ToolCallStatus::InProgress, .. } if id == call)
+        })
+    }
+
+    /// Asks the agent to stop the subagent of `call`; the turn and the other subagents go on, and its row ends as
+    /// cancelled once the agent says so.
+    fn stop_subagent(&mut self, call: String) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_STOP_SUBAGENT,
+                    json!({"sessionId": session, "toolCallId": call}),
+                )
+                .await;
+            let _ = tx.send(Done::Stopped(r));
+        });
     }
 
     /// Opens the work of the subagent that `call` ran, in place of the transcript.
@@ -2782,9 +2861,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_subagent_list_holds_subagents_only_the_latest_first() {
-        let sub = |id: &str, status, calls: usize| Entry::Tool {
+    /// A `subagent` call of the transcript that made `calls` calls of its own.
+    fn sub(id: &str, status: ToolCallStatus, calls: usize) -> Entry {
+        Entry::Tool {
             id: id.into(),
             title: format!("explore · {id}"),
             kind: None,
@@ -2802,7 +2881,32 @@ mod tests {
             subagent: true,
             sub_session: None,
             started: None,
-        };
+        }
+    }
+
+    #[test]
+    fn arrows_go_round_the_subagents_in_their_order() {
+        let mut plain = sub("bash", ToolCallStatus::Completed, 0);
+        if let Entry::Tool { subagent, .. } = &mut plain {
+            *subagent = false;
+        }
+        let entries = vec![
+            sub("a", ToolCallStatus::Completed, 0),
+            plain,
+            sub("b", ToolCallStatus::InProgress, 0),
+            sub("c", ToolCallStatus::Pending, 0),
+        ];
+        assert_eq!(sibling(&entries, "a", 1).as_deref(), Some("b"));
+        assert_eq!(sibling(&entries, "b", -1).as_deref(), Some("a"));
+        assert_eq!(sibling(&entries, "c", 1).as_deref(), Some("a"));
+        assert_eq!(sibling(&entries, "a", -1).as_deref(), Some("c"));
+        // Not a subagent, or the only one: nowhere to go.
+        assert_eq!(sibling(&entries, "bash", 1), None);
+        assert_eq!(sibling(&entries[..1], "a", 1), None);
+    }
+
+    #[test]
+    fn the_subagent_list_holds_subagents_only_the_latest_first() {
         let mut plain = sub("bash", ToolCallStatus::Completed, 0);
         if let Entry::Tool { subagent, .. } = &mut plain {
             *subagent = false;

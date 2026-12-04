@@ -16,7 +16,7 @@ use codezal_protocol::{
     method, ContentBlock, HistoryParams, LoadSessionRequest, McpServer, Message, NewSessionRequest,
     PromptRequest, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
     SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
-    SetModeRequest, SetProviderRequest, SteeringRequest, PROTOCOL_VERSION,
+    SetModeRequest, SetProviderRequest, SteeringRequest, StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
@@ -370,6 +370,17 @@ async fn handle(
                 .map(|c| json!({"index": c.index, "text": c.text, "files": c.files}))
                 .collect();
             Ok(json!({ "checkpoints": list }))
+        }
+        method::SESSION_STOP_SUBAGENT => {
+            let p: StopSubagentParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            if !s.stop_subagent(&p.tool_call_id) {
+                return Err(RpcError::resource_not_found(format!(
+                    "no subagent of {} is running in this turn",
+                    p.tool_call_id
+                )));
+            }
+            Ok(json!({}))
         }
         method::SESSION_HISTORY => {
             let p: HistoryParams = parse(params)?;

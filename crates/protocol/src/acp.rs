@@ -40,6 +40,10 @@ pub mod method {
     /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
     /// A `subagent` call names that session in `_meta.codezal.subagentSessionId` once it has one.
     pub const SESSION_HISTORY: &str = "_codezal/session/history";
+    /// Stops one subagent of the running turn, Codezal's own: `{sessionId, toolCallId}`, the `subagent` call
+    /// that runs it. One still waiting for its turn to start never starts. The turn goes on, and the call ends
+    /// as cancelled with what the subagent wrote so far.
+    pub const SESSION_STOP_SUBAGENT: &str = "_codezal/session/stop_subagent";
     /// Provider configuration (unstable in ACP). Secrets travel in `headers` and stay in memory.
     pub const PROVIDERS_SET: &str = "providers/set";
     pub const PROVIDERS_LIST: &str = "providers/list";
@@ -353,6 +357,14 @@ pub struct LoadSessionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SessionIdParams {
     pub session_id: String,
+}
+
+/// Parameters of [`method::SESSION_STOP_SUBAGENT`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopSubagentParams {
+    pub session_id: String,
+    pub tool_call_id: String,
 }
 
 /// Parameters of [`method::SESSION_HISTORY`].

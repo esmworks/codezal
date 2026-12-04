@@ -761,7 +761,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         f.render_widget(
             Paragraph::new(Line::styled(
                 if app.sub_view.is_some() {
-                    " ↓ Jump to latest · End "
+                    " Jump to latest · End "
                 } else {
                     " ↓ Jump to latest · Ctrl+End "
                 },
@@ -796,7 +796,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
     let hint = if app.sub_view.is_some() {
-        " subagent · ↑↓ PgUp PgDn scroll · Ctrl+O whole output · Esc back "
+        " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy {
@@ -909,7 +909,21 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
         title,
         Style::default().add_modifier(Modifier::BOLD),
     )];
-    spans.push(Span::styled(" · Esc back", dim));
+    // Where it is among the session's subagents, which ← and → go through.
+    let calls: Vec<&str> = app
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Tool {
+                id, subagent: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let (Some(at), n @ 2..) = (calls.iter().position(|c| *c == v.call), calls.len()) {
+        spans.push(Span::styled(format!(" · {} of {n}", at + 1), dim));
+    }
+    spans.push(Span::styled(" · ↑ back", dim));
     if let Some(n) = &v.note {
         if !v.entries.is_empty() {
             spans.push(Span::styled(format!(" · {n}"), dim));

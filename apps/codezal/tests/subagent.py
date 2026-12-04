@@ -62,6 +62,11 @@ class Provider(BaseHTTPRequestHandler):
                 return self.calls([call("p5", "subagent", {"session_id": last.split()[1], "description": "more", "prompt": "EXPLORE more"})])
             if last.startswith("CONTINUE "):
                 return self.calls([call("p3", "subagent", {"session_id": last.split()[1], "description": "again", "prompt": "GENERAL follow-up"})])
+            if last == "STOPS":
+                calls = [call(f"p{7 + k}", "subagent", {"description": f"stop {k}", "prompt": "STOPME"}) for k in range(5)]
+                for k, c in enumerate(calls):
+                    c["index"] = k
+                return self.calls(calls)
             if last == "LOOP":
                 return self.calls([call("p6", "subagent", {"description": "search on", "prompt": "LOOPCHILD"})])
             if last == "SLOW":
@@ -71,6 +76,9 @@ class Provider(BaseHTTPRequestHandler):
             general["index"] = 1
             return self.calls([explore, general])
         first = users[0]
+        if first == "STOPME":
+            time.sleep(30)  # stopped long before this
+            return self.stream([{"content": "too late"}], "stop")
         if first == "LOOPCHILD":
             # Searches for ever, unless told to answer.
             if users[-1].startswith("You have reached the last"):
@@ -145,6 +153,7 @@ sid = None
 child_id = None
 explore_id = None
 slow_id = None
+stops_sent = 0.0
 permissions = []
 updates = []
 cancel_sent = 0.0
@@ -166,6 +175,12 @@ for line in agent.stdout:
                 explore_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
             if u["toolCallId"] == "p2" and u.get("status") == "completed" and child_id is None:
                 child_id = re.search(r"session_id: (\S+)", u["rawOutput"]["output"]).group(1)
+            if u["toolCallId"] == "p7" and u.get("status") == "in_progress" and not stops_sent:
+                # Each subagent stopped on its own, the fifth before it got a place to start.
+                stops_sent = time.time()
+                for k in range(5):
+                    send({"jsonrpc": "2.0", "id": 100 + k, "method": "_codezal/session/stop_subagent",
+                          "params": {"sessionId": sid, "toolCallId": f"p{7 + k}"}})
             if u["toolCallId"] == "p4" and slow_id is None:
                 slow_id = ((u.get("_meta") or {}).get("codezal") or {}).get("subagentSessionId")
             if u["toolCallId"] == "p4/z1" and u.get("status") == "in_progress":
@@ -178,11 +193,13 @@ for line in agent.stdout:
         check("result" in m, f"session/new failed: {m}")
         sid = m["result"]["sessionId"]
         prompt(3, "do two things")
+    elif 100 <= (m.get("id") or 0) < 105:
+        results[m["id"]] = m.get("result", m.get("error"))
     elif m.get("id") == 11:
         results[11] = m.get("result") or m.get("error")
         cancel_sent = time.time()
         send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
-    elif m.get("id") in (3, 4, 5, 7, 8, 9, 10, 12):
+    elif m.get("id") in (3, 4, 5, 7, 8, 9, 10, 12, 13):
         results[m["id"]] = m.get("result") or m.get("error")
         if m["id"] == 3:
             # A subagent's work can be read while the session still holds it...
@@ -203,6 +220,9 @@ for line in agent.stdout:
         elif m["id"] == 8:
             prompt(12, "LOOP")
         elif m["id"] == 12:
+            prompt(13, "STOPS")
+        elif m["id"] == 13:
+            results["stops_took"] = time.time() - stops_sent
             prompt(5, "SLOW")
         else:
             results["cancel_took"] = time.time() - cancel_sent
@@ -214,7 +234,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, 12, "cancel_took", "list"}, f"not every request was answered: {results}")
+check(set(results) == {3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 100, 101, 102, 103, 104, "stops_took", "cancel_took", "list"}, f"not every request was answered: {results}")
 # The client is told which calls run subagents and which session each runs in, to read its work by.
 named = [(u.get("_meta") or {}).get("codezal", {}) for u in updates if u["toolCallId"] == "p1"]
 calls = [u for u in updates if u["toolCallId"] == "p1" and u["sessionUpdate"] == "tool_call"]
@@ -254,7 +274,15 @@ check(again and again[0]["tools"] == ["read", "grep", "find", "ls"] and again[0]
 check(results[5]["stopReason"] == "cancelled", f"the cancelled turn ended with {results[5]}")
 check(results["cancel_took"] < 5, f"cancelling took {results['cancel_took']:.1f}s")
 check(len(results["list"]) == 1 and results["list"][0]["sessionId"] == sid, "subagent sessions are listed")
-check(len(os.listdir(os.path.join(home, "sessions"))) == 5, "subagent sessions were not saved")
+# Stopping subagents one by one leaves the turn going: it ends as usual once each is stopped.
+check(all(results[100 + k] == {} for k in range(5)), f"stopping: {[results[100 + k] for k in range(5)]}")
+check(results[13]["stopReason"] == "end_turn", f"the turn whose subagents were stopped: {results[13]}")
+check(results["stops_took"] < 5, f"stopping the subagents took {results['stops_took']:.1f}s")
+stopped = next(r["results"][-5:] for r in REQUESTS if not r["child"] and r["users"][-1] == "STOPS" and
+               any("too late" in x or "cancelled" in x for x in r["results"][-5:]))
+check(all(x.startswith("The subagent was cancelled.") for x in stopped[:4]), f"the running ones ended: {stopped[:4]}")
+check(stopped[4] == "The tool call was cancelled by the user before it ran.", f"the waiting one: {stopped[4]!r}")
+check(len(os.listdir(os.path.join(home, "sessions"))) == 9, "subagent sessions were not saved")
 # A subagent that would search for ever is told its limit, and on its last call to answer with what it has.
 loop = [r for r in REQUESTS if r["child"] and r["first"] == "LOOPCHILD"]
 check(len(loop) == 3 and all(r["limit_said"] for r in loop), f"the searching subagent made {len(loop)} calls")

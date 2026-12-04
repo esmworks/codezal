@@ -240,6 +240,9 @@ pub struct Session {
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
     pub(crate) child_usage: StdMutex<Vec<Usage>>,
+    /// What stops each `subagent` call of the current tool run on its own, by call id, those waiting to start
+    /// included: the user may stop one subagent and let the turn and the others go on.
+    subagent_stops: StdMutex<HashMap<String, CancellationToken>>,
     /// Held while one of this session's subagents asks a permission question: subagents running together would
     /// otherwise ask at once, and a client shows one question at a time.
     pub(crate) permission_lock: Arc<Mutex<()>>,
@@ -380,6 +383,7 @@ impl Session {
             instructions: None,
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
+            subagent_stops: StdMutex::new(HashMap::new()),
             permission_lock: Arc::new(Mutex::new(())),
             snapshots: OnceLock::new(),
             snapshots_off: AtomicBool::new(false),
@@ -1254,23 +1258,42 @@ impl Session {
                 .count()
                 .max(1);
             let group = &calls[i..i + together];
+            // Each subagent can be stopped alone, from before it starts: those beyond the first few wait.
+            let stops: Vec<CancellationToken> = group
+                .iter()
+                .map(|c| {
+                    if c.name != crate::subagent::NAME {
+                        return cancel.clone();
+                    }
+                    let t = cancel.child_token();
+                    if let Ok(mut all) = self.subagent_stops.lock() {
+                        all.insert(c.call_id.clone(), t.clone());
+                    }
+                    t
+                })
+                .collect();
             if together == 1 {
                 outs.push(
-                    self.run_and_finish(eng, client, registry, &group[0], cancel)
+                    self.run_and_finish(eng, client, registry, &group[0], &stops[0])
                         .await,
                 );
             } else {
                 // Made into a list first: a stream that maps with a closure here trips the compiler's check
                 // that the turn's future can move between threads.
                 let mut runs = Vec::with_capacity(group.len());
-                for c in group {
-                    runs.push(self.run_and_finish(eng, client, registry, c, cancel));
+                for (c, stop) in group.iter().zip(&stops) {
+                    runs.push(self.run_and_finish(eng, client, registry, c, stop));
                 }
                 let done: Vec<ToolOutput> = futures::stream::iter(runs)
                     .buffered(crate::subagent::MAX_TOGETHER)
                     .collect()
                     .await;
                 outs.extend(done);
+            }
+            if let Ok(mut all) = self.subagent_stops.lock() {
+                for c in group {
+                    all.remove(&c.call_id);
+                }
             }
             i += together;
         }
@@ -1284,6 +1307,16 @@ impl Session {
                 images: out.images,
             })
             .collect()
+    }
+
+    /// Stops the subagent that `call_id` runs, or keeps it from starting; false when no such call is running.
+    pub fn stop_subagent(&self, call_id: &str) -> bool {
+        let stop = self
+            .subagent_stops
+            .lock()
+            .ok()
+            .and_then(|all| all.get(call_id).cloned());
+        stop.map(|t| t.cancel()).is_some()
     }
 
     /// Runs one call and tells the client its result.

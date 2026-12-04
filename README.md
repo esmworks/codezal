@@ -169,8 +169,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   one, as on the last a turn allows, it is told to answer with what it found, with no more tools. The answer ends with the subagent's `session_id`, which
   the model can pass to continue it. In the TUI each subagent is one row, those called together in one list, with
   its state, how long it has worked and how many calls it made (each one's calls under it with Ctrl+O); one waiting
-  for a free place says so. A click on the row, or `/agents`, shows its whole work, followed as it goes, and Esc
-  goes back. Its permission questions are asked one at a time. Its session
+  for a free place says so. A click on the row, `/agents`, or ↓ in an empty input past the last message typed
+  shows its whole work, followed as it goes. There ← and → go to the other subagents, ↑ goes back, ↓ lists them
+  all, and Esc twice stops that one subagent, waiting or working, while the turn and the others go on; it answers
+  as cancelled with what it wrote so far. Its permission questions are asked one at a time. Its session
   is saved but not listed.
 
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
@@ -229,7 +231,8 @@ methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `
 put back); the last two replay the history as `session/update`s before they answer. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
-runs and after. Mid-turn messages use `_session/steering`
+runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one
+call of the running turn, one still waiting for a place included, and leaves the turn going. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the
