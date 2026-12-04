@@ -39,5 +39,7 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
 for needle in ["Hello from the fake model", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done."]:
-    print(f"{needle!r}: {'yes' if re.sub(r'\s+', '', needle) in text else 'NO'}")
+    # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
+    found = re.sub(r"\s+", "", needle) in text
+    print(f"{needle!r}: {'yes' if found else 'NO'}")
 print("exit status", os.waitstatus_to_exitcode(status))
