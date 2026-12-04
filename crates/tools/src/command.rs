@@ -370,9 +370,176 @@ impl Splitter {
     }
 }
 
+/// Programs that only read and print, whatever their arguments: they run in plan mode without asking.
+const READS: &[&str] = &[
+    "basename",
+    "cat",
+    "cmp",
+    "comm",
+    "cut",
+    "df",
+    "diff",
+    "dirname",
+    "du",
+    "echo",
+    "egrep",
+    "false",
+    "fgrep",
+    "grep",
+    "head",
+    "id",
+    "jq",
+    "ls",
+    "md5",
+    "md5sum",
+    "nl",
+    "printf",
+    "pwd",
+    "readlink",
+    "realpath",
+    "sha1sum",
+    "sha256sum",
+    "shasum",
+    "stat",
+    "tail",
+    "test",
+    "tr",
+    "true",
+    "uname",
+    "wc",
+    "which",
+    "whoami",
+];
+
+/// Git's subcommands that only read the repository.
+const GIT_READS: &[&str] = &[
+    "blame",
+    "cat-file",
+    "describe",
+    "diff",
+    "grep",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "rev-parse",
+    "shortlog",
+    "show",
+    "status",
+];
+
+/// Whether a simple command, as [`split`] gives it, only reads: a program from a fixed list whose arguments
+/// cannot make it write a file or run another program. Anything else, a build or a test included, is not.
+pub fn read_only(command: &[String]) -> bool {
+    let Some(program) = command.first() else {
+        return false;
+    };
+    // Lowercase, as for the rules: on a case-insensitive disk `LS` runs `ls`.
+    let name = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+    let args = &command[1..];
+    let has = |flags: &[&str]| {
+        args.iter().any(|a| {
+            flags
+                .iter()
+                .any(|f| a == f || a.starts_with(&format!("{f}=")))
+        })
+    };
+    match name.as_str() {
+        n if READS.contains(&n) => true,
+        // `rg --pre` runs a program on each file.
+        "rg" => !has(&["--pre"]),
+        // `find` runs commands with -exec and deletes with -delete; -fprint and the like write files.
+        "find" => !args.iter().any(|a| {
+            a.starts_with("-exec")
+                || a.starts_with("-ok")
+                || a == "-delete"
+                || a.starts_with("-fprint")
+                || a == "-fls"
+        }),
+        // `sort -o` writes its output to a file.
+        "sort" => !has(&["-o", "--output"]) && !args.iter().any(|a| a.starts_with("-o")),
+        // `sed -n 10,20p file` only prints lines; any other script may write (`w`) or edit in place.
+        "sed" => {
+            args.first().is_some_and(|a| a == "-n")
+                && args.get(1).is_some_and(|script| {
+                    script
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ",$p;".contains(c))
+                })
+                && !args
+                    .iter()
+                    .any(|a| a.starts_with("-i") || a.starts_with("--in-place"))
+        }
+        "git" => {
+            let Some(sub) = args.first() else {
+                return false;
+            };
+            if GIT_READS.contains(&sub.as_str()) {
+                // `--output` writes a diff or log to a file; an external diff tool runs a program.
+                return !has(&["--output", "--ext-diff"]);
+            }
+            // `git branch` alone, or with flags that only list.
+            sub == "branch"
+                && args[1..].iter().all(|a| {
+                    [
+                        "-a",
+                        "-r",
+                        "-v",
+                        "-vv",
+                        "--all",
+                        "--list",
+                        "--remotes",
+                        "--show-current",
+                        "--verbose",
+                    ]
+                    .contains(&a.as_str())
+                })
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_commands_that_read_count_as_read_only() {
+        let ro = |c: &str| split(c).unwrap().iter().all(|cmd| read_only(cmd));
+        for c in [
+            "ls -la src",
+            "cat a.rs | head -20",
+            "rg -n 'fn main' crates && wc -l x",
+            "git log --oneline -5",
+            "git diff HEAD~1 -- src",
+            "git branch -a",
+            "find . -name '*.rs'",
+            "sed -n 10,20p file.rs",
+            "sort names.txt",
+            "/usr/bin/LS",
+        ] {
+            assert!(ro(c), "{c}");
+        }
+        for c in [
+            "rm -rf target",
+            "ls; python x.py",
+            "cargo test",
+            "git commit -m x",
+            "git branch new-one",
+            "git diff --output=patch.txt",
+            "git -C other status",
+            "find . -name x -delete",
+            "find . -exec rm {} ;",
+            "sed -i s/a/b/ f",
+            "sed s/a/b/w out f",
+            "sort -o out in",
+            "rg --pre ./x pattern",
+            "npm install",
+        ] {
+            assert!(!ro(c), "{c}");
+        }
+        // What the split does not take, such as a redirect into a file, never gets this far.
+        assert_eq!(split("cat a > b"), None);
+    }
 
     fn words(command: &str) -> Vec<Vec<String>> {
         split(command).unwrap_or_else(|| panic!("`{command}` should split"))

@@ -268,6 +268,9 @@ struct FileProvider {
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
 pub const MODE_ASK: &str = "ask";
+/// Plan mode: the model looks around and proposes a plan, and nothing is changed. Files are not written,
+/// commands that only read run, and every other tool is asked about as in `ask`.
+pub const MODE_PLAN: &str = "plan";
 
 impl Config {
     pub fn load(home: &Path) -> Result<Config> {
@@ -358,9 +361,12 @@ impl Config {
             .or(provider_model);
         let default_mode = match file.default_mode.as_deref() {
             Some(MODE_ASK) => MODE_ASK.to_string(),
+            Some(MODE_PLAN) => MODE_PLAN.to_string(),
             Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
             Some(other) => {
-                anyhow::bail!("unknown defaultMode `{other}`; use {MODE_ASK} or {MODE_FULL_ACCESS}")
+                anyhow::bail!(
+                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                )
             }
         };
         let thinking = match file.thinking.as_deref() {

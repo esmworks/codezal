@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use codezal_protocol::{
     ContentBlock, PermissionOption, PermissionOutcome, PromptResponse, RequestPermissionRequest,
     RpcError, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate, Usage,
+    ToolCallStatus, ToolCallUpdate, ToolKind, Usage,
 };
 use codezal_providers::{FinishReason, Item, ModelEvent, ModelRequest, Part, ProviderError};
 use codezal_store::Record;
@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MODE_ASK, MODE_FULL_ACCESS};
+use crate::config::{MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
 use crate::convert::{clip, title_from};
 use crate::folders::{self, Folders};
 use crate::snapshot::{CaptureError, Snapshots};
@@ -407,12 +407,20 @@ impl Session {
     }
 
     /// The system prompt for this session's next model call.
-    pub(crate) fn system_prompt(&self, eng: &Engine) -> String {
+    pub(crate) fn system_prompt(&self, eng: &Engine, planning: bool) -> String {
         let base = crate::prompt::system_prompt(&self.cwd, eng.home());
         let mut p = match &self.agent {
             Some(a) => a.system_prompt(&base),
             None => base,
         };
+        if planning {
+            p.push_str("\n\n");
+            p.push_str(if self.parent.is_some() {
+                crate::prompt::PLAN_MODE_SUBAGENT
+            } else {
+                crate::prompt::PLAN_MODE
+            });
+        }
         if let Some(n) = self.subagent_steps(eng) {
             p.push_str(&format!(
                 "\n\nYou have at most {n} model calls for this task, the last of them for your answer: look \
@@ -977,9 +985,10 @@ impl Session {
                 .thinking
                 .clone()
                 .or_else(|| eng.config.thinking.clone());
+            let planning = self.state.lock().await.mode == MODE_PLAN;
             let req = ModelRequest {
                 model: model.clone(),
-                system: self.system_prompt(eng),
+                system: self.system_prompt(eng, planning),
                 items: self.state.lock().await.items.clone(),
                 tools: registry.specs(),
                 max_tokens: eng.config.max_output_tokens,
@@ -1395,15 +1404,28 @@ impl Session {
             Err(e) => return ToolOutput::error(e),
         };
         let mode = self.state.lock().await.mode.clone();
+        if mode == MODE_PLAN {
+            if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
+                return ToolOutput::error(why);
+            }
+        }
         // A deletion that may reach outside the working folder is asked about in every mode, each time.
         let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd);
-        let req = if mode == MODE_ASK {
-            self.request(eng, tool.as_ref(), &args)
-        } else {
+        let mut req = if mode == MODE_FULL_ACCESS {
             Request::default()
+        } else {
+            self.request(eng, tool.as_ref(), &args)
         };
-        let allowed =
-            !reaches_out && (mode != MODE_ASK || self.state.lock().await.allows(&c.name, &req));
+        // In plan mode a command that only reads runs as a read does; any other is asked about as in `ask`.
+        if mode == MODE_PLAN {
+            if let Some(Approval::Commands(commands)) = &req.tool {
+                if !commands.is_empty() && commands.iter().all(|c| command::read_only(c)) {
+                    req.tool = None;
+                }
+            }
+        }
+        let allowed = !reaches_out
+            && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req));
         if !allowed {
             let offer = if reaches_out {
                 None
@@ -1686,7 +1708,8 @@ impl Session {
 
     /// About how many tokens a request carries besides the history: the system prompt and tool definitions.
     fn overhead(&self, eng: &Engine) -> usize {
-        crate::compact::overhead_tokens(&self.system_prompt(eng), &self.registry().specs())
+        // Counted with plan mode's words, the longer of the two.
+        crate::compact::overhead_tokens(&self.system_prompt(eng, true), &self.registry().specs())
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there
@@ -1709,12 +1732,28 @@ impl Session {
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<(), RpcError> {
-        if mode != MODE_ASK && mode != MODE_FULL_ACCESS {
+        if ![MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN].contains(&mode) {
             return Err(RpcError::invalid_params(format!("unknown mode `{mode}`")));
         }
         self.state.lock().await.mode = mode.into();
         Ok(())
     }
+}
+
+/// Why plan mode refuses a tool, or `None` when the tool may run there: nothing that changes files runs while
+/// planning, and the to-do list waits for the plan to be carried out.
+fn refused_in_plan(tool: &dyn Tool, name: &str) -> Option<String> {
+    if tool.kind() == ToolKind::Edit {
+        return Some(format!(
+            "Plan mode is on, so `{name}` does not run: no file is changed while planning. Put this change in \
+             the plan instead."
+        ));
+    }
+    (name == "update_plan").then(|| {
+        "Plan mode is on: give the plan in your answer, inside <proposed_plan> and </proposed_plan>. The to-do \
+         list is for carrying it out."
+            .to_string()
+    })
 }
 
 enum Permission {

@@ -26,6 +26,19 @@ permission. Use edit for changes to existing files and write for new files or co
 steps. Start a command that does not end on its own (a dev server, a watcher) with bash's run_in_background and \
 follow it with bash_output, rather than letting it time out. When you are done, answer briefly with what you changed and anything left open.";
 
+/// Added to the system prompt while the session is in plan mode.
+pub const PLAN_MODE: &str = "Plan mode is on. The user wants a plan before anything is changed: find out what \
+the task needs and propose how to do it, but do not do it. No file can be changed now (write and edit are \
+refused), and a shell command that does more than read is asked about, so run only what you need to learn. \
+Read the code involved and ask the user about choices that are theirs to make. A request to change something \
+is a request to plan that change. End your answer with the plan between <proposed_plan> and </proposed_plan> \
+lines, in Markdown: what will change, in which files, in what order, and how the result will be checked. Do \
+not ask whether to go ahead: once your answer ends the user is offered to carry the plan out.";
+
+/// Added to a subagent's system prompt while its session is in plan mode.
+pub const PLAN_MODE_SUBAGENT: &str = "Plan mode is on: no file can be changed (write and edit are refused), \
+and a shell command that does more than read is asked about. Look and report; do not try to change anything.";
+
 /// Largest instruction file read; longer files are cut.
 const MAX_AGENTS_BYTES: usize = 32 * 1024;
 /// Instruction file names by priority: a folder contributes the first one it has.
