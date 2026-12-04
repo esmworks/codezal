@@ -298,12 +298,14 @@ fn hold(total: usize, at: usize, row: usize, height: usize) -> usize {
 }
 
 /// The scroll offset from the bottom to draw with, and keep. While you read further up, text added below would
-/// push what you read up the screen, so the offset grows by the rows added and the screen stays put. It is then
+/// push what you read up the screen, so the offset grows by the rows added and the screen stays put; rows taken
+/// away below, as a finished turn's work folds, shrink it the same way. It is then
 /// capped at the top and kept capped, so a wheel spun past the top owes nothing when it turns back.
 fn settle_scroll(up: usize, rows_before: usize, rows: usize, height: usize) -> usize {
     let mut up = up;
-    if up > 0 && rows_before > 0 && rows > rows_before {
-        up = up.saturating_add(rows - rows_before);
+    if up > 0 && rows_before > 0 {
+        // Rows taken away, as a turn's work folds once it ends, are taken from the offset the same way.
+        up = up.saturating_add(rows).saturating_sub(rows_before);
     }
     up.min(rows.saturating_sub(height))
 }
@@ -1868,6 +1870,10 @@ mod tests {
         assert_eq!(settle_scroll(10, 100, 130, 20), 40);
         // Fewer rows than the screen: nothing to scroll.
         assert_eq!(settle_scroll(5, 0, 10, 20), 0);
+        // The last turn's work folded into 80 fewer rows below what is read: it stays on screen.
+        assert_eq!(settle_scroll(100, 200, 120, 40), 20);
+        // More rows gone than the offset: the end of the transcript.
+        assert_eq!(settle_scroll(10, 200, 120, 40), 0);
     }
 
     #[test]

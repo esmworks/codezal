@@ -70,7 +70,10 @@ pub fn items(
         if opened {
             explore(entries, work.clone(), open, &mut out);
         } else {
-            out.extend(kept(entries, work.clone()).map(Item::One));
+            let answered = entries[work.end..end]
+                .iter()
+                .any(|e| matches!(e, Entry::Agent(_)));
+            out.extend(kept(entries, work.clone(), answered).map(Item::One));
         }
         explore(entries, work.end..end, open, &mut out);
     }
@@ -101,30 +104,43 @@ fn explore(entries: &[Entry], range: Range<usize>, open: &HashSet<String>, out: 
 }
 
 /// A finished turn's work: from its start to its last call or thought, when it holds two or more of them. What
-/// follows is its answer.
+/// follows is its answer. Updating the plan after answering does not end the work, and work with a call still
+/// running, as one can be when a message was sent while the turn ran, is not folded.
 fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
-    let step = |e: &Entry| matches!(e, Entry::Tool { .. } | Entry::Thought(_));
+    let step = |e: &Entry| {
+        matches!(e, Entry::Thought(_))
+            || matches!(e, Entry::Tool { kind, subagent, .. }
+                if *subagent || *kind != Some(ToolKind::Think))
+    };
     let last = turn.clone().rev().find(|&i| step(&entries[i]))?;
-    let steps = entries[turn.start..=last]
-        .iter()
-        .filter(|e| step(e))
-        .count();
-    (steps >= 2).then_some(turn.start..last + 1)
+    let work = turn.start..last + 1;
+    let running = entries[work.clone()].iter().any(|e| {
+        matches!(
+            e,
+            Entry::Tool {
+                status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
+                ..
+            }
+        )
+    });
+    let steps = entries[work.clone()].iter().filter(|e| step(e)).count();
+    (steps >= 2 && !running).then_some(work)
 }
 
-/// What a closed turn's work keeps in sight: errors and notes, calls that failed, a plan offered to be carried
-/// out, and the latest list of steps.
-fn kept(entries: &[Entry], work: Range<usize>) -> impl Iterator<Item = usize> + '_ {
-    let plan = work
-        .clone()
-        .rev()
-        .find(|&i| matches!(entries[i], Entry::Plan(_)));
+/// What a closed turn's work keeps in sight: everything but the calls that went well, the thoughts, earlier plans
+/// and the text written along the way. Its last text stays too when no answer follows the work, as when the turn
+/// was stopped or ended with a call, so the turn never loses what it said last; and so does a plan offered to be
+/// carried out.
+fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<Item = usize> + '_ {
+    let last = |want: fn(&Entry) -> bool| work.clone().rev().find(|&i| want(&entries[i]));
+    let plan = last(|e| matches!(e, Entry::Plan(_)));
+    let said = last(|e| matches!(e, Entry::Agent(_))).filter(|_| !answered);
     work.filter(move |&i| match &entries[i] {
-        Entry::Error(_) | Entry::Info(_) => true,
         Entry::Tool { status, .. } => *status == ToolCallStatus::Failed,
-        Entry::Agent(t) => t.contains("<proposed_plan>"),
+        Entry::Thought(_) => false,
+        Entry::Agent(t) => t.contains("<proposed_plan>") || Some(i) == said,
         Entry::Plan(_) => Some(i) == plan,
-        _ => false,
+        _ => true,
     })
 }
 
@@ -456,6 +472,70 @@ pub(crate) mod tests {
         ];
         let shown = items(&entries, &HashSet::new(), false, Some(false));
         assert_eq!(shown, (0..5).map(Item::One).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_turn_ending_with_a_call_keeps_what_it_said_last() {
+        let mut entries = vec![
+            Entry::User("look".into()),
+            read("a"),
+            read("b"),
+            Entry::Agent("the answer".into()),
+            call(
+                "s",
+                ToolKind::Execute,
+                "git status",
+                ToolCallStatus::Completed,
+            ),
+        ];
+        let none = HashSet::new();
+        assert_eq!(
+            items(&entries, &none, false, Some(false)),
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..5,
+                    open: false
+                },
+                Item::One(3),
+            ]
+        );
+        // Updating the plan after answering leaves the answer after the work.
+        entries[4] = call(
+            "p",
+            ToolKind::Think,
+            "Update plan",
+            ToolCallStatus::Completed,
+        );
+        assert_eq!(
+            items(&entries, &none, false, Some(false))[1..],
+            [
+                Item::Steps {
+                    range: 1..3,
+                    open: false
+                },
+                Item::One(3),
+                Item::One(4),
+            ]
+        );
+    }
+
+    #[test]
+    fn work_with_a_call_still_running_is_not_folded() {
+        // A message sent while the turn ran ends the turn before it, whose command still runs.
+        let entries = vec![
+            Entry::User("start".into()),
+            read("a"),
+            call(
+                "x",
+                ToolKind::Execute,
+                "npm test",
+                ToolCallStatus::InProgress,
+            ),
+            Entry::User("and also".into()),
+        ];
+        let shown = items(&entries, &HashSet::new(), false, Some(true));
+        assert!(!shown.iter().any(|i| matches!(i, Item::Steps { .. })));
     }
 
     #[test]
