@@ -9,7 +9,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use codezal_tools::removal::Removals;
+use codezal_tools::removal::{Removals, Target};
 
 /// The folders a session may read without asking.
 #[derive(Debug, Clone)]
@@ -142,10 +142,10 @@ pub fn command_reach(commands: &[Vec<String>], cwd: &Path) -> Reach {
 
 /// Whether a recursive or forced deletion may reach beyond what the working folder holds, and is asked about in
 /// every mode. It may go unasked only when each of its targets lies inside the working folder or its repository
-/// (`target`, `node_modules`, `build/*`) or inside the temporary folder. The folders themselves, a target that
-/// leaves them, a repository's `.git` and a target that cannot be known before the command runs (`$DIR`, a
-/// relative path after `cd`, what `xargs` hands over) are asked about. A working folder that holds the home
-/// folder or the whole disk holds nothing that may go unasked.
+/// (`target`, `node_modules`, `build/*`, `*/dist`, `cd app && rm -rf dist`) or inside the temporary folder. The
+/// folders themselves, a target that leaves them, a repository's `.git` and a target that cannot be known before
+/// the command runs (`$DIR`, a relative name after `cd $X`, what `xargs` hands over) are asked about. A working
+/// folder that holds the home folder or the whole disk holds nothing that may go unasked.
 pub fn removal_reaches_out(r: &Removals, cwd: &Path) -> bool {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
@@ -153,6 +153,10 @@ pub fn removal_reaches_out(r: &Removals, cwd: &Path) -> bool {
     let temp = [real(&std::env::temp_dir()), real(Path::new("/tmp"))];
     reaches_out(r, cwd, home.as_deref(), &temp)
 }
+
+/// How many `cd`s before a relative name are followed; past that the name counts as unknown, since each subset
+/// of them is a folder the name may be in.
+const MAX_CD: usize = 3;
 
 fn reaches_out(r: &Removals, cwd: &Path, home: Option<&Path>, temp: &[PathBuf]) -> bool {
     if !r.found {
@@ -168,51 +172,94 @@ fn reaches_out(r: &Removals, cwd: &Path, home: Option<&Path>, temp: &[PathBuf]) 
     }
     free.retain(|d| d.parent().is_some() && !home.is_some_and(|h| h.starts_with(d)));
     free.extend_from_slice(temp);
-    r.targets.iter().any(|t| {
-        let Some(path) = removal_target(t, &cwd, home, r.moves) else {
-            return true;
-        };
+    let is_free = |path: &Path| {
         // The working folder itself, or one it is in, is never free, also inside its repository.
-        cwd.starts_with(&path)
-            || !free.iter().any(|d| {
+        !cwd.starts_with(path)
+            && free.iter().any(|d| {
                 path.strip_prefix(d).is_ok_and(|rest| {
                     rest.components().next().is_some() && rest.file_name() != Some(".git".as_ref())
                 })
             })
-    })
+    };
+    r.targets
+        .iter()
+        .any(|t| match removal_paths(t, &cwd, home) {
+            Some(paths) => !paths.iter().all(|p| is_free(p)),
+            None => true,
+        })
 }
 
-/// Where an `rm` target leads; for a pattern, the folder before its first wildcard, since the pattern may match
-/// all of that folder. `None` when that cannot be known before the command runs.
-fn removal_target(target: &str, cwd: &Path, home: Option<&Path>, moves: bool) -> Option<PathBuf> {
-    // Any `$` may stand for anything: `$1`, `"$@"`, `$'/'`, a substitution.
-    if target.contains(['$', '`']) {
+/// Every place an `rm` target may lead: a relative name from the working folder and from each folder that any
+/// of the `cd`s before it may have left the command in. `None` when one cannot be known before the command runs.
+fn removal_paths(target: &Target, cwd: &Path, home: Option<&Path>) -> Option<Vec<PathBuf>> {
+    let name = target.path.as_str();
+    // Any `$` may stand for anything: `$1`, `"$@"`, `$'/'`, a substitution. A brace alternative may start a
+    // path of its own: `{/,x}` is `/` and `x`.
+    if name.contains(['$', '`']) || ["{/", ",/", "{~", ",~"].iter().any(|b| name.contains(b)) {
         return None;
     }
-    let path = if target == "~" || target.starts_with("~/") {
-        home?.join(target.trim_start_matches('~').trim_start_matches('/'))
-    } else if target.starts_with('~') {
+    if name.starts_with(['/', '~']) {
+        return Some(vec![removal_path(&place(name, cwd, home)?)?]);
+    }
+    let cds = &target.after_cd;
+    if cds.len() > MAX_CD {
         return None;
-    } else if target.starts_with('/') {
-        PathBuf::from(target)
-    } else if moves {
-        return None;
+    }
+    let mut paths = Vec::new();
+    for subset in 0..1usize << cds.len() {
+        let mut folder = cwd.to_path_buf();
+        for (i, cd) in cds.iter().enumerate() {
+            if subset & (1 << i) != 0 {
+                folder = place(cd, &folder, home)?;
+            }
+        }
+        paths.push(removal_path(&folder.join(name))?);
+    }
+    Some(paths)
+}
+
+/// A folder or file named from `base`, with `~` as the home folder.
+fn place(name: &str, base: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if name.contains(['$', '`']) {
+        None
+    } else if name == "~" || name.starts_with("~/") {
+        Some(home?.join(name.trim_start_matches('~').trim_start_matches('/')))
+    } else if name.starts_with('~') {
+        None
     } else {
-        cwd.join(target)
-    };
+        Some(base.join(name))
+    }
+}
+
+/// Where a path an `rm` names leads. A pattern may match all of the folder before its first wildcard when the
+/// wildcard is in the last part (`build/*`), and only what is below that folder otherwise (`*/dist`).
+fn removal_path(path: &Path) -> Option<PathBuf> {
     let wild = |c: &Component| {
         c.as_os_str()
             .to_string_lossy()
             .contains(['*', '?', '[', '{'])
     };
-    let fixed: PathBuf = path.components().take_while(|c| !wild(c)).collect();
+    let mut parts = path.components();
+    let mut fixed = PathBuf::new();
+    let mut first_wild = None;
+    for c in parts.by_ref() {
+        if wild(&c) {
+            first_wild = Some(c);
+            break;
+        }
+        fixed.push(c);
+    }
+    let rest: Vec<Component> = parts.collect();
     // `build/*/../..` and `build/{a,..}` climb back out of the folder before the wildcard.
-    if path
-        .components()
-        .skip_while(|c| !wild(c))
+    if first_wild
+        .iter()
+        .chain(&rest)
         .any(|c| c.as_os_str().to_string_lossy().contains(".."))
     {
         return None;
+    }
+    if let (Some(w), false) = (first_wild, rest.is_empty()) {
+        fixed.push(w);
     }
     Some(real(&fixed))
 }
@@ -348,6 +395,13 @@ mod tests {
             "rm -rf ../lib",
             "rm -rf build 2>/dev/null",
             "rm -f ../.git/index.lock",
+            "rm -rf */dist",
+            "rm -rf **/node_modules",
+            "rm -rf build/*/cache",
+            "rm -rf {a,b}/dist",
+            "cd build && rm -rf x",
+            "cd .. && rm -rf app/build",
+            "cd build; cd x && rm -rf y",
             &format!("rm -rf {}", app.join("build").display()),
             &format!("rm -rf {}/x", scratch.display()),
         ] {
@@ -367,6 +421,16 @@ mod tests {
             "rm -rf $DIR",
             "rm -f \"$(cat list)\"",
             "cd /tmp && rm -rf x",
+            "cd build; rm -rf ../../x",
+            "cd $X && rm -rf x",
+            "cd ~ && rm -rf x",
+            "cd a; cd b; cd c; cd d; rm -rf x",
+            "rm -rf */",
+            "rm -rf .*",
+            "rm -rf */..",
+            "rm -rf {/,x}",
+            "rm -rf build{,/../../..}",
+            "rm -rf x{,~}",
             "ls | xargs rm -rf",
             "rm -rf target ../../other",
             "rm -rf $(pwd)",

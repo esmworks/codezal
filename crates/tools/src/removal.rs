@@ -14,20 +14,31 @@ const MAX_DEPTH: usize = 8;
 /// Programs that hand the command they run arguments of their own (`find -exec rm {}`, `xargs rm`).
 const FEEDS_ARGUMENTS: &[&str] = &["xargs", "find", "parallel"];
 
-/// Programs that change the folder the commands after them run in.
+/// Programs that change the folder the commands after them run in, other than a `cd` that names its folder.
 const MOVES: &[&str] = &["cd", "pushd", "popd"];
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Removals {
     /// Whether a recursive or forced `rm` runs at all.
     pub found: bool,
-    /// What those `rm` commands name, as written with the quotes removed.
-    pub targets: Vec<String>,
-    /// Whether the command changes folder, so a relative target may lie anywhere.
-    pub moves: bool,
-    /// Whether some target cannot be read from the words: an `rm` gets its arguments from another program, or
-    /// scripts nest too deep to read.
+    /// What those `rm` commands name.
+    pub targets: Vec<Target>,
+    /// Whether some target cannot be read from the words: an `rm` gets its arguments from another program, a
+    /// relative name follows a change to a folder the words do not name, or scripts nest too deep to read.
     pub unknown: bool,
+    /// The folders `cd` named so far, while reading.
+    folders: Vec<String>,
+    /// Whether the command has changed to a folder the words do not name (`cd $X`, `cd -`, `popd`).
+    lost: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    /// The name as written, with the quotes removed.
+    pub path: String,
+    /// The folders `cd` named before this `rm`, in order. Any of them may not have taken effect (a `cd` that
+    /// failed, or ran in a subshell or an `if`), so a relative name is judged from each folder it may be in.
+    pub after_cd: Vec<String>,
 }
 
 pub fn removals(command: &str) -> Removals {
@@ -62,8 +73,21 @@ fn command(words: &[String], depth: usize, out: &mut Removals) {
     };
     let name = program_name(&words[start]);
     let args = &words[start + 1..];
-    if MOVES.contains(&name.as_str()) {
-        out.moves = true;
+    if name == "cd" {
+        let folder = args.iter().find(|a| !(a.len() > 1 && a.starts_with('-')));
+        match folder.map(String::as_str) {
+            None => out.folders.push("~".into()),
+            Some(f)
+                if f == "-"
+                    || f.contains(['$', '`'])
+                    || (f.starts_with('~') && f != "~" && !f.starts_with("~/")) =>
+            {
+                out.lost = true
+            }
+            Some(f) => out.folders.push(f.to_string()),
+        }
+    } else if MOVES.contains(&name.as_str()) {
+        out.lost = true;
     } else if name == "rm" {
         rm(args, false, out);
     } else if RUNS_OTHERS.contains(&name.as_str()) {
@@ -102,7 +126,13 @@ fn rm(args: &[String], fed: bool, out: &mut Removals) {
         out.found = true;
         // With no name to read, what it deletes comes from somewhere the words do not show.
         out.unknown |= fed || targets.is_empty();
-        out.targets.extend(targets);
+        let relative = |t: &String| !t.starts_with(['/', '~']);
+        out.unknown |= out.lost && targets.iter().any(relative);
+        let after_cd = out.folders.clone();
+        out.targets.extend(targets.into_iter().map(|path| Target {
+            path,
+            after_cd: after_cd.clone(),
+        }));
     }
 }
 
@@ -261,7 +291,7 @@ mod tests {
     fn targets(command: &str) -> Vec<String> {
         let r = removals(command);
         assert!(r.found, "`{command}` should count");
-        r.targets
+        r.targets.into_iter().map(|t| t.path).collect()
     }
 
     #[test]
@@ -346,9 +376,18 @@ mod tests {
 
     #[test]
     fn notes_a_change_of_folder_and_nesting_too_deep() {
-        let r = removals("cd / && rm -rf x");
-        assert!(r.moves && r.targets == ["x"]);
-        assert!(!removals("rm -rf x").moves);
+        let r = removals("cd app && cd -P ../lib; rm -rf x");
+        assert_eq!(r.targets[0].after_cd, ["app", "../lib"]);
+        assert!(!r.unknown);
+        assert_eq!(removals("cd; rm -rf x").targets[0].after_cd, ["~"]);
+        assert!(removals("rm -rf x").targets[0].after_cd.is_empty());
+        for lost in ["cd $X", "cd -", "cd ~bob", "pushd x", "cd `pwd`"] {
+            assert!(removals(&format!("{lost} && rm -rf x")).unknown, "`{lost}`");
+            assert!(
+                !removals(&format!("{lost} && rm -rf /x")).unknown,
+                "`{lost}`"
+            );
+        }
         let mut deep = "rm -rf x".to_string();
         for _ in 0..12 {
             deep = format!("sh -c '{}'", deep.replace('\'', r"'\''"));

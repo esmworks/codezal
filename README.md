@@ -122,10 +122,11 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
   In both modes a recursive or forced `rm` (`-r`, `-R`, `-f`, also through `sudo`, `sh -c`, `$(...)` or `xargs`) is
   asked about each time, never with "always", unless every path it names lies inside the working folder or its
-  repository, or inside the temporary folder: `rm -rf target` runs, while `rm -rf ~`, `rm -rf .`, `rm -rf *`,
-  `rm -rf ../other`, `rm -rf .git`, `rm -rf $DIR` and a relative path after `cd` are asked about. `codezal exec`
-  has no one to ask and declines them. This catches mistakes, not a determined script: a deletion made by a
-  program or a script file is not seen.
+  repository, or inside the temporary folder: `rm -rf target`, `rm -rf */dist` and `cd app && rm -rf dist` run
+  (a relative path after `cd` is judged from every folder the command may be in), while `rm -rf ~`, `rm -rf .`,
+  `rm -rf *`, `rm -rf ../other`, `rm -rf .git`, `rm -rf $DIR` and a relative path after `cd $X` are asked about.
+  `codezal exec` has no one to ask and declines them. This catches mistakes, not a determined script: a deletion
+  made by a program or a script file is not seen.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
   headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, which the agent's own
   tools can read like any file of yours. A session that stopped while a tool ran gets a placeholder result for that call when it
