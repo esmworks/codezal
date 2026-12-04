@@ -34,9 +34,9 @@ pub struct Config {
     pub max_output_tokens: u32,
     /// Model calls allowed in one turn before it stops with `max_turn_requests`.
     pub max_iterations: u32,
-    /// Model calls a subagent gets for its task, fewer than a turn's: the turn waits for it, so a subagent that
-    /// keeps searching holds up the whole conversation. The last one is spent on its answer.
-    pub subagent_max_iterations: u32,
+    /// Model calls a subagent gets for its task when one is set, the last of them spent on its answer. None by
+    /// default: a subagent works as long as a turn may, since one stopped midway leaves its task undone.
+    pub subagent_max_iterations: Option<u32>,
     /// `full-access` or `ask`.
     pub default_mode: String,
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
@@ -406,7 +406,7 @@ impl Config {
             context_window,
             max_output_tokens,
             max_iterations: file.max_iterations.unwrap_or(200),
-            subagent_max_iterations: file.subagent_max_iterations.unwrap_or(40),
+            subagent_max_iterations: file.subagent_max_iterations,
             default_mode,
             image_input: file.image_input.unwrap_or(true),
             thinking,

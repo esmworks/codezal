@@ -163,9 +163,9 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
   normal system prompt plus its agent's instructions; it has the session's tools except `subagent`, asks in the
-  session's mode, and stops when you press Esc. The turn waits for its subagents, so each gets 40 model calls
-  (`subagentMaxIterations` in the config, or `steps` in its definition): it is told so, and on the last one it is
-  told to answer with what it found, with no more tools. The answer ends with the subagent's `session_id`, which
+  session's mode, and stops when you press Esc. A subagent works as long as a turn may; `subagentMaxIterations`
+  in the config, or `steps` in its definition, gives it fewer model calls. It is told how many, and on its last
+  one, as on the last a turn allows, it is told to answer with what it found, with no more tools. The answer ends with the subagent's `session_id`, which
   the model can pass to continue it. In the TUI each subagent is one row, those called together in one list, with
   its state, how long it has worked and how many calls it made (each one's calls under it with Ctrl+O); one waiting
   for a free place says so. A click on the row, or `/agents`, shows its whole work, followed as it goes, and Esc

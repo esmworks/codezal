@@ -404,6 +404,51 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_works_as_long_as_a_turn_unless_given_fewer_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = r#""provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}"#;
+        let plain = engine(dir.path(), &format!("{{{provider}}}"), &[]);
+        let capped = engine(
+            dir.path(),
+            &format!(r#"{{{provider},"maxIterations":30,"subagentMaxIterations":50}}"#),
+            &[],
+        );
+        let session = |parent: bool, steps: Option<u32>| {
+            let mut s = crate::session::Session::new(
+                "s".into(),
+                dir.path().into(),
+                vec![],
+                None,
+                String::new(),
+            );
+            s.parent = parent.then(|| "p".to_string());
+            s.agent = steps.map(|n| crate::agents::Agent {
+                name: "a".into(),
+                description: "d".into(),
+                tools: None,
+                model: None,
+                steps: Some(n),
+                prompt: String::new(),
+                path: None,
+            });
+            s
+        };
+        // No limit of its own: a turn's, and nothing said about it.
+        assert_eq!(session(true, None).step_limit(&plain), 200);
+        assert!(!session(true, None)
+            .system_prompt(&plain)
+            .contains("at most"));
+        // The config's, then the definition's, never past a turn's.
+        assert_eq!(session(true, None).step_limit(&capped), 30);
+        assert_eq!(session(true, Some(12)).step_limit(&capped), 12);
+        assert!(session(true, Some(12))
+            .system_prompt(&capped)
+            .contains("at most 12 model calls"));
+        // The main session keeps a turn's limit whatever subagents get.
+        assert_eq!(session(false, Some(12)).step_limit(&capped), 30);
+    }
+
+    #[test]
     fn a_model_naming_its_provider_goes_there_and_a_bare_one_to_the_provider_in_use() {
         let dir = tempfile::tempdir().unwrap();
         let e = engine(

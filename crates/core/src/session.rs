@@ -387,17 +387,16 @@ impl Session {
     }
 
     /// The system prompt for this session's next model call.
-    fn system_prompt(&self, eng: &Engine) -> String {
+    pub(crate) fn system_prompt(&self, eng: &Engine) -> String {
         let base = crate::prompt::system_prompt(&self.cwd, eng.home());
         let mut p = match &self.agent {
             Some(a) => a.system_prompt(&base),
             None => base,
         };
-        if self.parent.is_some() {
+        if let Some(n) = self.subagent_steps(eng) {
             p.push_str(&format!(
-                "\n\nYou have at most {} model calls for this task, the last of them for your answer: look \
-                 where the answer is likely to be, not everywhere.",
-                self.step_limit(eng)
+                "\n\nYou have at most {n} model calls for this task, the last of them for your answer: look \
+                 where the answer is likely to be, not everywhere."
             ));
         }
         if let Some(text) = &self.instructions {
@@ -409,14 +408,20 @@ impl Session {
     /// Model calls one turn of this session may make. A subagent gets fewer: the turn that called it waits for
     /// it.
     pub(crate) fn step_limit(&self, eng: &Engine) -> u32 {
-        let all = eng.config.max_iterations;
-        if self.parent.is_some() {
-            let own = self.agent.as_ref().and_then(|a| a.steps);
-            own.unwrap_or(eng.config.subagent_max_iterations)
-                .clamp(1, all.max(1))
-        } else {
-            all
-        }
+        self.subagent_steps(eng)
+            .unwrap_or(eng.config.max_iterations)
+    }
+
+    /// The model calls a subagent was given, by its definition or the config; none is given unless asked for,
+    /// since a subagent stopped midway leaves its task to be done again. At most a turn's own limit.
+    fn subagent_steps(&self, eng: &Engine) -> Option<u32> {
+        self.parent.as_ref()?;
+        let all = eng.config.max_iterations.max(1);
+        self.agent
+            .as_ref()
+            .and_then(|a| a.steps)
+            .or(eng.config.subagent_max_iterations)
+            .map(|n| n.clamp(1, all))
     }
 
     pub fn registry(&self) -> Registry {
