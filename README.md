@@ -24,9 +24,22 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
   commands run with variables that look like secrets removed from their environment.
 - **Guards that explain themselves.** In `ask` mode, "always allow" covers the command's leading words, which the
   question shows, and reads outside the project are asked about because they go to the provider. A recursive or
-  forced `rm` that reaches outside the project is asked about in every mode.
+  forced `rm` that reaches outside the project, and any tool reaching the saved API keys, are asked about in every
+  mode.
 - **One binary.** Written in Rust; npm or cargo installs a single executable, with no runtime beside it (on Windows,
   commands run in Git Bash).
+
+## Safety defaults
+
+Codezal starts in `full-access` mode: it runs commands and edits files without asking, as the account that started
+it, and with no sandbox. That suits a project under version control on your own machine. For anything else, set
+`"defaultMode": "ask"` in `~/.codezal/config.json` (or press Shift+Tab, or type `/mode ask`, in the TUI), or run it
+in a container or a virtual machine. In every mode it asks each time before a recursive or forced `rm` reaches
+outside the project, and before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`).
+Commands run with variables that look like secrets removed from their environment. In `ask` mode, "always allow"
+remembers a command's first words, which the question shows, and never covers code handed to an interpreter inline
+(`python3 -c`, `node -e`). [Modes](#behaviour-worth-knowing) below has the details; these guards catch mistakes, not
+a determined script.
 
 ## Install
 
@@ -151,7 +164,10 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the
   question shows: `git push origin main` gives `git push *`, `ls -la` gives `ls *`, and `cargo build && cargo test`
-  needs both `cargo build *` and `cargo test *`. A command whose words may not say what it runs is asked about
+  needs both `cargo build *` and `cargo test *`. An interpreter's rule names its script or module:
+  `python3 manage.py migrate` gives `python3 manage.py *` and `python3 -m pytest` gives `python3 -m pytest *`, so
+  one approved script never lets any code run; code given inline (`python3 -c`, `node -e`) or behind another flag is
+  asked about every time. A command whose words may not say what it runs is asked about
   every time and is never offered "always": substitutions such as `$(...)`, subshells, heredocs, redirects into
   files, variables or assignments in front of the program, and programs that run another command (`sudo`, `env`,
   `xargs`, `sh -c`, `find`).
@@ -175,10 +191,14 @@ their effort level, with a summary of their reasoning shown; OpenAI's APIs get `
   `rm -rf *`, `rm -rf ../other`, `rm -rf .git`, `rm -rf $DIR` and a relative path after `cd $X` are asked about.
   `codezal exec` has no one to ask and declines them. This catches mistakes, not a determined script: a deletion
   made by a program or a script file is not seen.
+  In every mode, too, a call that reaches the file holding the API keys typed into a client (`~/.codezal/auth.json`),
+  the Codezal folder itself or a pattern in it (`~/.codezal/*`) is asked about each time, never with "always", since
+  what a tool reads goes to the model provider; `codezal exec` declines it. A command that searches a folder above
+  it (`grep -r key ~`) is not caught.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
-  headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, which the agent's own
-  tools can read like any file of yours. A session that stopped while a tool ran gets a placeholder result for that call when it
-  is opened again.
+  headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, readable only by you; a
+  tool call that reaches it is asked about each time (see Modes). A session that stopped while a tool ran gets a
+  placeholder result for that call when it is opened again.
 - **Commands** run in their own process group with secrets removed from their environment (variables that look
   like keys, tokens or passwords). `GITHUB_TOKEN` and `GH_TOKEN` are among them, so a tool such as `gh` uses the
   login it stored itself (`gh auth login`). If Codezal is killed, a small watchdog process stops the commands it
