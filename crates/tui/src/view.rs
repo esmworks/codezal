@@ -12,78 +12,128 @@ use crate::markdown::{clean, plain, render};
 
 /// Tool output lines shown under a tool call.
 const TOOL_PREVIEW_LINES: usize = 6;
-/// Transcript lines kept for drawing.
-const MAX_LINES: usize = 5000;
 
-fn transcript(app: &App) -> Text<'static> {
+/// An entry as last drawn, with its lines wrapped to `width`.
+struct Drawn {
+    entry: Entry,
+    width: u16,
+    lines: Vec<Line<'static>>,
+    rows: usize,
+}
+
+/// Lines of the transcript, kept per entry. Drawing Markdown and wrapping lines costs time in proportion to the
+/// whole conversation, while a frame changes at most the last few entries: an entry is drawn again only when it
+/// or the width differs from the last time.
+#[derive(Default)]
+pub struct DrawCache {
+    drawn: Vec<Drawn>,
+}
+
+impl DrawCache {
+    /// Brings the cache up to date with `entries` and returns each entry's height in rows.
+    fn update(&mut self, entries: &[Entry], width: u16) -> Vec<usize> {
+        self.drawn.truncate(entries.len());
+        for (i, e) in entries.iter().enumerate() {
+            if let Some(d) = self.drawn.get(i) {
+                if d.width == width && d.entry == *e {
+                    continue;
+                }
+            }
+            let lines = entry_lines(e);
+            let rows = Paragraph::new(lines.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(width);
+            let d = Drawn {
+                entry: e.clone(),
+                width,
+                lines,
+                rows,
+            };
+            match self.drawn.get_mut(i) {
+                Some(slot) => *slot = d,
+                None => self.drawn.push(d),
+            }
+        }
+        self.drawn.iter().map(|d| d.rows).collect()
+    }
+}
+
+/// Which rows to draw: the entries from `first` on, skipping `skip` rows of the first.
+fn window(rows: &[usize], height: usize, up: usize) -> (usize, usize) {
+    let total: usize = rows.iter().sum();
+    let top = total.saturating_sub(height).saturating_sub(up);
+    let mut first = 0;
+    let mut above = 0;
+    while first < rows.len() && above + rows[first] <= top {
+        above += rows[first];
+        first += 1;
+    }
+    (first, top - above)
+}
+
+fn entry_lines(e: &Entry) -> Vec<Line<'static>> {
     let dim = Style::default().fg(Color::DarkGray);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for e in &app.entries {
-        match e {
-            Entry::User(t) => {
-                for (i, l) in clean(t).lines().enumerate() {
-                    let prefix = if i == 0 { "› " } else { "  " };
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            prefix,
-                            Style::default()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(l.to_string(), Style::default().add_modifier(Modifier::BOLD)),
-                    ]));
-                }
-            }
-            Entry::Agent(t) => lines.extend(render(t)),
-            Entry::Thought(t) => lines.extend(plain(t, dim)),
-            Entry::Tool {
-                title,
-                status,
-                output,
-                ..
-            } => {
-                let (mark, color) = match status {
-                    ToolCallStatus::Pending => ("○", Color::Yellow),
-                    ToolCallStatus::InProgress => ("◐", Color::Yellow),
-                    ToolCallStatus::Completed => ("✓", Color::Green),
-                    ToolCallStatus::Failed => ("✗", Color::Red),
-                };
+    match e {
+        Entry::User(t) => {
+            for (i, l) in clean(t).lines().enumerate() {
+                let prefix = if i == 0 { "› " } else { "  " };
                 lines.push(Line::from(vec![
-                    Span::styled(format!("{mark} "), Style::default().fg(color)),
-                    Span::styled(clean(title), Style::default().fg(Color::Blue)),
+                    Span::styled(
+                        prefix,
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(l.to_string(), Style::default().add_modifier(Modifier::BOLD)),
                 ]));
-                let output = clean(output);
-                let out: Vec<&str> = output.lines().collect();
-                for l in out.iter().take(TOOL_PREVIEW_LINES) {
-                    lines.push(Line::styled(format!("  {l}"), dim));
-                }
-                if out.len() > TOOL_PREVIEW_LINES {
-                    lines.push(Line::styled(
-                        format!("  … {} more lines", out.len() - TOOL_PREVIEW_LINES),
-                        dim,
-                    ));
-                }
             }
-            Entry::Plan(entries) => {
-                for p in entries {
-                    let mark = match p.status.as_str() {
-                        "completed" => "[x]",
-                        "in_progress" => "[>]",
-                        _ => "[ ]",
-                    };
-                    lines.push(Line::from(format!("{mark} {}", clean(&p.content))));
-                }
-            }
-            Entry::Info(t) => lines.extend(plain(t, dim)),
-            Entry::Error(t) => lines.extend(plain(t, Style::default().fg(Color::Red))),
         }
-        lines.push(Line::default());
+        Entry::Agent(t) => lines.extend(render(t)),
+        Entry::Thought(t) => lines.extend(plain(t, dim)),
+        Entry::Tool {
+            title,
+            status,
+            output,
+            ..
+        } => {
+            let (mark, color) = match status {
+                ToolCallStatus::Pending => ("○", Color::Yellow),
+                ToolCallStatus::InProgress => ("◐", Color::Yellow),
+                ToolCallStatus::Completed => ("✓", Color::Green),
+                ToolCallStatus::Failed => ("✗", Color::Red),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{mark} "), Style::default().fg(color)),
+                Span::styled(clean(title), Style::default().fg(Color::Blue)),
+            ]));
+            let output = clean(output);
+            let out: Vec<&str> = output.lines().collect();
+            for l in out.iter().take(TOOL_PREVIEW_LINES) {
+                lines.push(Line::styled(format!("  {l}"), dim));
+            }
+            if out.len() > TOOL_PREVIEW_LINES {
+                lines.push(Line::styled(
+                    format!("  … {} more lines", out.len() - TOOL_PREVIEW_LINES),
+                    dim,
+                ));
+            }
+        }
+        Entry::Plan(entries) => {
+            for p in entries {
+                let mark = match p.status.as_str() {
+                    "completed" => "[x]",
+                    "in_progress" => "[>]",
+                    _ => "[ ]",
+                };
+                lines.push(Line::from(format!("{mark} {}", clean(&p.content))));
+            }
+        }
+        Entry::Info(t) => lines.extend(plain(t, dim)),
+        Entry::Error(t) => lines.extend(plain(t, Style::default().fg(Color::Red))),
     }
-    // Only the end of a long transcript is drawn: scrolling offsets are 16-bit, and nobody pages that far back.
-    if lines.len() > MAX_LINES {
-        lines.drain(..lines.len() - MAX_LINES);
-    }
-    Text::from(lines)
+    lines.push(Line::default());
+    lines
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -98,11 +148,22 @@ pub fn draw(f: &mut Frame, app: &App) {
     ])
     .areas(area);
 
-    let para = Paragraph::new(transcript(app)).wrap(Wrap { trim: false });
-    let total = para.line_count(main.width).min(u16::MAX as usize) as u16;
-    let max_up = total.saturating_sub(main.height);
-    let up = app.scroll_up.min(max_up);
-    f.render_widget(para.scroll((max_up - up, 0)), main);
+    // Only the entries that reach the screen are handed to the paragraph.
+    let mut cache = app.draw_cache.borrow_mut();
+    let rows = cache.update(&app.entries, main.width);
+    let (first, skip) = window(&rows, main.height as usize, app.scroll_up as usize);
+    let mut lines = Vec::new();
+    let mut taken = 0;
+    for d in &cache.drawn[first..] {
+        if taken >= skip + main.height as usize {
+            break;
+        }
+        lines.extend(d.lines.iter().cloned());
+        taken += d.rows;
+    }
+    drop(cache);
+    let para = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+    f.render_widget(para.scroll((skip as u16, 0)), main);
 
     if let Some(p) = &app.permission {
         let text = Line::from(vec![
@@ -228,6 +289,32 @@ fn fit_path(path: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_rows_on_screen_are_drawn() {
+        // Entries of 3, 4 and 5 rows; a screen of 6 rows.
+        let rows = [3, 4, 5];
+        assert_eq!(window(&rows, 6, 0), (1, 3));
+        assert_eq!(window(&rows, 6, 2), (1, 1));
+        assert_eq!(window(&rows, 6, 5), (0, 1));
+        assert_eq!(window(&rows, 6, 100), (0, 0));
+        assert_eq!(window(&rows, 20, 0), (0, 0));
+        assert_eq!(window(&[], 6, 0), (0, 0));
+    }
+
+    #[test]
+    fn an_entry_is_drawn_again_only_when_it_changes() {
+        let mut cache = DrawCache::default();
+        let mut entries = vec![Entry::Info("a".into()), Entry::Agent("one".into())];
+        assert_eq!(cache.update(&entries, 40), [2, 2]);
+        let first = cache.drawn[0].lines.as_ptr();
+        entries[1] = Entry::Agent("one\n\ntwo".into());
+        assert_eq!(cache.update(&entries, 40), [2, 4]);
+        assert_eq!(cache.drawn[0].lines.as_ptr(), first);
+        assert_eq!(cache.update(&entries, 2), [2, 6]);
+        entries.pop();
+        assert_eq!(cache.update(&entries, 2), [2]);
+    }
 
     #[test]
     fn small_use_is_not_shown_as_zero() {

@@ -15,8 +15,12 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::stream::{Pending, FRAME};
+
+/// Shortest time between two frames: about 60 a second.
+const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 use crate::Options;
 
+#[derive(Clone, PartialEq)]
 pub enum Entry {
     User(String),
     Agent(String),
@@ -56,6 +60,7 @@ pub struct App {
     pub entries: Vec<Entry>,
     /// Answer text received during a turn and not drawn yet.
     pending: Option<Pending>,
+    pub draw_cache: std::cell::RefCell<crate::view::DrawCache>,
     pub input: String,
     /// Cursor position in `input`, in chars.
     pub cursor: usize,
@@ -94,6 +99,7 @@ pub async fn run(opts: Options) -> Result<()> {
             HELP
         ))],
         pending: None,
+        draw_cache: Default::default(),
         input: String::new(),
         cursor: 0,
         busy: false,
@@ -126,13 +132,33 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
+    // Frames are drawn at most every MIN_FRAME. A fast stream sends many small updates; all that arrive between
+    // two frames are applied first and drawn once. Keys are drawn at once, so typing never waits for a frame.
+    let mut last_draw: Option<tokio::time::Instant> = None;
+    let mut dirty = true;
+    let mut urgent = false;
     let result = async {
         loop {
-            terminal.draw(|f| crate::view::draw(f, &app))?;
+            let due = last_draw.map(|t| t + MIN_FRAME);
+            if dirty && (urgent || due.is_none_or(|d| d <= tokio::time::Instant::now())) {
+                terminal.draw(|f| crate::view::draw(f, &app))?;
+                last_draw = Some(tokio::time::Instant::now());
+                dirty = false;
+                urgent = false;
+            }
+            let wake = due.unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
-                Some(ev) = keys.recv() => app.on_term(ev).await,
+                Some(ev) = keys.recv() => {
+                    app.on_term(ev).await;
+                    urgent = true;
+                }
                 ev = events.recv() => match ev {
-                    Some(ev) => app.on_agent(ev),
+                    Some(ev) => {
+                        app.on_agent(ev);
+                        while let Ok(ev) = events.try_recv() {
+                            app.on_agent(ev);
+                        }
+                    }
                     None => {
                         app.agent_gone = true;
                         break;
@@ -140,7 +166,9 @@ pub async fn run(opts: Options) -> Result<()> {
                 },
                 Some(d) = done_rx.recv() => app.on_done(d),
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
+                _ = tokio::time::sleep_until(wake), if dirty => continue,
             }
+            dirty = true;
             if app.quit || app.agent_gone {
                 break;
             }
