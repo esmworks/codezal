@@ -120,6 +120,17 @@ mod connect {
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
 const DOUBLE_ESC: std::time::Duration = std::time::Duration::from_millis(600);
 
+/// The mode to switch a new session to: the one chosen before, when there was one and the session did not start
+/// in it.
+fn mode_to_keep<'a>(before: &'a str, now: &str) -> Option<&'a str> {
+    (!before.is_empty() && before != now).then_some(before)
+}
+
+/// The session /clear closes: the one left, unless there was none or it is the one now open.
+fn session_to_close(leaving: Option<String>, now: Option<&str>) -> Option<String> {
+    leaving.filter(|id| Some(id.as_str()) != now)
+}
+
 /// The modes a session state offers, as id, name and description; None when it names none. A mode without a name
 /// goes by its id.
 fn modes_from(v: &Value) -> Option<Vec<(String, String, String)>> {
@@ -383,7 +394,9 @@ pub async fn run(opts: Options) -> Result<()> {
     };
     match &opts.resume {
         Some(id) => app.load(id.clone()),
-        None => app.new_session().await,
+        None => {
+            app.new_session().await;
+        }
     }
 
     let (key_tx, mut keys) = mpsc::unbounded_channel();
@@ -627,7 +640,9 @@ impl App {
         }
     }
 
-    async fn new_session(&mut self) {
+    /// Starts a session with the model and the mode of the one before, so a new session does not quietly go
+    /// back to the default mode and run tools that were set to ask first. Whether it started.
+    async fn new_session(&mut self) -> bool {
         match self
             .client
             .request(
@@ -641,13 +656,38 @@ impl App {
                 self.title = None;
                 self.context = None;
                 let wanted = self.model.clone();
+                let wanted_mode = self.mode.clone();
                 self.apply_state(&v);
                 if !wanted.is_empty() && wanted != self.model {
                     self.set_model(wanted).await;
                 }
+                if let Some(mode) = mode_to_keep(&wanted_mode, &self.mode) {
+                    let mode = mode.to_string();
+                    if let Err(e) = self.request_mode(mode.clone()).await {
+                        self.error(format!(
+                            "the new session is in mode {}, not {mode}: {e}",
+                            self.mode
+                        ));
+                    }
+                }
+                true
             }
-            Err(e) => self.error(format!("cannot start a session: {}", error_text(&e))),
+            Err(e) => {
+                self.error(format!("cannot start a session: {}", error_text(&e)));
+                false
+            }
         }
+    }
+
+    /// Asks the agent to close session `id`: its MCP servers stop, and it stays saved for `/sessions`. A close
+    /// that fails only leaves it open, so nothing waits for the answer.
+    fn close_session(&self, id: String) {
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let _ = client
+                .request(method::SESSION_CLOSE, json!({"sessionId": id}))
+                .await;
+        });
     }
 
     async fn set_model(&mut self, model: String) {
@@ -845,11 +885,23 @@ impl App {
         match cmd {
             "/help" => self.entries.push(Entry::Help(help_text(&self.commands))),
             "/quit" | "/exit" => self.quit = true,
-            "/new" => {
+            // Both start a session with the same model and mode. /new leaves the one before open; /clear closes
+            // it, which stops its MCP servers, once the new one has started.
+            "/new" | "/clear" => {
+                let leaving = self.session.clone();
                 self.entries = vec![Entry::Banner];
                 self.pending = None;
-                self.new_session().await;
-                self.info("new session");
+                if !self.new_session().await {
+                    return;
+                }
+                if cmd == "/clear" {
+                    if let Some(old) = session_to_close(leaving, self.session.as_deref()) {
+                        self.close_session(old);
+                    }
+                    self.info("new session; the last one is closed, and /sessions opens it again");
+                } else {
+                    self.info("new session");
+                }
             }
             "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
             "/rewind" => self.open_rewind(),
@@ -1067,23 +1119,26 @@ impl App {
     }
 
     async fn set_mode(&mut self, id: String) {
+        match self.request_mode(id).await {
+            Ok(()) => self.info(format!("mode: {}", self.mode)),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Switches the session to mode `id` without a word in the transcript.
+    async fn request_mode(&mut self, id: String) -> Result<(), String> {
         let Some(sid) = self.session.clone() else {
-            return;
+            return Err("no session".into());
         };
-        match self
-            .client
+        self.client
             .request(
                 method::SESSION_SET_MODE,
                 json!({"sessionId": sid, "modeId": id}),
             )
             .await
-        {
-            Ok(_) => {
-                self.mode = id;
-                self.info(format!("mode: {}", self.mode));
-            }
-            Err(e) => self.error(error_text(&e)),
-        }
+            .map_err(|e| error_text(&e))?;
+        self.mode = id;
+        Ok(())
     }
 
     fn open_rewind(&mut self) {
@@ -2164,6 +2219,24 @@ impl Permission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_session_keeps_the_mode_chosen_before() {
+        assert_eq!(mode_to_keep("ask", "full-access"), Some("ask"));
+        // Already in it, or nothing chosen yet (the first session): nothing to switch.
+        assert_eq!(mode_to_keep("ask", "ask"), None);
+        assert_eq!(mode_to_keep("", "full-access"), None);
+    }
+
+    #[test]
+    fn clear_closes_the_session_left_and_never_the_new_one() {
+        assert_eq!(
+            session_to_close(Some("old".into()), Some("new")),
+            Some("old".into())
+        );
+        assert_eq!(session_to_close(None, Some("new")), None);
+        assert_eq!(session_to_close(Some("same".into()), Some("same")), None);
+    }
 
     #[test]
     fn the_mode_list_marks_and_chooses_the_mode_on() {

@@ -13,6 +13,7 @@ pub struct Item {
 /// The TUI's own commands, in the order the list shows them before you type a letter.
 pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("new", None, "start a new session"),
+    ("clear", None, "start a new session and close this one"),
     ("sessions", None, "find, open or delete a session"),
     ("resume", None, "open a session; or /resume <id>"),
     ("model", None, "choose the model; or /model <name>"),
@@ -125,6 +126,8 @@ mod tests {
     fn letters_narrow_the_list_and_a_prefix_comes_first() {
         let agent = vec![("skill:model-check".to_string(), String::new())];
         assert_eq!(names("/mo", &agent), ["model", "mode", "skill:model-check"]);
+        assert_eq!(names("/cl", &agent), ["clear"]);
+        assert_eq!(names("/ne", &agent)[0], "new");
         // Letters in order, not side by side.
         assert_eq!(names("/sss", &[]), ["sessions"]);
         assert!(names("/zzz", &[]).is_empty());
