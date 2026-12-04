@@ -95,7 +95,7 @@ impl DrawCache {
                 .get_mut(i)
                 .map(|d| std::mem::take(&mut d.blocks))
                 .unwrap_or_default();
-            let (lines, panel) = entry_lines(e, &mut blocks, expanded);
+            let (lines, panel) = entry_lines(e, &mut blocks, expanded, width);
             let pad = usize::from(panel.is_some());
             let inner = width.saturating_sub(2 * pad as u16).max(1);
             let content = Paragraph::new(lines.clone())
@@ -186,6 +186,7 @@ fn entry_lines(
     e: &Entry,
     blocks: &mut Blocks,
     expanded: bool,
+    width: u16,
 ) -> (Vec<Line<'static>>, Option<Color>) {
     let dim = Style::default().fg(Color::DarkGray);
     match e {
@@ -215,27 +216,50 @@ fn entry_lines(
                 .collect();
             (lines, None)
         }
-        Entry::Banner => (banner_lines(), None),
+        Entry::Banner => (banner_lines(width), None),
         Entry::Info(t) => (plain(t, dim), None),
         Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
     }
 }
 
-/// Codezal's C mark in braille, 16 by 16 dots. A cell holds 2 by 4 dots, which keeps the mark's two strokes
-/// apart at four rows, where half blocks merge them into one C.
-const LOGO: [&str; 4] = ["⢀⡴⢛⡵⠻⣝⠳⣄", "⡾⢠⡟⠀⠀⠈⠓⠋", "⣧⠘⣇⠀⠀⣠⡤⣄", "⠈⠳⣬⣳⣴⣫⡴⠋"];
+/// Codezal's C mark, 12 by 12 pixels drawn by hand in half blocks, two pixels to a cell. Scaled down from the
+/// icon, its strokes ran together; drawn a pixel wide, the two Cs and their hooks stay apart. Braille kept them
+/// apart too, but its dots read as faint specks in most terminal fonts.
+const LOGO: [&str; 6] = [
+    "  ▄▀ ▄▀▀▀▀▄ ",
+    "▄▀ ▄▀  ▀▀▄▄▀",
+    "█ █         ",
+    "█ ▀▄     ▄▄ ",
+    "▀▄  ▀  ▄▀ ▄▀",
+    "  ▀▄▄▄▀  ▀  ",
+];
 
-/// The logo with the version and the three lines of help beside it, one per row.
-fn banner_lines() -> Vec<Line<'static>> {
+/// The logo with the version and the three lines of help beside its middle rows. A line too long for `width`
+/// is cut short: wrapped, it would push the mark's lower rows apart.
+fn banner_lines(width: u16) -> Vec<Line<'static>> {
+    let room = (width as usize).saturating_sub(LOGO[0].chars().count() + 2);
     let dim = Style::default().fg(Color::DarkGray);
-    let text = std::iter::once(Span::styled(
+    let text: Vec<Span<'static>> = std::iter::once(Span::styled(
         format!("codezal {}", env!("CARGO_PKG_VERSION")),
         Style::default().add_modifier(Modifier::BOLD),
     ))
-    .chain(crate::app::HELP.lines().map(|l| Span::styled(l, dim)));
+    .chain(crate::app::HELP.lines().map(|l| Span::styled(l, dim)))
+    .collect();
+    let top = (LOGO.len() - text.len()) / 2;
     LOGO.iter()
-        .zip(text)
-        .map(|(logo, text)| Line::from(vec![Span::raw(*logo), Span::raw("  "), text]))
+        .enumerate()
+        .map(|(i, logo)| {
+            let mut spans = vec![Span::raw(*logo)];
+            if let Some(t) = i.checked_sub(top).and_then(|j| text.get(j)) {
+                if room > 0 {
+                    spans.extend([
+                        Span::raw("  "),
+                        Span::styled(cut(&t.content, room), t.style),
+                    ]);
+                }
+            }
+            Line::from(spans)
+        })
         .collect()
 }
 
@@ -470,6 +494,17 @@ pub fn draw(f: &mut Frame, app: &App) {
     );
 }
 
+/// `s` in at most `room` columns, ending in an ellipsis when it was cut. Counts chars, which is the width of
+/// the banner's own text.
+fn cut(s: &str, room: usize) -> String {
+    if s.chars().count() <= room {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(room.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// Marks the cells from `a` to `b` in reading order, as a terminal's own selection does, and returns their text:
 /// a line per row without the spaces at its end. A wide character fills two cells and is taken once.
 fn select(buf: &mut Buffer, area: Rect, a: Position, b: Position) -> String {
@@ -615,17 +650,25 @@ mod tests {
 
     #[test]
     fn the_banner_puts_the_version_and_help_beside_the_logo() {
-        let lines = banner_lines();
+        let lines = banner_lines(200);
         assert_eq!(lines.len(), LOGO.len());
         let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         for (line, logo) in text.iter().zip(LOGO) {
-            assert!(line.starts_with(&format!("{logo}  ")), "{line}");
+            assert!(line.starts_with(logo), "{line}");
         }
-        assert!(text[0].ends_with(&format!("codezal {}", env!("CARGO_PKG_VERSION"))));
-        assert!(text[1].contains("Enter send"));
-        assert!(text[3].contains("/quit"));
+        // The four lines of text sit beside the middle rows; the top and bottom rows hold only the mark.
+        assert_eq!(text[0], LOGO[0]);
+        assert!(text[1].ends_with(&format!("codezal {}", env!("CARGO_PKG_VERSION"))));
+        assert!(text[2].contains("Enter send"));
+        assert!(text[4].contains("/quit"));
+        assert_eq!(text[5], LOGO[5]);
         // Every row of the mark is as wide, so the text beside it lines up.
-        assert!(LOGO.iter().all(|r| r.chars().count() == 8));
+        assert!(LOGO.iter().all(|r| r.chars().count() == 12));
+        // On a narrow screen the text is cut, not wrapped, so the mark keeps its rows.
+        let narrow: Vec<String> = banner_lines(40).iter().map(|l| l.to_string()).collect();
+        assert_eq!(narrow.len(), LOGO.len());
+        assert!(narrow.iter().all(|l| l.chars().count() <= 40), "{narrow:?}");
+        assert!(narrow[2].ends_with('…'));
     }
 
     #[test]
