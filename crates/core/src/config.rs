@@ -4,9 +4,9 @@
 //! taken from the config file or from a well-known API key variable, so `codezal` also works on its own. The key
 //! itself is read from the environment into memory and never written anywhere.
 //!
-//! MCP servers listed under `mcpServers` join every session, next to those an ACP client names. Only this file
-//! is read for them, never a file in the repository being worked on: a server is a program codezal starts, and
-//! a repository should not be able to make codezal run one by being opened.
+//! MCP servers listed under `mcpServers` join every session, next to those an ACP client names. A repository's
+//! own servers come only through [`crate::project_mcp`], after the person allowed them: a server is a program
+//! codezal starts, and a repository should not be able to make codezal run one by being opened.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
