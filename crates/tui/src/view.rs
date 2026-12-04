@@ -713,8 +713,10 @@ fn steps_lines(entries: &[Entry], open: bool, took: Option<Duration>) -> Vec<Lin
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" · {}", groups::work_counts(entries)), dim),
+        // A turn under a second, as only a test's is, says nothing worth a place on the line.
         Span::styled(
-            took.map(|t| format!(" · {}", turn_label(t)))
+            took.filter(|t| t.as_secs() > 0)
+                .map(|t| format!(" · {}", turn_label(t)))
                 .unwrap_or_default(),
             dim,
         ),

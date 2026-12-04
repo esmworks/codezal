@@ -542,17 +542,15 @@ impl App {
         if self.turn == Turn::Running {
             self.turn = Turn::Idle;
         }
-        if let Some((at, from)) = self.turn_from.take() {
-            self.turn_took.insert(at, from.elapsed());
-        }
+        let from = std::mem::take(&mut self.turn_from);
+        self.turn_took.extend(split_times(&from, Instant::now()));
     }
 
     /// Starts timing the turn of the message about to be shown at `at`. A message sent while a turn runs starts a
-    /// turn of its own in the transcript, so the one before it ends there.
+    /// turn of its own in the transcript; the times are split when the turn ends, so one the agent did not take
+    /// leaves the time before it whole.
     fn time_turn(&mut self, at: usize) {
-        if let Some((before, from)) = self.turn_from.replace((at, Instant::now())) {
-            self.turn_took.insert(before, from.elapsed());
-        }
+        self.turn_from.push((at, Instant::now()));
     }
 
     /// The message at `at` left the transcript: its time goes, and the turns after it move up one place.
@@ -561,15 +559,16 @@ impl App {
             .into_iter()
             .filter_map(|(i, took)| moved_up(i, at).map(|i| (i, took)))
             .collect();
-        self.turn_from = self
-            .turn_from
-            .and_then(|(i, from)| moved_up(i, at).map(|i| (i, from)));
+        self.turn_from = std::mem::take(&mut self.turn_from)
+            .into_iter()
+            .filter_map(|(i, from)| moved_up(i, at).map(|i| (i, from)))
+            .collect();
     }
 
     /// The transcript was replaced: the times kept were of the entries before.
     pub(super) fn forget_turns(&mut self) {
         self.turn_took.clear();
-        self.turn_from = None;
+        self.turn_from.clear();
     }
 
     /// The answer to going back or redoing came.
@@ -584,6 +583,17 @@ impl App {
             self.client.cancel(s);
         }
     }
+}
+
+/// How long each message of a turn that ended at `end` ran: until the next one was sent, the last until the end.
+fn split_times(from: &[(usize, Instant)], end: Instant) -> Vec<(usize, Duration)> {
+    from.iter()
+        .enumerate()
+        .map(|(n, &(at, start))| {
+            let until = from.get(n + 1).map_or(end, |&(_, next)| next);
+            (at, until.saturating_duration_since(start))
+        })
+        .collect()
 }
 
 /// Where the entry at `i` is once the one at `at` is taken out; none for that one.
@@ -641,5 +651,16 @@ mod tests {
         assert_eq!(moved_up(3, 5), Some(3));
         assert_eq!(moved_up(5, 5), None);
         assert_eq!(moved_up(8, 5), Some(7));
+    }
+
+    #[test]
+    fn a_turn_with_a_message_sent_while_it_ran_is_timed_in_two() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(
+            split_times(&[(1, t), (5, t + s(30))], t + s(100)),
+            [(1, s(30)), (5, s(70))]
+        );
+        assert_eq!(split_times(&[(1, t)], t + s(9)), [(1, s(9))]);
     }
 }
