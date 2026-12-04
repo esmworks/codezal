@@ -2,8 +2,9 @@
 //! from another project or an earlier run can be sent again; the newest [`LIMIT`] are kept.
 //!
 //! Each line of the file is `{"text": ...}`. A line is added with one write to the file opened for appending, so
-//! two codezal processes do not mix their lines; the file is cut back to the newest messages once it holds twice
-//! as many as are kept.
+//! two codezal processes do not mix their lines. Once the file holds twice as many as are kept it is cut back to
+//! the newest: written whole to a file of this process's own and renamed over it, so two processes cutting it at
+//! once do not write into one file. A line another process adds while the file is being cut can be lost.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -130,7 +131,7 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
             .into_iter()
             .map(|t| json!({ "text": t }).to_string() + "\n")
             .collect();
-        let tmp = path.with_extension("jsonl.tmp");
+        let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(true);
         private(&mut options);

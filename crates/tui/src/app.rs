@@ -88,8 +88,8 @@ pub struct Permission {
 /// Results of requests that run in the background.
 enum Done {
     Prompt(Result<Value, RpcError>),
-    /// The answer to adding a message to the running turn, with the message.
-    Steer(String, Result<Value, RpcError>),
+    /// The answer to adding a message to the running turn, with the message and its place in the transcript.
+    Steer(String, usize, Result<Value, RpcError>),
     /// A session opened, or failed to.
     Loaded {
         id: String,
@@ -807,7 +807,7 @@ impl App {
         });
     }
 
-    /// Tab during a turn: the message waits for the turn to end. A command is run as Enter would.
+    /// Tab during a turn: the message waits for the turn to end. A command cannot wait and is refused.
     fn queue(&mut self) {
         let text = self.input.trim().to_string();
         if text.is_empty() || self.going_back {
@@ -842,14 +842,12 @@ impl App {
         }
     }
 
-    /// A message the running turn did not take (it ended just then): it is sent after the turn, or now when the
-    /// turn is over, rather than lost. It leaves the place in the transcript it was shown at.
-    fn steer_failed(&mut self, text: String, e: &RpcError) {
-        if let Some(at) = self
-            .entries
-            .iter()
-            .rposition(|en| matches!(en, Entry::User(t) if *t == text))
-        {
+    /// A message the running turn did not take (it ended or was stopped just then) leaves the place in the
+    /// transcript it was shown at. While a turn runs it waits for it to end; otherwise it goes into the input, to
+    /// be sent or dropped by hand: the turn may have been stopped on purpose, or the session changed since.
+    fn steer_failed(&mut self, text: String, at: usize, e: &RpcError) {
+        // The place it was shown at, unless the transcript was cleared or replaced since.
+        if matches!(self.entries.get(at), Some(Entry::User(t)) if *t == text) {
             self.entries.remove(at);
         }
         if self.busy {
@@ -858,41 +856,46 @@ impl App {
                 "not added to the turn ({}); it is sent when the turn ends",
                 error_text(e)
             ));
-        } else {
-            self.send_prompt(text);
+            return;
         }
+        let input = std::mem::take(&mut self.input);
+        let joined = if input.trim().is_empty() {
+            text
+        } else {
+            format!("{text}\n{input}")
+        };
+        self.set_input(joined);
+        self.info(format!(
+            "not added to the turn ({}); it is in the input",
+            error_text(e)
+        ));
     }
 
-    /// ↑: the line above in a message of several lines, else the message typed before (in an empty input, or while
-    /// going through them), else the transcript scrolls.
+    /// ↑: the line above in a message of several lines; on the first line, the message typed before (in an empty
+    /// input, or while going through them), or else the start of the input. The transcript scrolls with the wheel
+    /// and PgUp/PgDn only.
     fn up(&mut self) {
         if let Some(to) = line_above(&self.input, self.cursor) {
             self.cursor = to;
-            return;
-        }
-        if self.input.is_empty() || self.history.browsing(&self.input) {
+        } else if self.input.is_empty() || self.history.browsing(&self.input) {
             if let Some(text) = self.history.older(&self.input) {
                 self.recall(text);
-                // At the start, so that ↑ again goes on to the one before rather than to the line above.
-                self.cursor = 0;
             }
-            return;
+        } else {
+            self.cursor = 0;
         }
-        self.scroll(1);
     }
 
-    /// ↓: the line below in a message of several lines, else the message typed after the one shown, else the
-    /// transcript scrolls.
+    /// ↓: the line below in a message of several lines; on the last line, the message typed after the one shown,
+    /// or else the end of the input.
     fn down(&mut self) {
         if let Some(to) = line_below(&self.input, self.cursor) {
             self.cursor = to;
-            return;
-        }
-        if let Some(text) = self.history.newer(&self.input) {
+        } else if let Some(text) = self.history.newer(&self.input) {
             self.recall(text);
-            return;
+        } else {
+            self.cursor = self.input.chars().count();
         }
-        self.scroll(-1);
     }
 
     /// Shows a message typed before in the input. A command is shown without its list, which would take the next
@@ -906,6 +909,7 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
+        let at = self.entries.len();
         self.entries.push(Entry::User(text.clone()));
         self.scroll_up.set(0);
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
@@ -916,7 +920,7 @@ impl App {
                     json!({"sessionId": sid, "prompt": [ContentBlock::text(text.clone())]}),
                 )
                 .await;
-            let _ = tx.send(Done::Steer(text, r));
+            let _ = tx.send(Done::Steer(text, at, r));
         });
     }
 
@@ -1824,9 +1828,9 @@ impl App {
                 }
                 self.after_turn(stopped);
             }
-            Done::Steer(text, r) => {
+            Done::Steer(text, at, r) => {
                 if let Err(e) = r {
-                    self.steer_failed(text, &e);
+                    self.steer_failed(text, at, &e);
                 }
             }
             Done::Loaded {
