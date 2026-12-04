@@ -84,7 +84,7 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
             ))
         }
         // The key may be good: some providers list no models. It is kept, and the person told it is unchecked.
-        Err(e) => (None, Some(format!("{e}; the key is kept unchecked"))),
+        Err(e) => (None, Some(format!("saved without a check: {e}"))),
     };
     let saved = auth::save(engine.home(), id, key);
     engine.log_in(cfg, listed);
@@ -188,4 +188,85 @@ fn model_rows(engine: &Engine, id: &str, listed: &[ModelInfo]) -> Vec<Value> {
     rows.into_iter()
         .map(|(m, name)| json!({"value": qualify(id, &m), "id": m, "name": name}))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{FileConfig, Stored};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A provider on localhost answering every request with `status` and `body`.
+    async fn provider(status: &'static str, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn engine(home: &std::path::Path, base: &str) -> Arc<Engine> {
+        let json = format!(
+            r#"{{"providers":{{"p":{{"apiType":"openai","baseUrl":"{base}","apiKeyEnv":"CZ_TEST_UNSET"}}}}}}"#
+        );
+        let file: FileConfig = serde_json::from_str(&json).unwrap();
+        let config =
+            crate::Config::from_parts_with(home, file, &|_| None, &Stored::default()).unwrap();
+        Engine::new(config, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(dir.path(), &provider("401 Unauthorized", "{}").await);
+        let r = handle(&e, LOGIN, &json!({"providerId": "p", "apiKey": "bad"}))
+            .await
+            .unwrap();
+        assert!(r.is_err());
+        assert!(!auth::path(dir.path()).exists());
+        assert_eq!(e.key_source("p"), Some("none"));
+    }
+
+    #[tokio::test]
+    async fn a_good_key_is_saved_with_the_models_it_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = provider("200 OK", r#"{"data":[{"id":"m2"},{"id":"m1"}]}"#).await;
+        let e = engine(dir.path(), &base);
+        let r = handle(&e, LOGIN, &json!({"providerId": "p", "apiKey": " good "}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["verified"], true);
+        assert_eq!(r["models"][0]["value"], "p::m1");
+        assert_eq!(auth::load(dir.path())["p"], "good");
+        assert_eq!(e.key_source("p"), Some("saved"));
+        let listed = handle(&e, MODELS, &json!({})).await.unwrap().unwrap();
+        assert_eq!(listed["providers"][0]["models"][1]["id"], "m2");
+        // Nothing the client gets back holds the key.
+        assert!(!r.to_string().contains("good\""));
+        let all = handle(&e, PROVIDERS, &json!({})).await.unwrap().unwrap();
+        assert!(!all.to_string().contains("good\""));
+    }
+
+    #[tokio::test]
+    async fn a_provider_without_a_model_list_keeps_the_key_unchecked() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(dir.path(), &provider("404 Not Found", "").await);
+        let r = handle(&e, LOGIN, &json!({"providerId": "p", "apiKey": "k"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["verified"], false);
+        assert!(r["warning"].as_str().unwrap().contains("HTTP 404"));
+        assert_eq!(auth::load(dir.path())["p"], "k");
+    }
 }

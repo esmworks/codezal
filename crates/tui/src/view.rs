@@ -744,18 +744,27 @@ fn draw_picker(
     );
     let selected = shown.get(s.selected).copied();
     if lines.is_empty() {
-        let empty = if s.loading {
-            "loading…"
+        let empty = if s.kind == Kind::Model && !s.query.trim().is_empty() {
+            format!(
+                "nothing matches · Enter uses “{}” as the model id",
+                s.query.trim()
+            )
+        } else if s.loading {
+            "loading…".into()
         } else if !s.query.is_empty() {
-            "nothing matches"
+            "nothing matches".into()
         } else if s.kind == (Kind::Sessions { all: false }) {
-            "no sessions in this folder · Tab lists all folders"
+            "no sessions in this folder · Tab lists all folders".into()
         } else if s.kind == Kind::Model {
-            "no models listed · type a model id and press Enter"
+            "no models listed · type a model id and press Enter".into()
         } else {
-            "nothing here yet"
+            "nothing here yet".into()
         };
-        Paragraph::new(Line::styled(format!("  {empty}"), dim)).render(list, f.buffer_mut());
+        Paragraph::new(Line::styled(
+            cut(&format!("  {empty}"), list.width as usize),
+            dim,
+        ))
+        .render(list, f.buffer_mut());
     }
     let first = s.scroll(list.height as usize);
     for (n, line) in lines

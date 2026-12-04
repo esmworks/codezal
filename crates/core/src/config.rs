@@ -85,8 +85,8 @@ impl ProviderEntry {
     }
 }
 
-/// What earlier runs left in the home folder: saved keys and the model last picked.
-#[derive(Debug, Default)]
+/// What earlier runs left in the home folder: saved keys and the model last picked. Not `Debug`: it holds keys.
+#[derive(Default)]
 pub struct Stored {
     pub keys: BTreeMap<String, String>,
     /// `provider::model`, as [`crate::qualify`] writes it.

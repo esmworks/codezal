@@ -262,10 +262,10 @@ impl Session {
         agent: Agent,
     ) -> Arc<Session> {
         let model = match &agent.model {
-            Some(m) if eng.knows_model(m) => Some(m.clone()),
+            Some(m) if eng.knows_model(m) => Some(eng.qualify_model(m)),
             Some(m) => {
                 tracing::warn!(
-                    "agent `{}` asks for model `{m}`, which is not in the config's `models`; it uses the session's",
+                    "agent `{}` asks for model `{m}`, which no connected provider offers; it uses the session's",
                     agent.name
                 );
                 None

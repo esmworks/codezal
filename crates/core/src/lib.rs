@@ -179,9 +179,10 @@ impl Engine {
                     "no model is selected: set CODEZAL_MODEL or the model option",
                 )
             })?;
+        let model = self.qualify_model(&model);
         let (id, model) = match split_model(&model) {
             Some((p, m)) => (Some(p.to_string()), m.to_string()),
-            None => (self.active_provider(), model),
+            None => (None, model),
         };
         let Some(id) = id else {
             return Err(RpcError::auth_required(
@@ -201,15 +202,40 @@ impl Engine {
 
     /// The model new sessions use, naming its provider when one is in use.
     pub fn default_model(&self) -> Option<String> {
-        let from_client = self.providers.read().ok().and_then(|p| p.model.clone());
-        let model = from_client.or_else(|| self.config.model.clone())?;
-        if split_model(&model).is_some() {
-            return Some(model);
+        // A model a client named with its provider, or picked, goes with the provider in use.
+        if let Some(m) = self.providers.read().ok().and_then(|p| p.model.clone()) {
+            return Some(match (split_model(&m), self.active_provider()) {
+                (None, Some(id)) => qualify(&id, &m),
+                _ => m,
+            });
         }
-        Some(match self.active_provider() {
-            Some(id) => qualify(&id, &model),
-            None => model,
-        })
+        Some(self.qualify_model(self.config.model.as_deref()?))
+    }
+
+    /// `value` naming its provider. A bare model goes to the provider in use when that one offers it, else to the
+    /// first connected provider whose list has it, else to the provider in use: a model named in the config keeps
+    /// its provider after another one was picked.
+    pub fn qualify_model(&self, value: &str) -> String {
+        if split_model(value).is_some() {
+            return value.to_string();
+        }
+        let active = self.active_provider();
+        let lists = |id: &str| self.known_models(id).iter().any(|m| m == value);
+        let id = active
+            .clone()
+            .filter(|a| lists(a))
+            .or_else(|| {
+                self.config
+                    .providers
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .find(|id| self.connected(id) && lists(id))
+            })
+            .or(active);
+        match id {
+            Some(id) => qualify(&id, value),
+            None => value.to_string(),
+        }
     }
 
     /// The provider a bare model goes to: the one the client set or picked last, else the config's.
@@ -324,22 +350,17 @@ impl Engine {
         if let Some((p, _)) = split_model(value) {
             return self.ready(p).is_some();
         }
-        self.config.models.iter().any(|m| m == value)
-            || self.config.model.as_deref() == Some(value)
+        self.config.model.as_deref() == Some(value)
             || self
-                .active_provider()
-                .is_some_and(|id| self.known_models(&id).iter().any(|m| m == value))
+                .config
+                .providers
+                .iter()
+                .any(|e| self.known_models(&e.id).iter().any(|m| m == value))
     }
 
     /// Makes `value`'s provider the one in use and its model the default, now and at the next start.
     pub fn remember_model(&self, value: &str) {
-        let value = match split_model(value) {
-            Some(_) => value.to_string(),
-            None => match self.active_provider() {
-                Some(id) => qualify(&id, value),
-                None => return,
-            },
-        };
+        let value = self.qualify_model(value);
         let Some((id, model)) = split_model(&value) else {
             return;
         };
@@ -388,7 +409,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = engine(
             dir.path(),
-            r#"{"model":"kimi","provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}}"#,
+            r#"{"model":"kimi","models":["kimi"],"provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}}"#,
             &[("groq", "saved-key")],
         );
         assert_eq!(e.default_model().as_deref(), Some("go::kimi"));
@@ -408,6 +429,11 @@ mod tests {
             Stored::load(dir.path()).last_model.as_deref(),
             Some("groq::llama")
         );
+
+        // A model the config lists keeps its provider after another was picked.
+        assert_eq!(e.qualify_model("kimi"), "go::kimi");
+        assert!(e.knows_model("kimi"));
+        assert_eq!(e.qualify_model("unlisted"), "groq::unlisted");
 
         // Without the saved key the environment's is used.
         e.log_out("groq");

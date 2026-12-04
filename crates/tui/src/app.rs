@@ -1303,10 +1303,12 @@ impl App {
             }
             Done::Models(provider, r) => {
                 let answer = r.as_ref().ok().map(|v| self.model_rows(v));
+                // The list may be under another picker by now (Tab went on to the providers).
                 let Some(top) = self
                     .picker
-                    .last_mut()
-                    .filter(|t| t.kind == crate::picker::Kind::Model && t.provider == provider)
+                    .iter_mut()
+                    .rev()
+                    .find(|t| t.kind == crate::picker::Kind::Model && t.provider == provider)
                 else {
                     return;
                 };
@@ -1384,7 +1386,7 @@ impl App {
                         }]});
                         screen.set_rows(self.model_rows(&wrapped).0);
                         screen.info = Some(match v["warning"].as_str() {
-                            Some(w) => format!("key kept, but {w}"),
+                            Some(w) => w.to_string(),
                             None => "key checked and saved · choose a model".to_string(),
                         });
                         self.picker.push(screen);

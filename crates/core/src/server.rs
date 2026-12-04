@@ -391,7 +391,8 @@ async fn handle(
                             )));
                         }
                     }
-                    s.state.lock().await.model = Some(value.to_string());
+                    // Stored naming its provider, so that picking another provider later does not move it.
+                    s.state.lock().await.model = Some(engine.qualify_model(value));
                     // What one session picks becomes what the next ones start with.
                     engine.remember_model(value);
                 }
