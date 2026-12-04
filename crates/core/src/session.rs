@@ -63,6 +63,16 @@ pub struct State {
     pub nested_instructions: HashSet<PathBuf>,
 }
 
+/// Frees a session's turn when the turn ends, however it ends. Without it a turn that panicked would leave the
+/// session refusing every later prompt as "already running".
+struct EndTurn<'a>(&'a Session);
+
+impl Drop for EndTurn<'_> {
+    fn drop(&mut self) {
+        self.0.end_turn();
+    }
+}
+
 /// What answering "always allow" remembers.
 #[derive(Debug, PartialEq)]
 enum Remember {
@@ -203,6 +213,12 @@ impl Session {
         }
     }
 
+    fn end_turn(&self) {
+        if let Ok(mut t) = self.turn.lock() {
+            *t = None;
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.turn.lock().map(|t| t.is_some()).unwrap_or(false)
     }
@@ -301,15 +317,14 @@ impl Session {
         blocks: Vec<ContentBlock>,
     ) -> Result<PromptResponse, RpcError> {
         let TurnStart { cancel, mut rx } = start;
+        let turn = EndTurn(self);
         let mut parts = blocks_to_parts(&blocks);
         let result = match self.expand_skill_command(eng, &mut parts) {
             Err(e) => Err(e),
             Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
             Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
         };
-        if let Ok(mut t) = self.turn.lock() {
-            *t = None;
-        }
+        drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
         rx.close();
         while rx.try_recv().is_ok() {}
@@ -964,6 +979,28 @@ async fn collect_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_turn_that_panics_frees_the_session() {
+        let s = Arc::new(Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        ));
+        let _start = s.begin_turn().unwrap();
+        assert!(s.is_running());
+        let held = s.clone();
+        let panicked = tokio::spawn(async move {
+            let _turn = EndTurn(&held);
+            panic!("a bug in a turn");
+        })
+        .await;
+        assert!(panicked.is_err());
+        assert!(!s.is_running());
+        assert!(s.begin_turn().is_ok());
+    }
 
     fn state() -> State {
         State {

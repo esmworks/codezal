@@ -183,8 +183,14 @@ impl Store {
             updated_at,
             skipped_lines: vec![],
         };
-        for (n, line) in BufReader::new(file).lines().enumerate() {
-            let line = line?;
+        for (n, line) in BufReader::new(file).split(b'\n').enumerate() {
+            // A crash can cut a line inside a multi-byte character; that line is skipped like any broken one
+            // rather than making the whole session unreadable.
+            let Ok(line) = String::from_utf8(line?) else {
+                tracing::warn!("{}: skipping line {}: not UTF-8", path.display(), n + 1);
+                data.skipped_lines.push(n + 1);
+                continue;
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -234,8 +240,12 @@ impl Store {
     fn header(file: File) -> (Option<Record>, Option<String>) {
         let mut meta = None;
         let mut title = None;
-        for line in BufReader::new(file).lines() {
+        for line in BufReader::new(file).split(b'\n') {
             let Ok(line) = line else { break };
+            // A broken line, as `load` skips it; the title may come after it.
+            let Ok(line) = String::from_utf8(line) else {
+                continue;
+            };
             if !(line.contains("\"type\":\"meta\"") || line.contains("\"type\":\"title\"")) {
                 continue;
             }
@@ -402,6 +412,30 @@ mod tests {
         assert_eq!(d.items.len(), 1);
         // Line 1 is the meta record, line 2 the item, line 3 the broken one.
         assert_eq!(d.skipped_lines, [3]);
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_is_skipped_not_fatal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("s4", Path::new("/w")).unwrap();
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(store.dir().join("s4.jsonl"))
+            .unwrap();
+        f.write_all(b"{\"type\":\"item\",\"item\":\"\xc3\n")
+            .unwrap();
+        drop(f);
+        store
+            .append("s4", &[Record::Title { title: "T".into() }])
+            .unwrap();
+        store.append_items("s4", &[Item::user_text("a")]).unwrap();
+        let d = store.load("s4").unwrap().unwrap();
+        assert_eq!(d.items, [Item::user_text("a")]);
+        assert_eq!(d.title.as_deref(), Some("T"));
+        assert_eq!(d.skipped_lines, [2]);
+        let listed = store.list(None).unwrap();
+        assert_eq!(listed[0].title.as_deref(), Some("T"));
     }
 
     #[test]

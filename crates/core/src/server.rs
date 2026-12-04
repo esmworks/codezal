@@ -5,6 +5,8 @@
 //! task, so a request's notifications always reach the client before its response.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +20,7 @@ use codezal_protocol::{
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
+use futures::FutureExt;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -169,8 +172,7 @@ where
                         let (engine, peer) = (engine.clone(), peer.clone());
                         tasks.spawn(async move {
                             let client: Arc<dyn Client> = peer.clone();
-                            let result = s
-                                .run_prompt(&engine, &client, start, prompt)
+                            let result = answered(s.run_prompt(&engine, &client, start, prompt))
                                 .await
                                 .and_then(to_value);
                             peer.send(Message::Response { id, result });
@@ -185,7 +187,7 @@ where
                         .get("sessionId")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    let result = handle(&engine, &peer, &method, params).await;
+                    let result = answered(handle(&engine, &peer, &method, params)).await;
                     let opened = match (&result, method.as_str()) {
                         (Ok(v), method::SESSION_NEW) => v
                             .get("sessionId")
@@ -441,6 +443,17 @@ fn initialize() -> Value {
     })
 }
 
+/// Runs a request's work so that a panic in it still answers the client, which would otherwise wait for a
+/// response that never comes. The panic itself is printed to the log by the default hook.
+async fn answered<T>(work: impl Future<Output = Result<T, RpcError>>) -> Result<T, RpcError> {
+    match AssertUnwindSafe(work).catch_unwind().await {
+        Ok(result) => result,
+        Err(_) => Err(RpcError::internal(
+            "codezal failed while handling this request; the log has the details",
+        )),
+    }
+}
+
 fn absolute_cwd(cwd: &str) -> Result<PathBuf, RpcError> {
     let p = PathBuf::from(cwd);
     if !p.is_absolute() {
@@ -469,6 +482,8 @@ async fn open_session(
     engine: &Arc<Engine>,
     req: &LoadSessionRequest,
 ) -> Result<(Arc<Session>, Vec<usize>), RpcError> {
+    // Checked first, as `session/new` does, so a malformed request leaves an open session as it was.
+    let cwd = absolute_cwd(&req.cwd)?;
     if let Some(s) = engine.session(&req.session_id) {
         if s.is_running() {
             return Err(RpcError::invalid_request(
@@ -494,7 +509,6 @@ async fn open_session(
             }],
         );
     }
-    let cwd = absolute_cwd(&req.cwd).unwrap_or(data.cwd);
     let s = Arc::new(Session::new(
         data.id,
         cwd,
@@ -607,4 +621,24 @@ async fn session_state(engine: &Engine, s: &Session) -> Value {
         },
         "configOptions": config_options(engine, s).await
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_request_that_panics_still_gets_an_answer() {
+        let ok: Result<u8, RpcError> = answered(async { Ok(1) }).await;
+        assert_eq!(ok.unwrap(), 1);
+        let failed: Result<u8, RpcError> = answered(async { panic!("a bug") }).await;
+        assert_eq!(failed.unwrap_err().code, -32603);
+    }
+
+    #[test]
+    fn a_relative_cwd_is_refused() {
+        assert!(absolute_cwd("work").is_err());
+        assert!(absolute_cwd("").is_err());
+        assert!(absolute_cwd("/work").is_ok());
+    }
 }
