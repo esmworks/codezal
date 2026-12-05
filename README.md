@@ -394,6 +394,16 @@ prompts or turns, nor for the subagent call itself; the tools a subagent calls d
   fails to start within 20 seconds, or whose tools cannot be listed is left out on its own: the session still
   starts, and the TUI shows why as an error line (the log has it too).
 
+  `enabledTools` and `disabledTools` (names, `*` for any text) choose which of a server's tools the model gets; a
+  name that matches none of its tools is shown as a problem, since it is most likely a typo. `startupTimeout` and
+  `toolTimeout` give, in seconds, how long it may take to start and list its tools (20 by default) and how long one
+  call may take (600 by default). A server's prompts become commands, `/mcp:<server>:<prompt>` (anything but letters,
+  digits, `-` and `_` in a name turned into `_`): `name=value` words fill arguments by name and the rest of the line
+  fills the others in order, the last taking all that is left; a missing required argument fails the message and
+  says what the prompt takes. The server's messages replace the command line, an assistant's marked as such. When
+  servers offer resources, the model gets `list_mcp_resources` and `read_mcp_resource`, asked about as MCP tools are;
+  binary contents are named, not given, and a read gives at most 100,000 characters.
+
   A repository can list servers in a `.mcp.json` at its root, in the same format. They are not started until you
   allow them: when the TUI opens in that repository it lists them, with the command each runs, and asks once. The
   answer is kept in `~/.codezal/trusted-mcp.json` with the file's exact contents, so any change to `.mcp.json`

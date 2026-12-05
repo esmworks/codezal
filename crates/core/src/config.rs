@@ -56,7 +56,7 @@ pub struct Config {
     pub thinking: Option<String>,
     pub compaction: Compaction,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
-    pub mcp_servers: Vec<McpServer>,
+    pub mcp_servers: Vec<ConfiguredMcp>,
     /// Why servers of the config file were left out, for the client to show.
     pub mcp_problems: Vec<String>,
     /// Prices that beat the lists', by `provider::model` or a bare model id.
@@ -250,6 +250,57 @@ struct FileMcpServer {
     /// The opposite of `enabled`, as other MCP clients write it.
     #[serde(default)]
     disabled: bool,
+    /// The server's tools the model gets, by name (`*` for any text); all when left out.
+    enabled_tools: Option<Vec<String>>,
+    /// Tools the model does not get, by name (`*` for any text).
+    #[serde(default)]
+    disabled_tools: Vec<String>,
+    /// Seconds the server may take to start and list its tools.
+    startup_timeout: Option<u64>,
+    /// Seconds one call of its tools may take.
+    tool_timeout: Option<u64>,
+}
+
+/// An MCP server as a settings file names it, with what codezal does with it beyond starting it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfiguredMcp {
+    pub server: McpServer,
+    pub options: McpOptions,
+}
+
+impl ConfiguredMcp {
+    pub fn name(&self) -> &str {
+        self.server.name()
+    }
+}
+
+/// Which of a server's tools the model gets, and how long the server and its tools may take.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct McpOptions {
+    pub enabled_tools: Option<Vec<String>>,
+    pub disabled_tools: Vec<String>,
+    pub startup_timeout: Option<std::time::Duration>,
+    pub tool_timeout: Option<std::time::Duration>,
+}
+
+impl McpOptions {
+    /// Whether the model gets the server's tool `name`.
+    pub fn allows(&self, name: &str) -> bool {
+        let named = |list: &[String]| list.iter().any(|p| crate::hooks::glob(p, name));
+        self.enabled_tools.as_deref().is_none_or(named) && !named(&self.disabled_tools)
+    }
+
+    /// The names in `enabledTools` and `disabledTools` that match none of `tools`: most likely a typo, which
+    /// would otherwise go unnoticed.
+    pub fn unmatched(&self, tools: &[&str]) -> Vec<String> {
+        self.enabled_tools
+            .iter()
+            .flatten()
+            .chain(&self.disabled_tools)
+            .filter(|p| !tools.iter().any(|t| crate::hooks::glob(p, t)))
+            .cloned()
+            .collect()
+    }
 }
 
 /// A JSON object read in the order it was written; the first provider is the default when `provider` is missing,
@@ -667,7 +718,7 @@ impl Config {
 pub fn mcp_servers(
     file: &BTreeMap<String, Value>,
     env: &dyn Fn(&str) -> Option<String>,
-) -> (Vec<McpServer>, Vec<String>) {
+) -> (Vec<ConfiguredMcp>, Vec<String>) {
     let mut out = Vec::new();
     let mut problems = Vec::new();
     for (name, value) in file {
@@ -681,15 +732,28 @@ pub fn mcp_servers(
 }
 
 /// One entry of `mcpServers`: the server, `None` when it is turned off, or why it cannot be used.
-fn mcp_server(
+pub(crate) fn mcp_server(
     name: &str,
     value: &Value,
     env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<McpServer>, String> {
+) -> Result<Option<ConfiguredMcp>, String> {
     let s: FileMcpServer = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
     if !s.enabled || s.disabled {
         return Ok(None);
     }
+    let seconds = |n: Option<u64>| n.filter(|n| *n > 0).map(std::time::Duration::from_secs);
+    let options = McpOptions {
+        enabled_tools: s.enabled_tools.clone(),
+        disabled_tools: s.disabled_tools.clone(),
+        startup_timeout: seconds(s.startup_timeout),
+        tool_timeout: seconds(s.tool_timeout),
+    };
+    let with = |server: McpServer| {
+        Ok(Some(ConfiguredMcp {
+            server,
+            options: options.clone(),
+        }))
+    };
     let unset = |var: String| format!("${{{var}}} is not set");
     let kind = s.kind.as_deref();
     match (&s.command, &s.url) {
@@ -714,13 +778,13 @@ fn mcp_server(
                 .map(|d| expand(d, env))
                 .transpose()
                 .map_err(unset)?;
-            Ok(Some(McpServer::Stdio {
+            with(McpServer::Stdio {
                 name: name.into(),
                 command: command.clone(),
                 args: s.args.clone(),
                 env: env_vars,
                 cwd,
-            }))
+            })
         }
         (None, Some(url)) if matches!(kind, None | Some("http") | Some("streamable-http")) => {
             if !s.args.is_empty() || !s.env.is_empty() || s.cwd.is_some() {
@@ -737,12 +801,12 @@ fn mcp_server(
                 })
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(unset)?;
-            Ok(Some(McpServer::Http {
+            with(McpServer::Http {
                 kind: "http".into(),
                 name: name.into(),
                 url: url.clone(),
                 headers,
-            }))
+            })
         }
         (Some(_), Some(_)) => Err("it has both `command` and `url`; give one".into()),
         (None, None) => Err("it needs a `command` or a `url`".into()),
@@ -973,7 +1037,10 @@ mod tests {
         };
         let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
         assert_eq!(
-            c.mcp_servers,
+            c.mcp_servers
+                .iter()
+                .map(|c| c.server.clone())
+                .collect::<Vec<_>>(),
             [
                 McpServer::Http {
                     kind: "http".into(),
@@ -1013,6 +1080,23 @@ mod tests {
             c.mcp_problems,
             ["MCP server `unset` is left out: ${NOPE} is not set"]
         );
+    }
+
+    #[test]
+    fn an_mcp_server_gives_the_model_the_tools_it_is_allowed() {
+        let file: FileConfig = serde_json::from_str(
+            r#"{"mcpServers":{"gh":{"command":"gh-mcp","enabledTools":["list_*","get_issue"],
+                "disabledTools":["list_secrets"],"startupTimeout":5,"toolTimeout":30}}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        let o = &c.mcp_servers[0].options;
+        assert!(o.allows("list_issues") && o.allows("get_issue"));
+        assert!(!o.allows("list_secrets") && !o.allows("delete_repo"));
+        assert_eq!(o.startup_timeout, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(o.tool_timeout, Some(std::time::Duration::from_secs(30)));
+        assert_eq!(o.unmatched(&["list_issues", "list_secrets"]), ["get_issue"]);
+        assert!(McpOptions::default().allows("anything"));
     }
 
     #[test]

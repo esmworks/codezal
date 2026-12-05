@@ -52,6 +52,23 @@ pub struct Connection {
     transport: Transport,
     next_id: AtomicI64,
     reaper: Option<Arc<Reaper>>,
+    /// What the server said it offers when it started (`tools`, `prompts`, `resources`).
+    capabilities: StdMutex<Value>,
+}
+
+/// A prompt a server offers: a message it writes from the arguments given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpPromptDef {
+    pub name: String,
+    pub description: String,
+    pub arguments: Vec<McpPromptArg>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpPromptArg {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +156,7 @@ impl Connection {
             transport,
             next_id: AtomicI64::new(1),
             reaper,
+            capabilities: StdMutex::new(Value::Null),
         });
         let init = conn
             .request(
@@ -152,9 +170,15 @@ impl Connection {
             )
             .await
             .with_context(|| format!("initialising MCP server `{}`", conn.name));
-        if let Err(e) = init {
-            conn.close().await;
-            return Err(e);
+        let init = match init {
+            Ok(v) => v,
+            Err(e) => {
+                conn.close().await;
+                return Err(e);
+            }
+        };
+        if let Ok(mut c) = conn.capabilities.lock() {
+            *c = init.get("capabilities").cloned().unwrap_or(Value::Null);
         }
         conn.notify("notifications/initialized", json!({})).await?;
         Ok(conn)
@@ -205,7 +229,16 @@ impl Connection {
         }
     }
 
-    pub async fn list_tools(&self) -> Result<Vec<McpToolDef>> {
+    /// Whether the server said it offers `what` (`prompts`, `resources`) when it started.
+    pub fn offers(&self, what: &str) -> bool {
+        self.capabilities
+            .lock()
+            .map(|c| c.get(what).is_some_and(|v| !v.is_null()))
+            .unwrap_or(false)
+    }
+
+    /// Every item of a list the server gives in pages, as `method` answers with them under `key`.
+    async fn list_all(&self, method: &str, key: &str) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..50 {
@@ -213,29 +246,13 @@ impl Connection {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let r = self.request("tools/list", params, REQUEST_TIMEOUT).await?;
-            for t in r
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-            {
-                let Some(name) = t.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                out.push(McpToolDef {
-                    name: name.into(),
-                    description: t
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .into(),
-                    input_schema: t
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type": "object"})),
-                });
-            }
+            let r = self.request(method, params, REQUEST_TIMEOUT).await?;
+            out.extend(
+                r.get(key)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             cursor = r
                 .get("nextCursor")
                 .and_then(Value::as_str)
@@ -247,12 +264,125 @@ impl Connection {
         Ok(out)
     }
 
-    pub async fn call_tool(&self, name: &str, args: Value) -> ToolOutput {
+    pub async fn list_tools(&self) -> Result<Vec<McpToolDef>> {
+        Ok(self
+            .list_all("tools/list", "tools")
+            .await?
+            .into_iter()
+            .filter_map(|t| {
+                Some(McpToolDef {
+                    name: t.get("name")?.as_str()?.into(),
+                    description: text_field(&t, "description"),
+                    input_schema: t
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type": "object"})),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn list_prompts(&self) -> Result<Vec<McpPromptDef>> {
+        Ok(self
+            .list_all("prompts/list", "prompts")
+            .await?
+            .into_iter()
+            .filter_map(|p| {
+                Some(McpPromptDef {
+                    name: p.get("name")?.as_str()?.into(),
+                    description: text_field(&p, "description"),
+                    arguments: p
+                        .get("arguments")
+                        .and_then(Value::as_array)
+                        .map(|args| {
+                            args.iter()
+                                .filter_map(|a| {
+                                    Some(McpPromptArg {
+                                        name: a.get("name")?.as_str()?.into(),
+                                        description: text_field(a, "description"),
+                                        required: a
+                                            .get("required")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    /// The messages a prompt gives for `arguments`, as text: each with its role when it is not the user's.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Result<String> {
+        let r = self
+            .request(
+                "prompts/get",
+                json!({"name": name, "arguments": arguments}),
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        let mut out = Vec::new();
+        for m in r
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let text = content_text(&m["content"]);
+            match m.get("role").and_then(Value::as_str) {
+                Some("assistant") => out.push(format!("[The assistant, in this prompt:]\n{text}")),
+                _ => out.push(text),
+            }
+        }
+        Ok(out.join("\n\n"))
+    }
+
+    /// The resources the server lists, as it gives them (`uri`, `name`, `description`, `mimeType`).
+    pub async fn list_resources(&self) -> Result<Vec<Value>> {
+        self.list_all("resources/list", "resources").await
+    }
+
+    /// A resource's text. Binary contents are named, not given: base64 means nothing to the model and fills its
+    /// context.
+    pub async fn read_resource(&self, uri: &str) -> Result<String> {
+        let r = self
+            .request("resources/read", json!({"uri": uri}), REQUEST_TIMEOUT)
+            .await?;
+        let mut out = Vec::new();
+        for c in r
+            .get("contents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(text) = c.get("text").and_then(Value::as_str) {
+                out.push(text.to_string());
+            } else if let Some(blob) = c.get("blob").and_then(Value::as_str) {
+                out.push(format!(
+                    "[{} is binary ({}, about {} bytes); it is not shown]",
+                    c.get("uri").and_then(Value::as_str).unwrap_or(uri),
+                    c.get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown type"),
+                    blob.len() / 4 * 3
+                ));
+            }
+        }
+        Ok(out.join("\n"))
+    }
+
+    pub async fn call_tool(&self, name: &str, args: Value, timeout: Duration) -> ToolOutput {
         match self
             .request(
                 "tools/call",
                 json!({"name": name, "arguments": args}),
-                CALL_TIMEOUT,
+                timeout,
             )
             .await
         {
@@ -471,12 +601,232 @@ pub struct McpTool {
     conn: Arc<Connection>,
     def: McpToolDef,
     name: String,
+    timeout: Duration,
 }
 
 impl McpTool {
     pub fn new(conn: Arc<Connection>, def: McpToolDef) -> McpTool {
         let name = tool_name(&conn.name, &def.name);
-        McpTool { conn, def, name }
+        McpTool {
+            conn,
+            def,
+            name,
+            timeout: CALL_TIMEOUT,
+        }
+    }
+
+    /// How long a call may take before it fails, when not the default ten minutes.
+    pub fn with_timeout(mut self, timeout: Option<Duration>) -> McpTool {
+        if let Some(t) = timeout {
+            self.timeout = t;
+        }
+        self
+    }
+}
+
+/// A string field of an MCP object, empty when it is missing.
+fn text_field(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A content block of a prompt message as text: a picture or a sound is named, a resource given by its text or
+/// its address.
+fn content_text(c: &Value) -> String {
+    match c.get("type").and_then(Value::as_str) {
+        Some("text") => text_field(c, "text"),
+        Some("resource") => {
+            let r = &c["resource"];
+            r.get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("[resource {}]", text_field(r, "uri")))
+        }
+        Some("resource_link") => format!("[resource {}]", text_field(c, "uri")),
+        Some(other) => format!("[{other}]"),
+        None => String::new(),
+    }
+}
+
+/// The most of a resource's text the model gets in one read.
+const RESOURCE_CHARS: usize = 100_000;
+
+/// `list_mcp_resources`: what the servers that have resources offer to read.
+pub struct ListResources {
+    conns: Vec<Arc<Connection>>,
+}
+
+/// `read_mcp_resource`: one resource's text.
+pub struct ReadResource {
+    conns: Vec<Arc<Connection>>,
+}
+
+impl ListResources {
+    pub fn new(conns: Vec<Arc<Connection>>) -> ListResources {
+        ListResources { conns }
+    }
+}
+
+impl ReadResource {
+    pub fn new(conns: Vec<Arc<Connection>>) -> ReadResource {
+        ReadResource { conns }
+    }
+}
+
+fn server_names(conns: &[Arc<Connection>]) -> String {
+    conns
+        .iter()
+        .map(|c| format!("`{}`", c.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[async_trait::async_trait]
+impl Tool for ListResources {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "list_mcp_resources".into(),
+            description: format!(
+                "List the resources (files, records, documents) that MCP servers offer to read with \
+                 read_mcp_resource. Servers with resources: {}.",
+                server_names(&self.conns)
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "Only this server's resources; all servers' when left out."}
+                }
+            }),
+        }
+    }
+    fn kind(&self) -> ToolKind {
+        ToolKind::Read
+    }
+    fn needs_permission(&self) -> bool {
+        true
+    }
+    fn title(&self, args: &Value) -> String {
+        match args.get("server").and_then(Value::as_str) {
+            Some(s) => format!("MCP resources of {s}"),
+            None => "MCP resources".into(),
+        }
+    }
+    async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
+        let only = args.get("server").and_then(Value::as_str);
+        let conns: Vec<&Arc<Connection>> = self
+            .conns
+            .iter()
+            .filter(|c| only.is_none_or(|o| o == c.name))
+            .collect();
+        if conns.is_empty() {
+            return ToolOutput::error(format!(
+                "no server `{}` with resources; there are {}",
+                only.unwrap_or_default(),
+                server_names(&self.conns)
+            ));
+        }
+        let mut out = Vec::new();
+        for c in conns {
+            let listed = tokio::select! {
+                r = c.list_resources() => r,
+                _ = ctx.cancel.cancelled() => return ToolOutput::error("cancelled by the user"),
+            };
+            match listed {
+                Err(e) => out.push(format!("{}: listing failed: {e:#}", c.name)),
+                Ok(list) if list.is_empty() => out.push(format!("{}: no resources", c.name)),
+                Ok(list) => {
+                    out.push(format!("{}:", c.name));
+                    for r in list {
+                        let mut line = format!("- {}", text_field(&r, "uri"));
+                        let name = text_field(&r, "name");
+                        if !name.is_empty() {
+                            line.push_str(&format!(" ({name})"));
+                        }
+                        let about = text_field(&r, "description");
+                        if !about.is_empty() {
+                            line.push_str(&format!(": {about}"));
+                        }
+                        out.push(line);
+                    }
+                }
+            }
+        }
+        ToolOutput {
+            text: out.join("\n"),
+            ..Default::default()
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ReadResource {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "read_mcp_resource".into(),
+            description: "Read a resource an MCP server offers, by its server and URI as list_mcp_resources gives \
+                          them."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "The server's name."},
+                    "uri": {"type": "string", "description": "The resource's URI."}
+                },
+                "required": ["server", "uri"]
+            }),
+        }
+    }
+    fn kind(&self) -> ToolKind {
+        ToolKind::Read
+    }
+    fn needs_permission(&self) -> bool {
+        true
+    }
+    fn title(&self, args: &Value) -> String {
+        format!(
+            "Read {} from {}",
+            args.get("uri").and_then(Value::as_str).unwrap_or("?"),
+            args.get("server").and_then(Value::as_str).unwrap_or("?")
+        )
+    }
+    async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
+        let (Some(server), Some(uri)) = (
+            args.get("server").and_then(Value::as_str),
+            args.get("uri").and_then(Value::as_str),
+        ) else {
+            return ToolOutput::error("give both `server` and `uri`");
+        };
+        let Some(c) = self.conns.iter().find(|c| c.name == server) else {
+            return ToolOutput::error(format!(
+                "no server `{server}` with resources; there are {}",
+                server_names(&self.conns)
+            ));
+        };
+        let read = tokio::select! {
+            r = c.read_resource(uri) => r,
+            _ = ctx.cancel.cancelled() => return ToolOutput::error("cancelled by the user"),
+        };
+        match read {
+            Err(e) => ToolOutput::error(format!("{e:#}")),
+            Ok(text) => {
+                let total = text.chars().count();
+                let text = if total > RESOURCE_CHARS {
+                    let cut: String = text.chars().take(RESOURCE_CHARS).collect();
+                    format!(
+                        "{cut}\n[… {} more characters not shown]",
+                        total - RESOURCE_CHARS
+                    )
+                } else {
+                    text
+                };
+                ToolOutput {
+                    text,
+                    ..Default::default()
+                }
+            }
+        }
     }
 }
 
@@ -500,7 +850,7 @@ impl Tool for McpTool {
     }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         tokio::select! {
-            out = self.conn.call_tool(&self.def.name, args) => out,
+            out = self.conn.call_tool(&self.def.name, args, self.timeout) => out,
             _ = ctx.cancel.cancelled() => ToolOutput::error("cancelled by the user"),
         }
     }
@@ -546,7 +896,7 @@ for line in sys.stdin:
             .unwrap();
         let tools = conn.list_tools().await.unwrap();
         assert_eq!(tools[0].name, "echo");
-        let out = conn.call_tool("echo", json!({"a": 1})).await;
+        let out = conn.call_tool("echo", json!({"a": 1}), CALL_TIMEOUT).await;
         assert_eq!(out.text, "got {\"a\": 1}");
         conn.close().await;
     }
@@ -662,7 +1012,9 @@ srv.serve_forever()
             .await
             .unwrap();
         assert_eq!(conn.list_tools().await.unwrap()[0].name, "add");
-        let out = conn.call_tool("add", json!({"a": 1, "b": 2})).await;
+        let out = conn
+            .call_tool("add", json!({"a": 1, "b": 2}), CALL_TIMEOUT)
+            .await;
         assert_eq!(out.text, "sum 3");
         conn.close().await;
         let _ = child.kill().await;

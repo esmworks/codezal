@@ -63,7 +63,7 @@ impl Hook {
 }
 
 /// Whether `name` is `pattern`, where `*` stands for any text.
-fn glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 {
         return pattern == name;

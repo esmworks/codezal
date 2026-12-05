@@ -151,8 +151,8 @@ struct Previous {
 
 pub struct App {
     pub client: Arc<AcpClient>,
-    /// Commands the agent offers (`/skill:<name>`), with their descriptions. They depend only on the folder,
-    /// which the TUI never changes, so they are kept across sessions.
+    /// Commands the agent offers (`/skill:<name>`, `/mcp:<server>:<prompt>`), with their descriptions. Each
+    /// session the agent opens announces its own, which replace these.
     pub commands: Vec<(String, String)>,
     pub cwd: String,
     pub session: Option<String>,

@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use codezal_protocol::McpServer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -127,7 +126,7 @@ pub fn servers(
     cwd: &Path,
     home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
-) -> (Vec<McpServer>, Vec<String>) {
+) -> (Vec<crate::config::ConfiguredMcp>, Vec<String>) {
     let Some(p) = find(cwd) else {
         return (Vec::new(), Vec::new());
     };

@@ -20,17 +20,19 @@ use codezal_protocol::{
     SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
-use codezal_tools::mcp::{Connection, McpTool};
+use codezal_tools::mcp::{Connection, ListResources, McpTool, ReadResource};
 use futures::FutureExt;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::{MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{ConfiguredMcp, MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
 
 /// How long a session waits for its MCP servers to start and list their tools.
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a started server may take to list its prompts.
+const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 use crate::convert::replay;
 use crate::subagent::SubagentTool;
 use crate::{Client, Engine, Session};
@@ -233,6 +235,19 @@ fn announce_commands(engine: &Engine, peer: &Arc<Peer>, s: &Session) {
         &s.cwd,
         engine.home(),
     )));
+    if let Ok(prompts) = s.mcp_prompts.lock() {
+        commands.extend(prompts.iter().map(|p| {
+            json!({
+                "name": p.command,
+                "description": if p.def.description.is_empty() {
+                    format!("A prompt from MCP server `{}`", p.conn.name)
+                } else {
+                    p.def.description.clone()
+                },
+                "input": {"hint": p.usage()},
+            })
+        }));
+    }
     peer.notify(SessionNotification {
         session_id: s.id.clone(),
         update: SessionUpdate::AvailableCommandsUpdate {
@@ -786,19 +801,27 @@ fn session_servers(
     engine: &Engine,
     cwd: &Path,
     from_client: &[McpServer],
-) -> (Vec<McpServer>, Vec<String>) {
+) -> (Vec<ConfiguredMcp>, Vec<String>) {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (project, problems) = crate::project_mcp::servers(cwd, &engine.config.home, &env);
     for p in &problems {
         tracing::warn!("{p}");
     }
-    let mut servers: Vec<McpServer> = Vec::new();
+    // A server's options come with it, so one that replaces another does not take the other's.
+    let client: Vec<ConfiguredMcp> = from_client
+        .iter()
+        .map(|server| ConfiguredMcp {
+            server: server.clone(),
+            options: Default::default(),
+        })
+        .collect();
+    let mut servers: Vec<ConfiguredMcp> = Vec::new();
     for s in engine
         .config
         .mcp_servers
         .iter()
         .chain(&project)
-        .chain(from_client)
+        .chain(&client)
     {
         servers.retain(|have| have.name() != s.name());
         servers.push(s.clone());
@@ -807,9 +830,16 @@ fn session_servers(
 }
 
 /// Connects the session's MCP servers in parallel. A server that fails or does not answer in time is left
-/// out, and said why in the returned list: one broken server should not keep the session from starting.
-async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServer]) -> Vec<String> {
-    let connects = servers.iter().map(|server| async move {
+/// out, and said why in the returned list: one broken server should not keep the session from starting. The
+/// model gets the tools a server's options allow, and, when servers have them, tools to list and read their
+/// resources; their prompts become commands.
+async fn connect_mcp(
+    engine: &Arc<Engine>,
+    s: &Arc<Session>,
+    servers: &[ConfiguredMcp],
+) -> Vec<String> {
+    let connects = servers.iter().map(|c| async move {
+        let server = &c.server;
         let connect = async {
             let conn = Connection::connect(
                 server,
@@ -822,21 +852,36 @@ async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServe
             let tools = conn.list_tools().await;
             Ok::<_, anyhow::Error>((conn, tools))
         };
-        match tokio::time::timeout(MCP_CONNECT_TIMEOUT, connect).await {
+        let limit = c.options.startup_timeout.unwrap_or(MCP_CONNECT_TIMEOUT);
+        let r = match tokio::time::timeout(limit, connect).await {
             Ok(Ok(r)) => Ok(r),
             Ok(Err(e)) => Err(format!(
-                "MCP server `{}` is not available: {e:#}",
-                server.name()
+                "MCP server `{}` is not available: {}",
+                server.name(),
+                mcp_failure(&e)
             )),
             Err(_) => Err(format!(
                 "MCP server `{}` did not start within {} seconds",
                 server.name(),
-                MCP_CONNECT_TIMEOUT.as_secs()
+                limit.as_secs()
             )),
-        }
+        };
+        // Apart from the start, so that a slow or broken list costs the prompts, not the server's tools.
+        let prompts = match &r {
+            Ok((conn, _)) if conn.offers("prompts") => {
+                match tokio::time::timeout(MCP_LIST_TIMEOUT, conn.list_prompts()).await {
+                    Ok(Ok(p)) => Ok(p),
+                    Ok(Err(e)) => Err(format!("{e:#}")),
+                    Err(_) => Err("it did not answer in time".into()),
+                }
+            }
+            _ => Ok(Vec::new()),
+        };
+        (c, r, prompts)
     });
     let mut problems = Vec::new();
-    for r in futures::future::join_all(connects).await {
+    let mut with_resources = Vec::new();
+    for (c, r, prompts) in futures::future::join_all(connects).await {
         let (conn, tools) = match r {
             Ok(r) => r,
             Err(p) => {
@@ -847,8 +892,19 @@ async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServe
         };
         match tools {
             Ok(tools) => {
+                let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+                for name in c.options.unmatched(&names) {
+                    problems.push(format!(
+                        "MCP server `{}`: `{name}` in its tool lists names none of its tools",
+                        conn.name
+                    ));
+                }
                 for def in tools {
-                    s.add_tool(Arc::new(McpTool::new(conn.clone(), def)));
+                    if c.options.allows(&def.name) {
+                        s.add_tool(Arc::new(
+                            McpTool::new(conn.clone(), def).with_timeout(c.options.tool_timeout),
+                        ));
+                    }
                 }
             }
             Err(e) => {
@@ -860,9 +916,40 @@ async fn connect_mcp(engine: &Arc<Engine>, s: &Arc<Session>, servers: &[McpServe
                 problems.push(p);
             }
         }
+        match prompts {
+            Ok(list) => {
+                if let Ok(mut all) = s.mcp_prompts.lock() {
+                    all.extend(
+                        list.into_iter()
+                            .map(|def| crate::session::McpPrompt::new(conn.clone(), def)),
+                    );
+                }
+            }
+            Err(e) => problems.push(format!(
+                "MCP server `{}`: listing its prompts failed: {e}",
+                conn.name
+            )),
+        }
+        if conn.offers("resources") {
+            with_resources.push(conn.clone());
+        }
         s.mcp.lock().await.push(conn);
     }
+    if !with_resources.is_empty() {
+        s.add_tool(Arc::new(ListResources::new(with_resources.clone())));
+        s.add_tool(Arc::new(ReadResource::new(with_resources)));
+    }
     problems
+}
+
+/// Why a server could not be used, with what to do when it asked to be signed in to.
+fn mcp_failure(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    if text.contains("HTTP 401") || text.contains("HTTP 403") {
+        format!("{text}. It wants you signed in: give its key in `headers`, or sign in with `codezal mcp login`")
+    } else {
+        text
+    }
 }
 
 async fn close_mcp(s: &Session) {
