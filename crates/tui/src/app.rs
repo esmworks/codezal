@@ -40,6 +40,7 @@ mod pickers;
 mod search;
 mod session;
 mod shell;
+mod status;
 mod subagents;
 
 pub use commands::start_line;
@@ -139,6 +140,8 @@ enum Done {
     Clipboard(Result<crate::images::Clip, String>),
     /// A `!command` of the user's ended.
     Shell(shell::ShellDone),
+    /// What `/diff` found.
+    Diff(crate::gitdiff::Found),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -230,6 +233,10 @@ pub struct App {
     pub context: Option<(u64, u64)>,
     /// What the session has cost so far, as the agent reports it; none while no model with a known price was used.
     pub cost: Option<codezal_protocol::Cost>,
+    /// The instruction files the session's system prompt holds, as the agent listed them when it opened it.
+    instruction_files: Vec<String>,
+    /// How the session's MCP servers came up, as the agent said when it opened it.
+    mcp_servers: Vec<status::McpServer>,
     pub selection: Option<Selection>,
     /// List rows the picker had room for when last drawn: what PgUp and PgDn move.
     pub picker_rows: std::cell::Cell<usize>,
@@ -329,6 +336,8 @@ pub async fn run(opts: Options) -> Result<()> {
         thinkings: Vec::new(),
         context: None,
         cost: None,
+        instruction_files: Vec::new(),
+        mcp_servers: Vec::new(),
         selection: None,
         picker_rows: std::cell::Cell::new(8),
         transcript: Default::default(),
@@ -654,6 +663,7 @@ impl App {
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Shell(d) => self.shell_done(d),
+            Done::Diff(found) => self.diff_found(found),
             Done::Prompt(r) => {
                 // The answer's text still being let out is drawn whole: what is decided from it below (whether a
                 // plan was given) reads all of it.

@@ -1,7 +1,8 @@
 """Session commands of the terminal UI, in a pseudo-terminal: /thinking lists the levels and shows the one picked,
 /thinking <level> sets it, /rename names the session where /sessions lists it, /export writes the conversation as
-Markdown next to the work, and /copy takes the last answer. The provider is played here: it echoes the last
-message.
+Markdown next to the work, /copy takes the last answer, /status shows the model, mode and thinking level, and /diff
+shows the working tree's change against HEAD and its untracked files, without sending anything to the model. The
+provider is played here: it echoes the last message.
 
 Usage: tui_commands.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the
 first that fails.
@@ -30,6 +31,7 @@ class Provider(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        REQUESTS.append(body)
         last = body["messages"][-1]["content"]
         if isinstance(last, list):
             last = " ".join(p.get("text", "") for p in last if isinstance(p, dict))
@@ -54,6 +56,12 @@ home, work = os.path.join(SCRATCH, "home"), os.path.join(SCRATCH, "work")
 os.makedirs(os.path.join(home, ".codezal"))
 os.makedirs(work)
 subprocess.run(["git", "init", "-q", work], check=True)
+with open(os.path.join(work, "notes.txt"), "w") as f:
+    f.write("one\n")
+git_identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+subprocess.run(["git", *git_identity, "add", "notes.txt"], cwd=work, check=True)
+subprocess.run(["git", *git_identity, "commit", "-q", "-m", "first"], cwd=work, check=True)
+REQUESTS = []
 with open(os.path.join(home, ".codezal", "config.json"), "w") as f:
     json.dump(
         {
@@ -184,6 +192,26 @@ mark = len(out)
 send("/copy" + ENTER, 0.8)
 check("/copy takes the last answer", wait_for("copied 16 chars", mark))
 check("the clipboard holds it", os.path.exists(clip) and open(clip).read() == "echo hello there")
+
+mark = len(out)
+send("/status" + ENTER, 0.8)
+check("/status shows the model", wait_for("model m", mark))
+check("and the mode", wait_for("mode full-access", mark))
+check("and the thinking level", wait_for("thinking max", mark))
+check("and that no MCP server is used", wait_for("mcp none", mark))
+
+with open(os.path.join(work, "notes.txt"), "w") as f:
+    f.write("two\n")
+asked = len(REQUESTS)
+mark = len(out)
+send("/diff" + ENTER, 1.0)
+check("/diff names the changed file", wait_for("diff --git a/notes.txt b/notes.txt", mark))
+check("with the line removed and the one added", wait_for("-one", mark) and wait_for("+two", mark))
+check("and the untracked files", wait_for("untracked files", mark) and wait_for("codezal-the-parser-work.md", mark))
+mark = len(out)
+send("/diff nothing-here.txt" + ENTER, 1.0)
+check("/diff <path> keeps to the path", wait_for("no changes in nothing-here.txt against HEAD", mark))
+check("nothing went to the model", len(REQUESTS) == asked)
 
 send("\x04", 2)
 _, status = os.waitpid(pid, 0)

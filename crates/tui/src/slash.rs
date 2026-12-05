@@ -45,6 +45,16 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         "switch to another branch of this conversation",
     ),
     ("rename", Some("<title>"), "give this session a title"),
+    (
+        "status",
+        None,
+        "the session's model, mode, context, instructions and MCP servers",
+    ),
+    (
+        "diff",
+        None,
+        "the working tree's changes against HEAD; or /diff <path>",
+    ),
     ("copy", None, "copy the last answer"),
     (
         "export",

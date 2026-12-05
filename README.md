@@ -105,7 +105,14 @@ Esc twice on an empty input, goes back to one of your earlier messages (see Rewi
 the model thinks in this session (shown next to the model once set); `/rename <title>` names the session as
 `/sessions` lists it; `/copy` puts the last answer on the clipboard; `/export` saves the conversation as Markdown,
 with each edit's change and each command's output, to a new `codezal-<title>.md` in the working folder or to the
-file named after it (`~/` for the home folder), never over a file that is there. Answers are drawn as
+file named after it (`~/` for the home folder), never over a file that is there. `/status` shows what the session
+runs with in one block: codezal's version, the session, folder and branch, the model and its provider, mode,
+thinking, context, tokens, cache and cost, background commands, the instruction files its prompt holds and how each
+MCP server came up (connected with its tool count, or why it failed); the last two are as they were when the session
+was opened. `/diff` shows the working tree's changes against HEAD, untracked files included, coloured as a diff
+(`/diff <path>` keeps to one path); git runs without a shell and only reads, the first 2000 lines are shown, and
+none of it goes to the model. Both work while a turn runs. `/init` and `/review` come from the agent, so other ACP
+clients offer them too (see Behaviour worth knowing below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it; an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
@@ -314,6 +321,17 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   words after it tell the summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the
   config changes this: `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still
   happens when a request is refused as too long).
+- **`/init`** asks the model to explore the project (how to build, test and lint it, its layout and conventions,
+  what an agent must know) and write `AGENTS.md` at the repository's root, or in the working folder outside a
+  repository. An `AGENTS.md` already there is improved rather than replaced, and what a `CLAUDE.md`,
+  `.cursorrules` or `.github/copilot-instructions.md` says is taken into account; words after it add to the
+  instructions (`/init the release steps`). It is an ordinary turn, asked about as any other.
+- **`/review [target]`** asks the model to review changes and report findings by severity, with file and line, or
+  to say that nothing blocks. With no target it reviews the uncommitted changes (staged, unstaged and untracked);
+  a branch reviews what HEAD has since it left that branch (`/review main`), a commit reviews that commit
+  (`/review HEAD~1`), and other words say what to focus on (`/review main the error paths`). For that turn alone,
+  and its subagents, `write` and `edit` are refused and commands are treated as in plan mode: one that only reads
+  runs, any other is asked about, also in full access. The session's mode does not change.
 - **Rewind.** Before each of your messages and when its turn ends, the files of the project are recorded, so
   `/rewind` (or Esc twice on an empty input) can take you back to an earlier message: choose "Conversation and
   files" to put back what the turns since then changed, or "Conversation only" to keep the files. What you or
@@ -544,7 +562,11 @@ call of the running turn, one still waiting for a place included, and leaves the
 session is opened), advertised in `agentCapabilities._meta.codezal.instructions`. A
 provider that rejects the key ends the prompt with error `-32000` and `data.reason: "provider_auth"`.
 `usage_update` carries the session's `cost` so far once a model with a known price was used; `session/load` and
-`session/resume` send one before they answer.
+`session/resume` send one before they answer. The answers to `session/new`, `session/load` and `session/resume`
+list in `_meta.codezal.instructionFiles` the instruction files the system prompt holds and in
+`_meta.codezal.mcpServers` each MCP server with its `name`, `state` (`connected` or `failed`), `tools` and an
+`error` when there is one. `available_commands_update` announces `compact`, `init`, `review`, the skills and the
+MCP servers' prompts, each with a description and an input hint.
 
 ## Development
 

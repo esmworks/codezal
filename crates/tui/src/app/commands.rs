@@ -148,7 +148,15 @@ impl App {
         if self.busy()
             && !matches!(
                 cmd,
-                "/help" | "/agents" | "/jobs" | "/copy" | "/export" | "/quit" | "/exit"
+                "/help"
+                    | "/agents"
+                    | "/jobs"
+                    | "/copy"
+                    | "/export"
+                    | "/status"
+                    | "/diff"
+                    | "/quit"
+                    | "/exit"
             )
         {
             self.error("a turn is running; stop it with Esc first");
@@ -160,6 +168,8 @@ impl App {
                 crate::keys::current(),
             ))),
             "/quit" | "/exit" => self.quit = true,
+            "/status" => self.show_status(),
+            "/diff" => self.show_diff(arg),
             // Both start a session with the same model and mode. /new leaves the one before open; /clear closes
             // it, which stops its MCP servers, once the new one has started.
             "/new" | "/clear" => {

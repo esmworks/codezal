@@ -35,6 +35,8 @@ pub enum Entry {
     /// The `/help` list: a row per key or command, cut at the screen's edge rather than wrapped, so a long
     /// description cannot push the next name out of its column.
     Help(String),
+    /// `/diff`'s changes, for the person only: they are never sent to the model.
+    Diff(crate::gitdiff::Shown),
     Info(String),
     Error(String),
 }

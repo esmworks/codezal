@@ -8,6 +8,7 @@ mod clipboard;
 mod diff;
 mod editor;
 mod export;
+mod gitdiff;
 mod groups;
 mod highlight;
 mod history;

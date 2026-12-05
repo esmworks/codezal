@@ -383,6 +383,7 @@ fn entry_lines(
         }
         Entry::Banner => (banner_lines(width), None),
         Entry::Help(t) => (help_lines(t, width), None),
+        Entry::Diff(shown) => (git_diff_lines(shown), None),
         Entry::Info(t) => (plain(t, dim), None),
         Entry::Error(t) => (plain(t, fg(theme().error)), None),
     }
@@ -448,6 +449,33 @@ fn help_lines(text: &str, width: u16) -> Vec<Line<'static>> {
         .lines()
         .map(|l| Line::styled(cut(l, width as usize), dim))
         .collect()
+}
+
+/// `/diff`'s changes: a file's first line in the accent colour, its other header lines and hunk lines dim, added
+/// lines green and removed ones red, then the untracked files.
+fn git_diff_lines(shown: &crate::gitdiff::Shown) -> Vec<Line<'static>> {
+    use crate::gitdiff::Kind;
+    let p = theme();
+    let dim = fg(p.dim);
+    let mut lines: Vec<Line<'static>> = shown
+        .lines
+        .iter()
+        .map(|(kind, text)| {
+            let style = match kind {
+                Kind::File | Kind::UntrackedHead => fg(p.accent).add_modifier(Modifier::BOLD),
+                Kind::Meta | Kind::Hunk => dim,
+                Kind::Added | Kind::Untracked => fg(p.added),
+                Kind::Removed => fg(p.removed),
+                Kind::Context => Style::default(),
+            };
+            // A line is one row of the diff however it is cleaned; `clean` turns tabs into spaces.
+            Line::styled(clean(text).replace('\n', " "), style)
+        })
+        .collect();
+    if let Some(footer) = shown.footer() {
+        lines.push(Line::styled(footer, dim));
+    }
+    lines
 }
 
 /// A tool call on one line, its mark, title and how long it took, with a few lines of its output under it. A
@@ -1710,7 +1738,7 @@ fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
 
 /// Context use as tokens and a share of the window. Tokens are shown because a short conversation stays under 1%
 /// of a large window for a while, and a bare "0%" reads as if nothing were counted.
-fn context_label(used: u64, size: u64) -> String {
+pub(crate) fn context_label(used: u64, size: u64) -> String {
     let pct = match (used * 100).checked_div(size) {
         None => return format!("context {}", tokens(used)),
         Some(0) if used > 0 => "<1%".to_string(),
@@ -1721,7 +1749,7 @@ fn context_label(used: u64, size: u64) -> String {
 
 /// What the session has cost: cents and below with a third digit, so the first calls of a cheap model do not
 /// read as nothing.
-fn cost_label(c: &codezal_protocol::Cost) -> String {
+pub(crate) fn cost_label(c: &codezal_protocol::Cost) -> String {
     let digits = if c.amount < 1.0 { 3 } else { 2 };
     match c.currency.as_str() {
         "USD" => format!("${:.*}", digits, c.amount),
@@ -1731,14 +1759,14 @@ fn cost_label(c: &codezal_protocol::Cost) -> String {
 
 /// Tokens read from the prompt cache and their share of all input: how much of each request was not paid for
 /// again in full.
-fn cache_label(read: u64, input: u64) -> String {
+pub(crate) fn cache_label(read: u64, input: u64) -> String {
     match (read * 100).checked_div(input) {
         Some(p) => format!("cache {} {p}%", tokens(read)),
         None => format!("cache {}", tokens(read)),
     }
 }
 
-fn tokens(n: u64) -> String {
+pub(crate) fn tokens(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1_000..=9_999 => format!("{:.1}k", n as f64 / 1000.0),
@@ -1943,6 +1971,30 @@ mod tests {
         assert_eq!(lines[1], "  Enter  send");
         assert_eq!(lines[2].chars().count(), 30);
         assert!(lines[2].ends_with('…'));
+    }
+
+    #[test]
+    fn a_git_diff_is_coloured_by_its_lines_and_says_what_it_left_out() {
+        let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same\tx";
+        let mut shown = crate::gitdiff::shown(text, &["y".into()], false);
+        shown.more = 3;
+        let lines = git_diff_lines(&shown);
+        let p = theme();
+        let colour = |i: usize| lines[i].style.fg;
+        assert_eq!(colour(0), Some(p.accent));
+        assert_eq!(colour(1), Some(p.dim));
+        assert_eq!(colour(3), Some(p.dim));
+        assert_eq!(colour(4), Some(p.removed));
+        assert_eq!(colour(5), Some(p.added));
+        assert_eq!(colour(6), None);
+        // Tabs become spaces, as everywhere in the transcript.
+        assert_eq!(lines[6].to_string(), " same   x");
+        assert_eq!(lines[7].to_string(), "untracked files");
+        assert_eq!(colour(8), Some(p.added));
+        assert_eq!(
+            lines.last().unwrap().to_string(),
+            "… 3 more lines; run git diff to see all"
+        );
     }
 
     #[test]
