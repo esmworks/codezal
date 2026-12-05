@@ -998,9 +998,28 @@ impl Session {
         if parts.is_empty() {
             return Err(RpcError::invalid_params("the steering prompt is empty"));
         }
-        // A message sent while the model works is a prompt too, and the same hooks have their say.
-        self.before_prompt(eng, &mut parts, &CancellationToken::new())
-            .await?;
+        // A message sent while the model works is a prompt too, and the same hooks have their say. They run under
+        // the turn's cancel token, so stopping the turn stops them too rather than leaving them to their timeout.
+        let cancel = {
+            let guard = self
+                .turn
+                .lock()
+                .map_err(|_| RpcError::internal("turn lock poisoned"))?;
+            match guard.as_ref() {
+                Some(t) => t.cancel.clone(),
+                None => {
+                    return Err(RpcError::invalid_request(
+                        "no turn is running; send session/prompt instead",
+                    ))
+                }
+            }
+        };
+        self.before_prompt(eng, &mut parts, &cancel).await?;
+        if cancel.is_cancelled() {
+            return Err(RpcError::invalid_request(
+                "the turn was stopped before the message could be added",
+            ));
+        }
         let (ack, done) = oneshot::channel();
         {
             let guard = self
