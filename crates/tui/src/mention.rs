@@ -106,6 +106,7 @@ pub fn matches(query: &str, files: &[String]) -> Vec<Item> {
             sigil: '@',
             name: path.clone(),
             args: None,
+            needs_args: false,
             description: String::new(),
         })
         .collect()

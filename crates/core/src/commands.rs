@@ -18,12 +18,12 @@ pub fn announced() -> Vec<Value> {
         json!({
             "name": "init",
             "description": "Explore the project and write or improve its AGENTS.md",
-            "input": {"hint": "what to pay attention to (optional)"},
+            "input": {"hint": "focus (optional)"},
         }),
         json!({
             "name": "review",
             "description": "Review changes without editing files: uncommitted ones, a branch's or a commit's",
-            "input": {"hint": "a branch, a commit, or what to look at (optional)"},
+            "input": {"hint": "target (optional)"},
         }),
     ]
 }

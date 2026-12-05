@@ -1767,7 +1767,7 @@ fn draw_menu(
         return;
     }
     let area = Rect::new(input.x, input.y - height, input.width, height);
-    let label = |i: &crate::slash::Item| match i.args {
+    let label = |i: &crate::slash::Item| match &i.args {
         Some(a) => format!("{}{} {a}", i.sigil, i.name),
         None => format!("{}{}", i.sigil, i.name),
     };
@@ -2398,8 +2398,8 @@ mod tests {
 
     #[test]
     fn the_command_list_sits_above_the_input_with_the_selection_marked() {
-        let agent: Vec<(String, String)> = (0..10)
-            .map(|i| (format!("skill:s{i}"), format!("skill {i}")))
+        let agent: Vec<crate::slash::AgentCommand> = (0..10)
+            .map(|i| crate::slash::AgentCommand::new(&format!("skill:s{i}"), &format!("skill {i}")))
             .collect();
         let items = crate::slash::matches("/", &agent);
         let mut buf = Buffer::empty(Rect::new(0, 0, 60, 20));

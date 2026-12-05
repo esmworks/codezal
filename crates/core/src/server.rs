@@ -273,7 +273,7 @@ fn announce_commands(engine: &Engine, peer: &Arc<Peer>, s: &Session) {
     let mut commands = vec![json!({
         "name": "compact",
         "description": "Summarise the conversation so far to free context",
-        "input": {"hint": "what the summary should concentrate on (optional)"},
+        "input": {"hint": "focus (optional)"},
     })];
     commands.extend(crate::commands::announced());
     commands.extend(crate::prompt::skill_commands(&crate::prompt::skills(
@@ -543,6 +543,11 @@ async fn handle(
             let s = session(engine, &p.session_id)?;
             let f = s.fork(engine, p.index).await?;
             Ok(json!({ "sessionId": f.id, "text": f.text }))
+        }
+        method::SESSION_STATUS => {
+            let p: SessionIdParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            Ok(status_meta(engine, &s))
         }
         method::SESSION_RENAME => {
             let p: RenameParams = parse(params)?;
@@ -1135,12 +1140,9 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
 /// The thinking choice that leaves it to the config's `thinking`, or to the model when that is not set.
 const THINKING_DEFAULT: &str = "default";
 
-/// A session's modes and options, and in `_meta.codezal` what a client's status view shows of it: the
-/// instruction files its system prompt holds and how its MCP servers came up. Both are as they are when the
-/// session is opened; an instruction file added later is read by the next model call but listed here only when
-/// the session is opened again.
-async fn session_state(engine: &Engine, s: &Session) -> Value {
-    let mode = s.state.lock().await.mode.clone();
+/// What a client's status view shows of a session: the instruction files its system prompt holds, read anew so
+/// one written since the session opened is listed, and how its MCP servers came up.
+fn status_meta(engine: &Engine, s: &Session) -> Value {
     let instruction_files: Vec<String> = crate::prompt::instruction_files(&s.cwd, engine.home())
         .iter()
         .map(|p| p.display().to_string())
@@ -1150,8 +1152,15 @@ async fn session_state(engine: &Engine, s: &Session) -> Value {
         .lock()
         .map(|all| all.clone())
         .unwrap_or_default();
+    json!({"instructionFiles": instruction_files, "mcpServers": mcp_servers})
+}
+
+/// A session's modes and options, and in `_meta.codezal` [`status_meta`] as it is when the session is opened;
+/// [`method::SESSION_STATUS`] gives it again later.
+async fn session_state(engine: &Engine, s: &Session) -> Value {
+    let mode = s.state.lock().await.mode.clone();
     json!({
-        "_meta": {"codezal": {"instructionFiles": instruction_files, "mcpServers": mcp_servers}},
+        "_meta": {"codezal": status_meta(engine, s)},
         "modes": {
             "currentModeId": mode,
             "availableModes": [

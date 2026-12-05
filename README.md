@@ -117,8 +117,8 @@ with each edit's change and each command's output, to a new `codezal-<title>.md`
 file named after it (`~/` for the home folder), never over a file that is there. `/status` shows what the session
 runs with in one block: codezal's version, the session, folder and branch, the model and its provider, mode,
 thinking, context, tokens, cache and cost, background commands, the instruction files its prompt holds and how each
-MCP server came up (connected with its tool count, or why it failed); the last two are as they were when the session
-was opened. `/diff` shows the working tree's changes against HEAD, untracked files included, coloured as a diff
+MCP server came up (connected with its tool count, or why it failed), asked of the agent anew so an `AGENTS.md`
+written since, by `/init` for one, is listed. `/diff` shows the working tree's changes against HEAD, untracked files included, coloured as a diff
 (`/diff <path>` keeps to one path); git runs without a shell and only reads, the first 2000 lines are shown, and
 none of it goes to the model. Both work while a turn runs. `/init` and `/review` come from the agent, so other ACP
 clients offer them too (see Behaviour worth knowing below). Answers are drawn as

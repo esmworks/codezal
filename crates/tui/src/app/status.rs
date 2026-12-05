@@ -145,7 +145,48 @@ pub(super) fn status_text(s: &Status) -> String {
 }
 
 impl App {
+    /// `/status`: asks the agent for the session's instruction files and MCP servers as they are now, so an
+    /// `AGENTS.md` written since the session opened is listed, then shows the block. An agent without the request,
+    /// or one that fails it, leaves them as the session's opening said.
     pub(super) fn show_status(&mut self) {
+        let Some(session) = self.session.clone() else {
+            self.show_status_now();
+            return;
+        };
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(method::SESSION_STATUS, json!({"sessionId": session}))
+                .await;
+            let _ = tx.send(Done::Status(session, r));
+        });
+    }
+
+    pub(super) fn status_answered(&mut self, session: String, r: Result<Value, RpcError>) {
+        if self.session.as_deref() == Some(session.as_str()) {
+            if let Ok(v) = r {
+                self.take_status(&v);
+            }
+        }
+        self.show_status_now();
+    }
+
+    /// What `/status` shows of the session from `v`, the agent's `{instructionFiles, mcpServers}`; a list the
+    /// agent does not give is left as it was.
+    pub(super) fn take_status(&mut self, v: &Value) {
+        if let Some(files) = v.get("instructionFiles").and_then(Value::as_array) {
+            self.instruction_files = files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(servers) = v.get("mcpServers").and_then(Value::as_array) {
+            self.mcp_servers = servers.iter().filter_map(McpServer::from_value).collect();
+        }
+    }
+
+    fn show_status_now(&mut self) {
         let model = if self.model.is_empty() {
             "the agent's default".to_string()
         } else {

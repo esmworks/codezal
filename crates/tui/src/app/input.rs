@@ -332,7 +332,7 @@ impl App {
             KeyCode::Tab => self.set_input(format!("/{} ", items[selected].name)),
             KeyCode::Enter => {
                 let item = &items[selected];
-                if item.args.is_some() {
+                if item.needs_args {
                     self.set_input(format!("/{} ", item.name));
                 } else {
                     self.set_input(format!("/{}", item.name));

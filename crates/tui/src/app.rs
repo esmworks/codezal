@@ -152,6 +152,8 @@ enum Done {
     Shell(shell::ShellDone),
     /// What `/diff` found.
     Diff(crate::gitdiff::Found),
+    /// What `/status` asked the agent of the session, for that session.
+    Status(String, Result<Value, RpcError>),
     /// A newer release is out.
     Newer(String),
 }
@@ -170,7 +172,7 @@ pub struct App {
     pub client: Arc<AcpClient>,
     /// Commands the agent offers (`/skill:<name>`, `/mcp:<server>:<prompt>`), with their descriptions. Each
     /// session the agent opens announces its own, which replace these.
-    pub commands: Vec<(String, String)>,
+    pub commands: Vec<crate::slash::AgentCommand>,
     pub cwd: String,
     pub session: Option<String>,
     pub title: Option<String>,
@@ -727,6 +729,7 @@ impl App {
         match d {
             Done::Shell(d) => self.shell_done(d),
             Done::Diff(found) => self.diff_found(found),
+            Done::Status(session, r) => self.status_answered(session, r),
             Done::Newer(v) => {
                 self.newer = Some(v);
                 let banner = self.banner();

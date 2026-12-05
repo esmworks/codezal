@@ -277,15 +277,7 @@ impl App {
                     SessionUpdate::AvailableCommandsUpdate { available_commands } => {
                         self.commands = available_commands
                             .iter()
-                            .filter_map(|c| {
-                                let name = c.get("name")?.as_str()?.to_string();
-                                let description = c
-                                    .get("description")
-                                    .and_then(|d| d.as_str())
-                                    .unwrap_or_default()
-                                    .to_string();
-                                Some((name, description))
-                            })
+                            .filter_map(crate::slash::AgentCommand::from_announced)
                             .collect();
                     }
                     _ => {}

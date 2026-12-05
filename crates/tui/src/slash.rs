@@ -7,9 +7,68 @@ pub struct Item {
     pub sigil: char,
     /// Without the leading `/` or `@`.
     pub name: String,
-    /// What follows the name, shown after it; set for a command that needs it before it can run.
-    pub args: Option<&'static str>,
+    /// What follows the name, shown after it: `<title>` for what the command needs, `[target]` for what it
+    /// takes if given.
+    pub args: Option<String>,
+    /// Whether the command needs `args` before it can run, so choosing it waits for them instead of running it.
+    pub needs_args: bool,
     pub description: String,
+}
+
+/// A command the agent announced (`available_commands_update`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentCommand {
+    pub name: String,
+    pub description: String,
+    /// What follows the name, from the command's input hint; see [`AgentCommand::from_announced`].
+    pub args: Option<String>,
+}
+
+impl AgentCommand {
+    #[cfg(test)]
+    pub fn new(name: &str, description: &str) -> Self {
+        AgentCommand {
+            name: name.to_string(),
+            description: description.to_string(),
+            args: None,
+        }
+    }
+
+    /// The command from one entry of `available_commands`; `None` without a name. The input hint becomes what
+    /// the list shows after the name: one already written as `<required> [optional]` is kept, "no arguments" is
+    /// dropped, a hint ending in "(optional)" goes in square brackets and any other in angle ones.
+    pub fn from_announced(c: &serde_json::Value) -> Option<Self> {
+        let name = c.get("name")?.as_str()?.to_string();
+        let description = c
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let hint = c
+            .pointer("/input/hint")
+            .and_then(|h| h.as_str())
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && *h != "no arguments");
+        let args = hint.map(|h| {
+            if h.starts_with('<') || h.starts_with('[') {
+                h.to_string()
+            } else if let Some(h) = h.strip_suffix("(optional)") {
+                format!("[{}]", h.trim_end())
+            } else {
+                format!("<{h}>")
+            }
+        });
+        Some(AgentCommand {
+            name,
+            description,
+            args,
+        })
+    }
+
+    /// Whether the command needs its arguments before it can run: its first one is a required `<one>`.
+    pub fn needs_args(&self) -> bool {
+        self.args.as_deref().is_some_and(|a| a.starts_with('<'))
+    }
 }
 
 /// The TUI's own commands, in the order the list shows them before you type a letter.
@@ -71,7 +130,7 @@ pub const VISIBLE: usize = 8;
 
 /// The commands that match `input`, best first, or none when the list should be closed: the input is not a
 /// single `/` word, so a command and its argument, a path and a message all leave it closed.
-pub fn matches(input: &str, agent: &[(String, String)]) -> Vec<Item> {
+pub fn matches(input: &str, agent: &[AgentCommand]) -> Vec<Item> {
     let Some(query) = input.strip_prefix('/') else {
         return Vec::new();
     };
@@ -83,14 +142,16 @@ pub fn matches(input: &str, agent: &[(String, String)]) -> Vec<Item> {
         .map(|(name, args, description)| Item {
             sigil: '/',
             name: name.to_string(),
-            args: *args,
+            args: args.map(str::to_string),
+            needs_args: args.is_some(),
             description: description.to_string(),
         })
-        .chain(agent.iter().map(|(name, description)| Item {
+        .chain(agent.iter().map(|c| Item {
             sigil: '/',
-            name: name.clone(),
-            args: None,
-            description: description.clone(),
+            name: c.name.clone(),
+            args: c.args.clone(),
+            needs_args: c.needs_args(),
+            description: c.description.clone(),
         }));
     let query = query.to_lowercase();
     let mut scored: Vec<(u32, Item)> = all
@@ -152,13 +213,13 @@ pub fn window(first: usize, selected: usize, len: usize) -> usize {
 mod tests {
     use super::*;
 
-    fn names(input: &str, agent: &[(String, String)]) -> Vec<String> {
+    fn names(input: &str, agent: &[AgentCommand]) -> Vec<String> {
         matches(input, agent).into_iter().map(|i| i.name).collect()
     }
 
     #[test]
     fn a_slash_alone_lists_every_command_in_order() {
-        let agent = vec![("skill:deploy".to_string(), "ship it".to_string())];
+        let agent = vec![AgentCommand::new("skill:deploy", "ship it")];
         let all = names("/", &agent);
         assert_eq!(all.first().map(String::as_str), Some("new"));
         assert_eq!(all.last().map(String::as_str), Some("skill:deploy"));
@@ -167,7 +228,7 @@ mod tests {
 
     #[test]
     fn letters_narrow_the_list_and_a_prefix_comes_first() {
-        let agent = vec![("skill:model-check".to_string(), String::new())];
+        let agent = vec![AgentCommand::new("skill:model-check", "")];
         assert_eq!(names("/mo", &agent), ["model", "mode", "skill:model-check"]);
         assert_eq!(names("/cl", &agent), ["clear"]);
         assert_eq!(names("/ne", &agent)[0], "new");
@@ -178,9 +239,37 @@ mod tests {
 
     #[test]
     fn a_skill_matches_by_its_own_name() {
-        let agent = vec![("skill:deploy".to_string(), String::new())];
+        let agent = vec![AgentCommand::new("skill:deploy", "")];
         assert_eq!(names("/dep", &agent), ["skill:deploy"]);
         assert_eq!(names("/skill:d", &agent), ["skill:deploy"]);
+    }
+
+    #[test]
+    fn an_agent_command_shows_what_it_takes_and_waits_only_for_what_it_needs() {
+        let read = |hint: serde_json::Value| {
+            AgentCommand::from_announced(&serde_json::json!({
+                "name": "review", "description": "look", "input": hint,
+            }))
+            .unwrap()
+        };
+        let review = read(serde_json::json!({"hint": "target (optional)"}));
+        assert_eq!(review.args.as_deref(), Some("[target]"));
+        assert!(!review.needs_args());
+        let item = &matches("/rev", &[review])[0];
+        assert_eq!(
+            (item.args.as_deref(), item.needs_args),
+            (Some("[target]"), false)
+        );
+        // An MCP prompt's usage is already written out; "no arguments" shows nothing.
+        let prompt = read(serde_json::json!({"hint": "<city> [unit]"}));
+        assert_eq!(prompt.args.as_deref(), Some("<city> [unit]"));
+        assert!(prompt.needs_args());
+        assert_eq!(read(serde_json::json!({"hint": "no arguments"})).args, None);
+        assert_eq!(
+            read(serde_json::json!({"hint": "a file"})).args.as_deref(),
+            Some("<a file>")
+        );
+        assert_eq!(read(serde_json::Value::Null).args, None);
     }
 
     #[test]

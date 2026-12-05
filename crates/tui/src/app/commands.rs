@@ -94,7 +94,7 @@ pub(super) fn key_rows(keys: &Keymap) -> Vec<(String, &'static str)> {
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
 /// a name and its description are not read as one run of words.
-pub fn help_text(agent: &[(String, String)], keys: &Keymap) -> String {
+pub fn help_text(agent: &[crate::slash::AgentCommand], keys: &Keymap) -> String {
     let commands: Vec<(String, &str)> = crate::slash::BUILT_IN
         .iter()
         .map(|(name, args, description)| {
@@ -104,7 +104,13 @@ pub fn help_text(agent: &[(String, String)], keys: &Keymap) -> String {
             };
             (name, *description)
         })
-        .chain(agent.iter().map(|(n, d)| (format!("/{n}"), d.as_str())))
+        .chain(agent.iter().map(|c| {
+            let name = match &c.args {
+                Some(args) => format!("/{} {args}", c.name),
+                None => format!("/{}", c.name),
+            };
+            (name, c.description.as_str())
+        }))
         .collect();
     let keys = key_rows(keys);
     let mut text = String::new();
@@ -136,7 +142,7 @@ impl App {
         if self
             .commands
             .iter()
-            .any(|(n, _)| cmd.strip_prefix('/') == Some(n.as_str()))
+            .any(|c| cmd.strip_prefix('/') == Some(c.name.as_str()))
         {
             // The agent's own command: it goes to the agent as the message.
             if self.busy() {
@@ -255,9 +261,9 @@ mod tests {
     #[test]
     fn help_lists_keys_then_commands_in_aligned_columns() {
         // A description of several lines keeps only its first.
-        let agent = vec![(
-            "skill:deploy".to_string(),
-            "ship it\nUse this skill whenever a release is due.".to_string(),
+        let agent = vec![crate::slash::AgentCommand::new(
+            "skill:deploy",
+            "ship it\nUse this skill whenever a release is due.",
         )];
         let keys = Keymap::default();
         let rows = key_rows(&keys);

@@ -37,6 +37,10 @@ pub mod method {
     /// Naming a session, Codezal's own: `{sessionId, title}` gives it that title in place of the one taken from
     /// its first message, said to the client as a `session_info_update`.
     pub const SESSION_RENAME: &str = "_codezal/session/rename";
+    /// What a client's status view shows of a session as it is now, Codezal's own: `{sessionId}` gives
+    /// `{instructionFiles, mcpServers}`, as `_meta.codezal` of the answer that opened the session holds them then.
+    /// An `AGENTS.md` written since, by `/init` for one, is listed without opening the session again.
+    pub const SESSION_STATUS: &str = "_codezal/session/status";
     /// Connecting providers from a client, Codezal's own beside `providers/*`, which carry a whole configuration:
     /// the providers Codezal can reach, taking a key typed into the client and checking it before it is kept,
     /// forgetting a key, and the models of the providers reached.

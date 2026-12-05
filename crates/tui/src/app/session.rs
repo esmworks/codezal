@@ -90,25 +90,8 @@ impl App {
                 }
             }
         }
-        // What /status shows of the session; an agent that does not say leaves the lists as they were.
-        if let Some(files) = v
-            .pointer("/_meta/codezal/instructionFiles")
-            .and_then(Value::as_array)
-        {
-            self.instruction_files = files
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-        }
-        if let Some(servers) = v
-            .pointer("/_meta/codezal/mcpServers")
-            .and_then(Value::as_array)
-        {
-            self.mcp_servers = servers
-                .iter()
-                .filter_map(status::McpServer::from_value)
-                .collect();
+        if let Some(status) = v.pointer("/_meta/codezal") {
+            self.take_status(status);
         }
         // MCP servers the agent left out, so a broken server is not noticed only by its missing tools.
         if let Some(problems) = v
