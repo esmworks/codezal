@@ -42,7 +42,8 @@ pub const ACTIONS: &[Info] = &[
     Info {
         action: Action::Send,
         name: "send",
-        defaults: &["enter"],
+        // Ctrl+Enter sent before keys could be bound, and some people's fingers still send that way.
+        defaults: &["enter", "ctrl+enter"],
         help: "send; during a turn, add to it",
     },
     Info {

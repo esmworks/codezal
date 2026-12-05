@@ -254,7 +254,7 @@ of subagents and background commands, stay as they are.
 
 | Action | Default | What it does |
 |---|---|---|
-| `send` | `enter` | send; during a turn, add to it |
+| `send` | `enter`, `ctrl+enter` | send; during a turn, add to it |
 | `queue` | `tab` | during a turn, send after it |
 | `newline` | `ctrl+j`, `alt+enter`, `shift+enter` | new line |
 | `historySearch` | `ctrl+r` | find an earlier message by its words (again: an older one) |
