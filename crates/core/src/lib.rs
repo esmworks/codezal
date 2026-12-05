@@ -7,6 +7,7 @@
 pub mod agents;
 pub mod auth;
 pub mod catalog;
+pub mod commands;
 pub mod compact;
 pub mod config;
 pub mod connect;

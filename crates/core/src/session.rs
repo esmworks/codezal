@@ -53,6 +53,9 @@ pub struct TurnStart {
 struct TurnCtl {
     cancel: CancellationToken,
     steer: mpsc::UnboundedSender<Steer>,
+    /// Set for a turn that may not change files (`/review`): edits are refused as in plan mode, without the
+    /// session's mode changing. It goes with the turn, so it ends however the turn ends.
+    read_only: bool,
 }
 
 pub struct State {
@@ -286,6 +289,19 @@ impl State {
     }
 }
 
+/// How one of the session's MCP servers came up, for a client to show (`_meta.codezal.mcpServers`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct McpServerState {
+    pub name: String,
+    /// `connected` or `failed`.
+    pub state: &'static str,
+    /// The tools of it the model was given.
+    pub tools: usize,
+    /// Why it failed, or what went wrong once it was connected (listing its tools).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// A prompt an MCP server offers, as the command that asks for it.
 pub struct McpPrompt {
     /// `mcp:<server>:<prompt>`, with anything but letters, digits, `-` and `_` made `_`, so it is one word.
@@ -412,6 +428,8 @@ pub struct Session {
     pub mcp: Mutex<Vec<Arc<codezal_tools::mcp::Connection>>>,
     /// The prompts its MCP servers offer, each a `/mcp:<server>:<prompt>` command.
     pub mcp_prompts: StdMutex<Vec<McpPrompt>>,
+    /// How each MCP server the session asked for came up, in the order they were named.
+    pub mcp_servers: StdMutex<Vec<McpServerState>>,
     /// The session that started this one as a subagent.
     pub parent: Option<String>,
     /// The agent a subagent session runs as; its prompt is added to the system prompt.
@@ -605,6 +623,7 @@ impl Session {
             turn: StdMutex::new(None),
             mcp: Mutex::new(Vec::new()),
             mcp_prompts: StdMutex::new(Vec::new()),
+            mcp_servers: StdMutex::new(Vec::new()),
             parent: None,
             agent: None,
             instructions: None,
@@ -682,6 +701,23 @@ impl Session {
 
     pub fn is_running(&self) -> bool {
         self.turn.lock().map(|t| t.is_some()).unwrap_or(false)
+    }
+
+    /// Makes the running turn one that may not change files; see [`TurnCtl::read_only`].
+    pub(crate) fn set_read_only_turn(&self) {
+        if let Ok(mut t) = self.turn.lock() {
+            if let Some(t) = t.as_mut() {
+                t.read_only = true;
+            }
+        }
+    }
+
+    /// Whether the running turn may not change files.
+    pub(crate) fn read_only_turn(&self) -> bool {
+        self.turn
+            .lock()
+            .map(|t| t.as_ref().is_some_and(|t| t.read_only))
+            .unwrap_or(false)
     }
 
     pub fn cancel(&self) {
@@ -1114,6 +1150,7 @@ impl Session {
         *t = Some(TurnCtl {
             cancel: cancel.clone(),
             steer: tx,
+            read_only: false,
         });
         Ok(TurnStart { cancel, rx })
     }
@@ -1146,18 +1183,22 @@ impl Session {
                 self.compact_on_request(eng, client, &cancel, focus.as_deref())
                     .await
             }
-            Ok(mut parts) => match self
-                .expand_mcp_prompt(&mut parts, &cancel)
-                .await
-                .and_then(|()| self.expand_skill_command(eng, &mut parts))
-            {
-                Err(e) => Err(e),
-                Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
-                Ok(()) => match self.before_prompt(eng, &mut parts, &cancel).await {
+            Ok(mut parts) => {
+                let ready = async {
+                    self.expand_mcp_prompt(&mut parts, &cancel).await?;
+                    self.expand_skill_command(eng, &mut parts)?;
+                    if parts.is_empty() {
+                        return Err(RpcError::invalid_params("the prompt is empty"));
+                    }
+                    self.expand_command(&mut parts).await?;
+                    self.before_prompt(eng, &mut parts, &cancel).await
+                }
+                .await;
+                match ready {
                     Err(e) => Err(e),
                     Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
-                },
-            },
+                }
+            }
         };
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
@@ -1381,6 +1422,32 @@ impl Session {
                 "/{command} failed: {e:#}"
             ))),
         }
+    }
+
+    /// Replaces an `/init` or `/review` message with the instructions it stands for; `/review` also makes the
+    /// turn one that may not change files. A subagent's task comes from a model and is taken as it is written.
+    async fn expand_command(&self, parts: &mut [Part]) -> Result<(), RpcError> {
+        if self.parent.is_some() {
+            return Ok(());
+        }
+        let Some(Part::Text { text }) = parts.first_mut() else {
+            return Ok(());
+        };
+        if let Some(focus) = crate::commands::argument(text, "init") {
+            let place = crate::prompt::git_root(&self.cwd).unwrap_or_else(|| self.cwd.clone());
+            *text = crate::commands::init_prompt(&place, focus);
+        } else if let Some(arg) = crate::commands::argument(text, "review") {
+            let review = crate::commands::resolve_review(&self.cwd, arg).await;
+            if review.target == crate::commands::Target::NoRepository && review.focus.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "this folder is not in a git repository, so there are no changes to review; say what to \
+                     look at: /review <files or question>",
+                ));
+            }
+            *text = crate::commands::review_prompt(&review);
+            self.set_read_only_turn();
+        }
+        Ok(())
     }
 
     /// Replaces a `/skill:<name>` message with the skill's text; see [`crate::prompt::expand_skill_command`].
@@ -2095,11 +2162,17 @@ impl Session {
             }
         };
         let mode = self.state.lock().await.mode.clone();
-        if mode == MODE_PLAN {
-            if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
-                return Err(Box::new(ToolOutput::error(why)));
-            }
+        let read_only = self.read_only_turn();
+        if let Some(why) = refused_by_turn(&mode, read_only, tool.as_ref(), &c.name) {
+            return Err(Box::new(ToolOutput::error(why)));
         }
+        // A turn that may not change files asks as plan mode does, whatever the session's mode: a command that
+        // only reads runs, any other is asked about.
+        let mode = if read_only {
+            MODE_PLAN.to_string()
+        } else {
+            mode
+        };
         // Before the person is asked, so that a call a hook refuses is not put to them.
         let hooks = crate::hooks::for_folder(&eng.config, &self.cwd);
         if !hooks.before_tool.is_empty() {
@@ -2557,6 +2630,19 @@ fn offered(
         .collect()
 }
 
+/// Why a call does not run at all in this turn: plan mode, or a turn that may not change files.
+fn refused_by_turn(mode: &str, read_only: bool, tool: &dyn Tool, name: &str) -> Option<String> {
+    if mode == MODE_PLAN {
+        return refused_in_plan(tool, name);
+    }
+    (read_only && tool.kind() == ToolKind::Edit).then(|| {
+        format!(
+            "This turn is a review, so `{name}` does not run: no file is changed during a review. Report the \
+             change as a finding instead."
+        )
+    })
+}
+
 fn refused_in_plan(tool: &dyn Tool, name: &str) -> Option<String> {
     if tool.kind() == ToolKind::Edit {
         return Some(format!(
@@ -2775,6 +2861,84 @@ mod tests {
         assert!(panicked.is_err());
         assert!(!s.is_running());
         assert!(s.begin_turn().is_ok());
+    }
+
+    #[test]
+    fn a_review_turn_refuses_edits_but_not_reads_or_commands() {
+        let registry = Registry::builtin();
+        let refused = |mode: &str, read_only: bool, name: &str| {
+            refused_by_turn(mode, read_only, registry.get(name).unwrap().as_ref(), name)
+        };
+        for name in ["edit", "write"] {
+            let why = refused(MODE_FULL_ACCESS, true, name).unwrap();
+            assert!(why.contains("review"), "{why}");
+            assert!(refused(MODE_FULL_ACCESS, false, name).is_none());
+            assert!(refused(MODE_ASK, false, name).is_none());
+            // Plan mode says its own reason.
+            assert!(refused(MODE_PLAN, true, name)
+                .unwrap()
+                .contains("Plan mode"));
+        }
+        for name in ["read", "bash", "update_plan"] {
+            assert!(refused(MODE_ASK, true, name).is_none(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_turn_ends_with_its_turn_and_leaves_the_mode() {
+        let s = Arc::new(Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        ));
+        // Outside a turn there is nothing to mark.
+        s.set_read_only_turn();
+        assert!(!s.read_only_turn());
+        let _start = s.begin_turn().unwrap();
+        s.set_read_only_turn();
+        assert!(s.read_only_turn());
+        drop(EndTurn(&s));
+        assert!(!s.read_only_turn());
+        let _next = s.begin_turn().unwrap();
+        assert!(!s.read_only_turn());
+        assert_eq!(s.state.lock().await.mode, MODE_ASK);
+    }
+
+    #[tokio::test]
+    async fn init_and_review_become_instructions_and_only_review_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session::new(
+            "s".into(),
+            dir.path().to_path_buf(),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        ));
+        let text = |t: &str| vec![Part::Text { text: t.into() }];
+        let first = |parts: &[Part]| match &parts[0] {
+            Part::Text { text } => text.clone(),
+            Part::Image { .. } => unreachable!(),
+        };
+        let _start = s.begin_turn().unwrap();
+        let mut parts = text("/init the release steps");
+        s.expand_command(&mut parts).await.unwrap();
+        assert!(first(&parts).contains("AGENTS.md"));
+        assert!(first(&parts).ends_with("The user adds: the release steps"));
+        assert!(!s.read_only_turn());
+        // Outside a repository there is no diff: a bare /review is refused, one that says what to look at is not.
+        let mut parts = text("/review");
+        assert!(s.expand_command(&mut parts).await.is_err());
+        assert!(!s.read_only_turn());
+        let mut parts = text("/review the parser in src/parse.rs");
+        s.expand_command(&mut parts).await.unwrap();
+        assert!(first(&parts).contains("focus on: the parser in src/parse.rs"));
+        assert!(s.read_only_turn());
+        // Any other message is left as it is.
+        let mut parts = text("/reviewer please");
+        s.expand_command(&mut parts).await.unwrap();
+        assert_eq!(first(&parts), "/reviewer please");
     }
 
     fn none() -> crate::permissions::Rules {

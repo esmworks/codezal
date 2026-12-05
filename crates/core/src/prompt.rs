@@ -128,6 +128,18 @@ fn startup_instruction_files(cwd: &Path, home: &Path, user_home: Option<&Path>) 
     out
 }
 
+/// The instruction files the system prompt holds now, in the order they go in: those with something in them.
+pub fn instruction_files(cwd: &Path, home: &Path) -> Vec<PathBuf> {
+    instruction_files_in(cwd, home, user_home().as_deref())
+}
+
+fn instruction_files_in(cwd: &Path, home: &Path, user_home: Option<&Path>) -> Vec<PathBuf> {
+    startup_instruction_files(cwd, home, user_home)
+        .into_iter()
+        .filter(|f| read_capped(f).is_some())
+        .collect()
+}
+
 /// Instruction files that apply to `file` but are not in the system prompt: those in the folders between the
 /// working directory and the file. Files in `loaded` are skipped, and the ones returned are added to it, so each
 /// is given to the model once. The result is ready to append to the read's output; empty when there is nothing.
@@ -467,6 +479,24 @@ mod tests {
         let p = system_prompt_in(&sub, &home, Some(&user));
         assert!(p.contains("HOME AGENTS") && !p.contains("USER CLAUDE"));
         assert!(p.find("HOME AGENTS").unwrap() < p.find("ROOT AGENTS").unwrap());
+    }
+
+    #[test]
+    fn the_listed_instruction_files_are_those_the_prompt_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        write(&repo.join("AGENTS.md"), "ROOT");
+        write(&repo.join("CLAUDE.md"), "SHADOWED");
+        // An empty file adds nothing to the prompt, so it is not listed.
+        write(&sub.join("AGENTS.md"), "  \n");
+        let home = tmp.path().join("home");
+        write(&home.join("AGENTS.md"), "HOME");
+        assert_eq!(
+            instruction_files_in(&sub, &home, None),
+            [home.join("AGENTS.md"), repo.join("AGENTS.md")]
+        );
     }
 
     #[test]

@@ -34,6 +34,7 @@ const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a started server may take to list its prompts.
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 use crate::convert::replay;
+use crate::session::McpServerState;
 use crate::subagent::SubagentTool;
 use crate::{Client, Engine, Session};
 
@@ -223,14 +224,15 @@ where
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
-/// Tells the client which commands the session takes: `/compact` and the `/skill:<name>` commands of the
-/// session's folder.
+/// Tells the client which commands the session takes: `/compact`, `/init`, `/review`, the `/skill:<name>` commands
+/// of the session's folder and the prompts of its MCP servers.
 fn announce_commands(engine: &Engine, peer: &Arc<Peer>, s: &Session) {
     let mut commands = vec![json!({
         "name": "compact",
         "description": "Summarise the conversation so far to free context",
         "input": {"hint": "what the summary should concentrate on (optional)"},
     })];
+    commands.extend(crate::commands::announced());
     commands.extend(crate::prompt::skill_commands(&crate::prompt::skills(
         &s.cwd,
         engine.home(),
@@ -789,7 +791,7 @@ fn add_problems(v: &mut Value, engine: &Engine, connect: Vec<String>) {
         .chain(connect)
         .collect();
     if !problems.is_empty() {
-        v["_meta"] = json!({ "codezal": { "mcpProblems": problems } });
+        v["_meta"]["codezal"]["mcpProblems"] = json!(problems);
     }
 }
 
@@ -852,8 +854,9 @@ async fn connect_mcp(
             }
             Ok(None) => {}
             Err(e) => {
-                let p = format!("MCP server `{}` is not available: {e:#}", server.name());
-                return (c, Err(p), Ok(Vec::new()));
+                let reason = format!("{e:#}");
+                let p = format!("MCP server `{}` is not available: {reason}", server.name());
+                return (c, Err((p, reason)), Ok(Vec::new()));
             }
         }
         let server = &server;
@@ -872,16 +875,17 @@ async fn connect_mcp(
         let limit = c.options.startup_timeout.unwrap_or(MCP_CONNECT_TIMEOUT);
         let r = match tokio::time::timeout(limit, connect).await {
             Ok(Ok(r)) => Ok(r),
-            Ok(Err(e)) => Err(format!(
-                "MCP server `{}` is not available: {}",
-                server.name(),
-                mcp_failure(server.name(), &e)
-            )),
-            Err(_) => Err(format!(
-                "MCP server `{}` did not start within {} seconds",
-                server.name(),
-                limit.as_secs()
-            )),
+            Ok(Err(e)) => {
+                let reason = mcp_failure(server.name(), &e);
+                Err((
+                    format!("MCP server `{}` is not available: {reason}", server.name()),
+                    reason,
+                ))
+            }
+            Err(_) => {
+                let reason = format!("did not start within {} seconds", limit.as_secs());
+                Err((format!("MCP server `{}` {reason}", server.name()), reason))
+            }
         };
         // Apart from the start, so that a slow or broken list costs the prompts, not the server's tools.
         let prompts = match &r {
@@ -898,14 +902,27 @@ async fn connect_mcp(
     });
     let mut problems = Vec::new();
     let mut with_resources = Vec::new();
+    let mut states = Vec::new();
     for (c, r, prompts) in futures::future::join_all(connects).await {
         let (conn, tools) = match r {
             Ok(r) => r,
-            Err(p) => {
+            Err((p, reason)) => {
                 tracing::warn!("{p}");
                 problems.push(p);
+                states.push(McpServerState {
+                    name: c.name().to_string(),
+                    state: "failed",
+                    tools: 0,
+                    error: Some(reason),
+                });
                 continue;
             }
+        };
+        let mut state = McpServerState {
+            name: conn.name.clone(),
+            state: "connected",
+            tools: 0,
+            error: None,
         };
         match tools {
             Ok(tools) => {
@@ -918,6 +935,7 @@ async fn connect_mcp(
                 }
                 for def in tools {
                     if c.options.allows(&def.name) {
+                        state.tools += 1;
                         s.add_tool(Arc::new(
                             McpTool::new(conn.clone(), def).with_timeout(c.options.tool_timeout),
                         ));
@@ -931,8 +949,10 @@ async fn connect_mcp(
                 );
                 tracing::warn!("{p}");
                 problems.push(p);
+                state.error = Some(format!("listing its tools failed: {e:#}"));
             }
         }
+        states.push(state);
         match prompts {
             Ok(list) => {
                 if let Ok(mut all) = s.mcp_prompts.lock() {
@@ -960,6 +980,9 @@ async fn connect_mcp(
             with_resources.push(conn.clone());
         }
         s.mcp.lock().await.push(conn);
+    }
+    if let Ok(mut all) = s.mcp_servers.lock() {
+        *all = states;
     }
     if !with_resources.is_empty() {
         s.add_tool(Arc::new(ListResources::new(with_resources.clone())));
@@ -1060,9 +1083,23 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
 /// The thinking choice that leaves it to the config's `thinking`, or to the model when that is not set.
 const THINKING_DEFAULT: &str = "default";
 
+/// A session's modes and options, and in `_meta.codezal` what a client's status view shows of it: the
+/// instruction files its system prompt holds and how its MCP servers came up. Both are as they are when the
+/// session is opened; an instruction file added later is read by the next model call but listed here only when
+/// the session is opened again.
 async fn session_state(engine: &Engine, s: &Session) -> Value {
     let mode = s.state.lock().await.mode.clone();
+    let instruction_files: Vec<String> = crate::prompt::instruction_files(&s.cwd, engine.home())
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let mcp_servers = s
+        .mcp_servers
+        .lock()
+        .map(|all| all.clone())
+        .unwrap_or_default();
     json!({
+        "_meta": {"codezal": {"instructionFiles": instruction_files, "mcpServers": mcp_servers}},
         "modes": {
             "currentModeId": mode,
             "availableModes": [

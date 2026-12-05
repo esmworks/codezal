@@ -420,6 +420,10 @@ impl Session {
                 child.id
             ));
         };
+        // A review's subagents may not change files either.
+        if self.read_only_turn() {
+            child.set_read_only_turn();
+        }
         client.notify(SessionNotification {
             session_id: self.id.clone(),
             update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
