@@ -328,7 +328,7 @@ impl App {
         if text.is_empty() || self.going_back() {
             return;
         }
-        if text.starts_with('/') {
+        if text.starts_with('/') || text.starts_with('!') {
             self.error("a command cannot wait for the turn; stop it with Esc first");
             return;
         }
@@ -416,9 +416,14 @@ impl App {
     }
 
     /// A message as it is sent: its text with the labels as typed, then the picture of each label it holds.
-    pub(super) fn prompt(&self, text: String) -> Vec<ContentBlock> {
+    /// The message as the agent gets it: what the user's own commands printed since the last one, the text, and
+    /// its pictures.
+    pub(super) fn prompt(&mut self, text: String) -> Vec<ContentBlock> {
         let pictures = self.composer.images.blocks(&text);
-        std::iter::once(ContentBlock::text(text))
+        std::mem::take(&mut self.shell_context)
+            .into_iter()
+            .map(ContentBlock::text)
+            .chain(std::iter::once(ContentBlock::text(text)))
             .chain(pictures)
             .collect()
     }

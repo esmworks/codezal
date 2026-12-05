@@ -84,3 +84,160 @@ impl Composer {
         self.menu_first = 0;
     }
 }
+
+/// Editing by words and lines, as shells do: Ctrl+W, Ctrl+U, Ctrl+K and Alt+←→. A word is a run of characters
+/// that are not spaces; a line ends at a newline, so a message of several lines is edited one line at a time.
+impl Composer {
+    /// The char position where the word before the cursor starts, past any spaces before the cursor.
+    fn word_start(&self) -> usize {
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut at = self.cursor;
+        while at > 0 && chars[at - 1].is_whitespace() {
+            at -= 1;
+        }
+        while at > 0 && !chars[at - 1].is_whitespace() {
+            at -= 1;
+        }
+        at
+    }
+
+    /// The char position just past the word after the cursor.
+    fn word_end(&self) -> usize {
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut at = self.cursor;
+        while at < chars.len() && chars[at].is_whitespace() {
+            at += 1;
+        }
+        while at < chars.len() && !chars[at].is_whitespace() {
+            at += 1;
+        }
+        at
+    }
+
+    /// Removes the chars from `from` to `to`, char positions, leaving the cursor at `from`.
+    fn remove(&mut self, from: usize, to: usize) {
+        let (a, b) = (self.byte_at(from), self.byte_at(to));
+        self.input.replace_range(a..b, "");
+        self.cursor = from;
+    }
+
+    pub(super) fn delete_word_before(&mut self) {
+        let from = self.word_start();
+        self.remove(from, self.cursor);
+    }
+
+    /// Removes from the start of the cursor's line to the cursor; at a line's start, the newline before it.
+    pub(super) fn delete_to_line_start(&mut self) {
+        let before: Vec<char> = self.input.chars().take(self.cursor).collect();
+        let from = match before.iter().rposition(|c| *c == '\n') {
+            Some(nl) if nl + 1 == self.cursor => nl,
+            Some(nl) => nl + 1,
+            None => 0,
+        };
+        self.remove(from, self.cursor);
+    }
+
+    /// Removes from the cursor to the end of its line; at a line's end, the newline after it.
+    pub(super) fn delete_to_line_end(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let to = match chars[self.cursor..].iter().position(|c| *c == '\n') {
+            Some(0) => self.cursor + 1,
+            Some(n) => self.cursor + n,
+            None => chars.len(),
+        };
+        let at = self.cursor;
+        self.remove(at, to);
+    }
+
+    pub(super) fn word_left(&mut self) {
+        self.cursor = self.word_start();
+    }
+
+    pub(super) fn word_right(&mut self) {
+        self.cursor = self.word_end();
+    }
+
+    /// Moves the cursor to the start of its line, or of the message from there.
+    pub(super) fn line_start(&mut self) {
+        let before: Vec<char> = self.input.chars().take(self.cursor).collect();
+        self.cursor = before
+            .iter()
+            .rposition(|c| *c == '\n')
+            .map_or(0, |nl| nl + 1);
+    }
+
+    pub(super) fn line_end(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        self.cursor = chars[self.cursor..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(chars.len(), |n| self.cursor + n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str, cursor: usize) -> Composer {
+        let mut c = Composer::new(
+            crate::history::History::in_memory(&[]),
+            crate::images::Images::default(),
+        );
+        c.input = text.into();
+        c.cursor = cursor;
+        c
+    }
+
+    fn shown(c: &Composer) -> String {
+        let mut s: Vec<char> = c.input.chars().collect();
+        s.insert(c.cursor, '|');
+        s.into_iter().collect()
+    }
+
+    #[test]
+    fn words_and_lines_are_removed_as_shells_do() {
+        let mut c = at("git push  origin", 16);
+        c.delete_word_before();
+        assert_eq!(shown(&c), "git push  |");
+        c.delete_word_before();
+        assert_eq!(shown(&c), "git |");
+        let mut c = at("çok güzel şey", 9);
+        c.delete_word_before();
+        assert_eq!(shown(&c), "çok | şey");
+        let mut c = at("one\ntwo three", 8);
+        c.delete_to_line_start();
+        assert_eq!(shown(&c), "one\n|three");
+        c.delete_to_line_start();
+        assert_eq!(shown(&c), "one|three");
+        let mut c = at("one two\nthree", 4);
+        c.delete_to_line_end();
+        assert_eq!(shown(&c), "one |\nthree");
+        c.delete_to_line_end();
+        assert_eq!(shown(&c), "one |three");
+        let mut c = at("", 0);
+        c.delete_word_before();
+        c.delete_to_line_end();
+        assert_eq!(shown(&c), "|");
+    }
+
+    #[test]
+    fn the_cursor_moves_by_words_and_lines() {
+        let mut c = at("ab  cd\nef gh", 0);
+        c.word_right();
+        assert_eq!(c.cursor, 2);
+        c.word_right();
+        assert_eq!(c.cursor, 6);
+        c.word_right();
+        assert_eq!(c.cursor, 9);
+        c.word_left();
+        assert_eq!(c.cursor, 7);
+        c.line_end();
+        assert_eq!(c.cursor, 12);
+        c.line_start();
+        assert_eq!(c.cursor, 7);
+        c.cursor = 3;
+        c.line_start();
+        assert_eq!(c.cursor, 0);
+    }
+}

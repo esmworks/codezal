@@ -11,7 +11,7 @@ use codezal_protocol::{
     RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
     MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
@@ -35,7 +35,9 @@ mod input;
 mod layers;
 mod permission;
 mod pickers;
+mod search;
 mod session;
+mod shell;
 mod subagents;
 
 pub use commands::START;
@@ -133,6 +135,8 @@ enum Done {
     Files(Vec<String>),
     /// What Ctrl+V found on the clipboard.
     Clipboard(Result<crate::images::Clip, String>),
+    /// A `!command` of the user's ended.
+    Shell(shell::ShellDone),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -200,6 +204,14 @@ pub struct App {
     /// Messages to send once the running turn ends, oldest first (Tab during a turn).
     pub queued: Vec<String>,
     pub permission: Option<Permission>,
+    /// Ctrl+R's search through the messages typed before, while it is open.
+    pub search: Option<search::Search>,
+    /// A `!command` of the user's while it runs.
+    shell: Option<shell::ShellRun>,
+    /// What the user's commands printed, for the model with the next message.
+    shell_context: Vec<String>,
+    /// Ctrl+G asked for the message to be written in the user's editor; the main loop opens it.
+    pub edit_requested: bool,
     /// Lines scrolled up from the bottom of the transcript.
     pub scroll_up: std::cell::Cell<usize>,
     /// Rows in the transcript when it was last drawn, to keep your place when text arrives below it.
@@ -296,6 +308,10 @@ pub async fn run(opts: Options) -> Result<()> {
         sent: None,
         turn: Turn::Idle,
         permission: None,
+        search: None,
+        shell: None,
+        shell_context: Vec::new(),
+        edit_requested: false,
         scroll_up: Default::default(),
         drawn_rows: Default::default(),
         mode: String::new(),
@@ -335,14 +351,11 @@ pub async fn run(opts: Options) -> Result<()> {
     }
 
     let (key_tx, mut keys) = mpsc::unbounded_channel();
-    // crossterm's reads block; they run on their own thread for the life of the process.
-    std::thread::spawn(move || {
-        while let Ok(ev) = event::read() {
-            if key_tx.send(ev).is_err() {
-                break;
-            }
-        }
-    });
+    // crossterm's reads block; they run on their own thread for the life of the process, paused while the user's
+    // editor has the terminal.
+    let gate = Arc::new(crate::editor::Gate::default());
+    let reader = gate.clone();
+    std::thread::spawn(move || reader.read(|ev| key_tx.send(ev).is_ok()));
 
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -411,6 +424,44 @@ pub async fn run(opts: Options) -> Result<()> {
                         urgent |= matches!(ev, TermEvent::Key(_));
                         app.on_term(ev).await;
                         next = keys.try_recv().ok();
+                    }
+                    if std::mem::take(&mut app.edit_requested) {
+                        gate.pause().await;
+                        let _ = ratatui::crossterm::execute!(
+                            std::io::stdout(),
+                            DisableMouseCapture,
+                            DisableBracketedPaste
+                        );
+                        if answers.keyboard {
+                            let _ = ratatui::crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+                        }
+                        ratatui::restore();
+                        let text = app.composer.pastes.expand(&app.composer.input);
+                        let edited = tokio::task::spawn_blocking(move || crate::editor::edit(&text))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                        let _ = ratatui::crossterm::terminal::enable_raw_mode();
+                        let _ = ratatui::crossterm::execute!(
+                            std::io::stdout(),
+                            ratatui::crossterm::terminal::EnterAlternateScreen,
+                            EnableMouseCapture,
+                            EnableBracketedPaste
+                        );
+                        if answers.keyboard {
+                            let _ = ratatui::crossterm::execute!(
+                                std::io::stdout(),
+                                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                            );
+                        }
+                        let _ = terminal.clear();
+                        gate.resume();
+                        match edited {
+                            Ok(text) => {
+                                app.composer.set(text);
+                                app.edited();
+                            }
+                            Err(e) => app.error(e),
+                        }
                     }
                 }
                 ev = events.recv() => match ev {
@@ -530,6 +581,7 @@ impl App {
 
     fn on_done(&mut self, d: Done) {
         match d {
+            Done::Shell(d) => self.shell_done(d),
             Done::Prompt(r) => {
                 // The answer's text still being let out is drawn whole: what is decided from it below (whether a
                 // plan was given) reads all of it.

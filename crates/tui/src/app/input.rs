@@ -222,7 +222,7 @@ impl App {
     /// What is listed above the input: the commands that match the `/` word being typed, or the files that match
     /// the `@` word the cursor is in, or nothing.
     pub fn menu(&self) -> Vec<crate::slash::Item> {
-        if self.composer.menu_hidden {
+        if self.composer.menu_hidden || self.search.is_some() {
             return Vec::new();
         }
         if !self.composer.input.contains('\n') {
@@ -323,10 +323,35 @@ impl App {
     /// Keys on the transcript, with nothing open over it.
     pub(super) async fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.search.is_some() && self.on_search_key(&key) {
+            return;
+        }
         if !ctrl && self.on_menu_key(&key) {
             return;
         }
         match key.code {
+            KeyCode::Char('r') if ctrl => self.start_search(),
+            KeyCode::Char('w') if ctrl => {
+                self.composer.delete_word_before();
+                self.edited();
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.composer.delete_to_line_start();
+                self.edited();
+            }
+            KeyCode::Char('k') if ctrl => {
+                self.composer.delete_to_line_end();
+                self.edited();
+            }
+            KeyCode::Char('a') if ctrl => self.composer.line_start(),
+            KeyCode::Char('e') if ctrl => self.composer.line_end(),
+            KeyCode::Char('b') if alt => self.composer.word_left(),
+            KeyCode::Char('f') if alt => self.composer.word_right(),
+            KeyCode::Left if alt || ctrl => self.composer.word_left(),
+            KeyCode::Right if alt || ctrl => self.composer.word_right(),
+            KeyCode::Char('c') if ctrl && self.stop_shell() => {}
+            KeyCode::Char('g') if ctrl => self.edit_requested = true,
             KeyCode::Char('c') if ctrl => {
                 if self.busy() {
                     self.stop();
@@ -353,7 +378,8 @@ impl App {
                 // or to clear the input must not open the rewind list.
                 let now = tokio::time::Instant::now();
                 let last = self.last_esc.take();
-                if self.busy() {
+                if self.stop_shell() {
+                } else if self.busy() {
                     self.stop();
                 } else if !self.composer.input.is_empty() {
                     self.composer.clear();
@@ -384,7 +410,9 @@ impl App {
                 let text = self.composer.pastes.expand(&text);
                 self.composer.clear();
                 self.composer.history.add(&text);
-                if text.starts_with('/') {
+                if let Some(command) = text.strip_prefix('!') {
+                    self.run_shell(command.trim().to_string());
+                } else if text.starts_with('/') {
                     self.command(&text).await;
                 } else if self.busy() {
                     self.steer(text);

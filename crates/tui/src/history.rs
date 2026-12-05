@@ -53,6 +53,15 @@ impl History {
         &self.entries
     }
 
+    /// The newest message older than entry `below` (or than all of them) that holds `query`, case aside.
+    pub fn find(&self, query: &str, below: Option<usize>) -> Option<usize> {
+        let query = query.to_lowercase();
+        let end = below.unwrap_or(self.entries.len());
+        self.entries[..end.min(self.entries.len())]
+            .iter()
+            .rposition(|e| e.to_lowercase().contains(&query))
+    }
+
     /// Whether `input` is an entry ↑ or ↓ put there and left unchanged, so the next ↑ or ↓ goes on through them.
     pub fn browsing(&self, input: &str) -> bool {
         self.at.is_some_and(|i| self.entries[i] == input)
@@ -157,6 +166,16 @@ fn private(options: &mut std::fs::OpenOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_finds_the_newest_message_holding_the_words_then_older_ones() {
+        let h = History::in_memory(&["cargo test", "git push", "Cargo build", "ls"]);
+        assert_eq!(h.find("cargo", None), Some(2));
+        assert_eq!(h.find("cargo", Some(2)), Some(0));
+        assert_eq!(h.find("cargo", Some(0)), None);
+        assert_eq!(h.find("", None), Some(3));
+        assert_eq!(h.find("nothing", None), None);
+    }
 
     #[test]
     fn up_goes_back_through_the_messages_and_down_returns_to_the_draft() {

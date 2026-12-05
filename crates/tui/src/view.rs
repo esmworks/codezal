@@ -1175,10 +1175,13 @@ pub fn draw(f: &mut Frame, app: &App) {
     let dim = Style::default().fg(Color::DarkGray);
     f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
+    let search_hint = app.search.as_ref().map(|s| s.hint());
     let hint = if app.sub_view().is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if app.job_view().is_some() {
         " background command · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
+    } else if let Some(h) = &search_hint {
+        h.as_str()
     } else if menu.first().is_some_and(|i| i.sigil == '@') {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {

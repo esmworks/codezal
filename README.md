@@ -80,7 +80,12 @@ stops the turn (messages kept with Tab then go back into the input instead of be
 input bring back the messages you typed before; the last 100, from every folder, are kept in
 `~/.codezal/prompt-history.jsonl`. An `@` lists the files and folders of the working folder that match what
 follows it, leaving out what `.gitignore` ignores; Tab or Enter puts the chosen path in the message, and the model
-reads the file itself when it needs it. Ctrl+V pastes a picture from the clipboard, and a picture file's path
+reads the file itself when it needs it. A message starting with `!` runs the rest as a command in the working
+folder with your shell, shown as a call of its own; what it prints goes to the model with your next message (Esc
+stops it). Ctrl+R finds an earlier message by words in it (Ctrl+R again for an older one, Enter to keep it, Esc to
+put back what was there); Ctrl+G opens the message in `$VISUAL` or `$EDITOR` (`vi` without either) and takes
+back what you save. Ctrl+W, Ctrl+U and Ctrl+K delete the word before the cursor, the line up to it and the line
+after it; Ctrl+A and Ctrl+E go to the line's start and end, Alt+← and Alt+→ (or Alt+B, Alt+F) by words. Ctrl+V pastes a picture from the clipboard, and a picture file's path
 pasted or dragged onto the terminal adds that picture; each shows as `[Image #1]` and is sent with the message. A
 picture wider or taller than 2000 pixels, or larger than 3.75 MB, is sent as a smaller copy, and a model set up
 without image input refuses the message, which goes back into the input. A `/` lists the commands. `/sessions`
