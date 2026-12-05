@@ -38,7 +38,13 @@ impl App {
             self.error("a command of yours is running; Esc stops it");
             return;
         }
-        let id = format!("shell-{}", self.entries.len());
+        // Numbered by a count of its own rather than by its place in the transcript: a command stopped when the
+        // session was left still reports, and must not be taken for a later one at the same place.
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = format!(
+            "shell-{}",
+            RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         self.entries.push(Entry::Tool {
             id: id.clone(),
             title: command.clone(),
