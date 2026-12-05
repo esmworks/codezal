@@ -122,7 +122,8 @@ written since, by `/init` for one, is listed. `/diff` shows the working tree's c
 (`/diff <path>` keeps to one path); git runs without a shell and only reads, the first 2000 lines are shown, and
 none of it goes to the model. Both work while a turn runs. `/init` and `/review` come from the agent, so other ACP
 clients offer them too (see Behaviour worth knowing below). Answers are drawn as
-Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it; an
+Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it (a
+command that only looks shows how many lines it got, as a read does); an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them,
 and so do shell commands that only look (`sed -n`, `grep`, `ls`, `git log`), which the agent marks as such; a `cd` into

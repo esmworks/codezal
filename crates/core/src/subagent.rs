@@ -169,7 +169,17 @@ impl Client for ChildClient {
         let update = match n.update {
             SessionUpdate::ToolCall(mut t) => {
                 t.tool_call_id = self.id(&t.tool_call_id);
-                t.meta = Some(self.meta());
+                // A command that only looks stays marked as one under the parent's call.
+                let looks = t
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.pointer("/codezal/looksOnly"))
+                    .cloned();
+                let mut meta = self.meta();
+                if let Some(l) = looks {
+                    meta["codezal"]["looksOnly"] = l;
+                }
+                t.meta = Some(meta);
                 SessionUpdate::ToolCall(t)
             }
             SessionUpdate::ToolCallUpdate(mut u) => {
@@ -551,6 +561,68 @@ mod tests {
             self.0.lock().unwrap().push(req);
             Ok(QuestionResponse::Cancelled)
         }
+    }
+
+    struct Told(StdMutex<Vec<SessionNotification>>);
+
+    #[async_trait::async_trait]
+    impl Client for Told {
+        fn notify(&self, n: SessionNotification) {
+            self.0.lock().unwrap().push(n);
+        }
+        async fn request_permission(
+            &self,
+            _req: RequestPermissionRequest,
+        ) -> Result<RequestPermissionResponse, RpcError> {
+            Err(RpcError::internal("not asked here"))
+        }
+    }
+
+    #[test]
+    fn a_subagents_command_that_only_looks_keeps_its_mark_under_the_parents_call() {
+        let parent = Arc::new(Told(StdMutex::new(Vec::new())));
+        let child = ChildClient {
+            inner: parent.clone(),
+            session_id: "parent".into(),
+            call_id: "call".into(),
+            lock: Arc::new(Mutex::new(())),
+        };
+        for (id, meta) in [
+            ("a", Some(json!({"codezal": {"looksOnly": true}}))),
+            ("b", None),
+        ] {
+            child.notify(SessionNotification {
+                session_id: "child".into(),
+                update: SessionUpdate::ToolCall(codezal_protocol::ToolCall {
+                    tool_call_id: id.into(),
+                    title: "ls".into(),
+                    kind: None,
+                    status: None,
+                    content: vec![],
+                    locations: vec![],
+                    raw_input: None,
+                    raw_output: None,
+                    meta,
+                }),
+            });
+        }
+        let metas: Vec<Option<Value>> = parent
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| match &n.update {
+                SessionUpdate::ToolCall(t) => t.meta.clone(),
+                u => panic!("{u:?}"),
+            })
+            .collect();
+        assert_eq!(
+            metas,
+            [
+                Some(json!({"codezal": {"parentToolCallId": "call", "looksOnly": true}})),
+                Some(json!({"codezal": {"parentToolCallId": "call"}}))
+            ]
+        );
     }
 
     #[tokio::test]

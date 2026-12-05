@@ -562,8 +562,8 @@ fn git_diff_lines(shown: &crate::gitdiff::Shown) -> Vec<Line<'static>> {
 
 /// A tool call on one line, its mark, title and how long it took, with a few lines of its output under it. A
 /// command shows the end of its output, where results and errors are, and so does a call that failed; reading,
-/// searching and fetching show only how much they got, since the model read it, not you; other output shows its
-/// start. Ctrl+O shows all of it.
+/// searching and fetching, and a command that only looked, show only how much they got, since the model read it,
+/// not you; other output shows its start. Ctrl+O shows all of it.
 fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     let Entry::Tool {
         title,
