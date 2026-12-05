@@ -19,6 +19,10 @@ use crate::markdown::{clean, plain, render_cached, Blocks};
 /// Output lines shown under a tool call until the output is expanded.
 const TOOL_PREVIEW_LINES: usize = 3;
 
+/// Columns kept clear on each side of every entry's text, so the answers line up with the text of your messages
+/// inside their panel instead of starting at the terminal's edge.
+const INSET: u16 = 1;
+
 /// Background colours of the panels that hold your messages and the command list.
 struct Palette {
     user: Color,
@@ -60,7 +64,7 @@ struct Drawn {
     expanded: bool,
     lines: Vec<Line<'static>>,
     panel: Option<Color>,
-    /// Rows of text, wrapped inside the panel's padding when there is one.
+    /// Rows of text, wrapped inside the inset at both sides.
     content: usize,
     /// Rows in all: the text, the panel's padding above and below, and the gap after the entry.
     rows: usize,
@@ -138,6 +142,7 @@ fn places(entries: &[Entry]) -> Vec<Option<Place>> {
 }
 
 impl Drawn {
+    /// Rows of padding above and below the text: one inside a panel, none without.
     fn pad(&self) -> usize {
         usize::from(self.panel.is_some())
     }
@@ -199,9 +204,11 @@ impl DrawCache {
                 .get_mut(i)
                 .map(|d| std::mem::take(&mut d.blocks))
                 .unwrap_or_default();
+            // Lines that fit or centre themselves are laid out in the room left inside the inset.
+            let inner = width.saturating_sub(2 * INSET).max(1);
             let (lines, panel) = match (&item, &place) {
-                (Item::One(j), Some(p)) => (subagent_row(&entries[*j], p, expanded, width), None),
-                (Item::One(j), None) => entry_lines(&entries[*j], &mut blocks, expanded, width),
+                (Item::One(j), Some(p)) => (subagent_row(&entries[*j], p, expanded, inner), None),
+                (Item::One(j), None) => entry_lines(&entries[*j], &mut blocks, expanded, inner),
                 (Item::Explored { open, .. }, _) => {
                     (explored_lines(&entries[range.clone()], *open), None)
                 }
@@ -212,7 +219,6 @@ impl DrawCache {
             let toggle = groups::key(entries, &item);
             let pad = usize::from(panel.is_some());
             let gap = place.as_ref().map_or(1, |p| usize::from(p.last));
-            let inner = width.saturating_sub(2 * pad as u16).max(1);
             let content = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
                 .line_count(inner);
@@ -366,9 +372,9 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, drawn: &[Drawn], first: usize, 
         let (a, b) = (from.max(pad), to.min(pad + d.content));
         if b > a {
             let r = Rect::new(
-                area.x + pad as u16,
+                area.x + INSET,
                 row(a),
-                area.width.saturating_sub(2 * pad as u16),
+                area.width.saturating_sub(2 * INSET),
                 (b - a) as u16,
             );
             Paragraph::new(d.lines.clone())
@@ -1947,6 +1953,20 @@ mod tests {
     }
 
     #[test]
+    fn answers_start_in_the_column_of_your_message_text() {
+        let entries = vec![Entry::User("hi".into()), Entry::Agent("hello".into())];
+        let mut cache = DrawCache::default();
+        let rows = cache.update(&entries, 20, false, &HashSet::new(), None, &HashMap::new());
+        let area = Rect::new(0, 0, 20, rows.iter().sum::<usize>() as u16);
+        let mut buf = Buffer::empty(area);
+        draw_transcript(&mut buf, area, &cache.drawn, 0, 0);
+        let row = |y: u16| -> String { (0..20).map(|x| buf[(x, y)].symbol()).collect() };
+        // The message: padding row, its text, padding row, gap; then the answer.
+        assert!(row(1).starts_with(" hi "), "{:?}", row(1));
+        assert!(row(4).starts_with(" hello"), "{:?}", row(4));
+    }
+
+    #[test]
     fn an_entry_is_drawn_again_only_when_it_changes() {
         let mut cache = DrawCache::default();
         let mut entries = vec![Entry::Info("a".into()), Entry::Agent("one".into())];
@@ -1962,14 +1982,29 @@ mod tests {
             [2, 4]
         );
         assert_eq!(cache.drawn[0].lines.as_ptr(), first);
-        // "one" and "two" wrap at width 2.
+        // "one" and "two" wrap in the 2 columns left inside the inset.
+        let narrow = 2 + 2 * INSET;
         assert_eq!(
-            cache.update(&entries, 2, false, &HashSet::new(), None, &HashMap::new()),
+            cache.update(
+                &entries,
+                narrow,
+                false,
+                &HashSet::new(),
+                None,
+                &HashMap::new()
+            ),
             [2, 6]
         );
         entries.pop();
         assert_eq!(
-            cache.update(&entries, 2, false, &HashSet::new(), None, &HashMap::new()),
+            cache.update(
+                &entries,
+                narrow,
+                false,
+                &HashSet::new(),
+                None,
+                &HashMap::new()
+            ),
             [2]
         );
     }
@@ -2049,7 +2084,7 @@ mod tests {
         assert_eq!(a[0], "2 subagents · 1 working · click one to see its work");
         assert!(a[1].starts_with("  ├ ◐ explore find a"), "{}", a[1]);
         assert!(a[1].ends_with("2 calls · Read f2"), "{}", a[1]);
-        assert_eq!(a[1].chars().count(), 60);
+        assert_eq!(a[1].chars().count(), usize::from(60 - 2 * INSET));
         let b = texts(&cache.drawn[1].lines);
         assert!(b[0].starts_with("  └ ✓ explore find b"), "{}", b[0]);
         assert!(b[0].ends_with("3 calls · 12.3s"), "{}", b[0]);
