@@ -355,6 +355,11 @@ and a recorder that runs fixed scenarios against an ACP agent; `fixtures/` holds
 The conformance test runs the same scenarios against `codezal acp` and checks that the order of messages, tool status
 changes, stop reasons, errors and session replay match what those agents do.
 
+`rust-toolchain.toml` pins the Rust that builds and lints Codezal, here and in CI, so clippy finds the same things
+in both. `git config core.hooksPath .githooks` turns on a pre-push hook that runs CI's lint before a branch is
+pushed: formatting, clippy, the version check, and clippy for Windows on the crates that build for it on another
+system, once `rustup target add x86_64-pc-windows-msvc` has added that target. The tests stay in CI.
+
 | Path | What |
 | --- | --- |
 | `crates/protocol` | JSON-RPC framing and ACP v1 types |

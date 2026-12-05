@@ -1,0 +1,7 @@
+# The Rust that builds and lints Codezal, here and in CI alike: a newer clippy brings new lints, and a check that
+# passes on one version and fails on the other is found only after the push. Move it on deliberately, fixing what
+# the new version finds in the same change.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

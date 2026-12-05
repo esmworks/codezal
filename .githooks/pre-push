@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs CI's lint before a push, so what it would reject is found here in a minute or two rather than in CI after the
+# push: formatting, clippy with the Rust that rust-toolchain.toml pins, and clippy for Windows on the crates that
+# build for it here, since code used only on Unix fails there as unused. The tests stay in CI. Turn it on once per
+# clone with `git config core.hooksPath .githooks`; `git push --no-verify` skips it.
+set -euo pipefail
+
+# Only a push that updates a branch is checked; tags and deletions carry no new code.
+zero=0000000000000000000000000000000000000000
+branch=false
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    if [[ $remote_ref == refs/heads/* && $local_sha != "$zero" ]]; then
+        branch=true
+    fi
+done
+$branch || exit 0
+
+cd "$(git rev-parse --show-toplevel)"
+echo "pre-push: the checks CI's lint runs (skip with --no-verify)"
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --quiet -- -D warnings
+node npm/scripts/check-versions.mjs
+
+# The other crates need a C compiler for Windows (ring), which a Mac or Linux machine does not have.
+windows=x86_64-pc-windows-msvc
+if rustup target list --installed | grep -qx "$windows"; then
+    cargo clippy --target "$windows" -p codezal-protocol -p codezal-exec -p codezal-client -p codezal-tui \
+        --all-targets --quiet -- -D warnings
+else
+    echo "pre-push: Windows not checked; add it with: rustup target add $windows"
+fi

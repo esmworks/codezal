@@ -37,9 +37,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      # The Rust that rust-toolchain.toml names, which CI tested, and the target it builds for.
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22

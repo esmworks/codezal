@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-libc.workspace = true
 base64.workspace = true
 chrono.workspace = true
 ignore = "0.4"
@@ -19,6 +18,10 @@ ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 codezal-client.workspace = true
 codezal-protocol.workspace = true
 pulldown-cmark.workspace = true
+
+# Asking the terminal what it can do reads the answer with poll, which only a Unix terminal is asked.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
