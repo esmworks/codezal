@@ -33,6 +33,10 @@ pub enum Record {
         /// The agent a subagent session runs as, so that continuing it later keeps its tools and instructions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        /// The session this one was branched from: it began as a copy of that conversation up to one of its
+        /// messages. Unlike a subagent's, it is listed, and stays when the other is deleted.
+        #[serde(rename = "branchOf", default, skip_serializing_if = "Option::is_none")]
+        branch_of: Option<String>,
     },
     Item {
         item: Item,
@@ -57,6 +61,7 @@ pub struct SessionData {
     pub created_at: String,
     pub parent: Option<String>,
     pub agent: Option<String>,
+    pub branch_of: Option<String>,
     pub title: Option<String>,
     pub items: Vec<Item>,
     /// What the session has cost so far, in US dollars, as its last `spent` record says.
@@ -72,6 +77,7 @@ pub struct SessionSummary {
     pub cwd: PathBuf,
     pub title: Option<String>,
     pub updated_at: SystemTime,
+    pub branch_of: Option<String>,
 }
 
 /// What [`Store::header`] reads.
@@ -167,8 +173,46 @@ impl Store {
             version: FORMAT_VERSION,
             parent: parent.map(str::to_string),
             agent: agent.map(str::to_string),
+            branch_of: None,
         };
         self.append(id, &[meta])
+    }
+
+    /// Starts session `id` as a branch of session `from`, with `items` as its history and the title `from` has.
+    /// The file is written whole before it appears, so a branch is never listed half made.
+    pub fn branch(&self, from: &str, id: &str, items: &[Item]) -> Result<()> {
+        let path = self.path(id)?;
+        if path.exists() {
+            bail!("session {id} already exists");
+        }
+        let origin = self.path(from)?;
+        let file = File::open(&origin).with_context(|| format!("opening {}", origin.display()))?;
+        let Header {
+            meta: Some(Record::Meta { cwd, .. }),
+            title,
+            ..
+        } = Self::header(file)
+        else {
+            bail!("{} has no meta record", origin.display());
+        };
+        let meta = Record::Meta {
+            id: id.into(),
+            cwd,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            version: FORMAT_VERSION,
+            parent: None,
+            agent: None,
+            branch_of: Some(from.into()),
+        };
+        let records = std::iter::once(meta)
+            .chain(title.map(|title| Record::Title { title }))
+            .chain(items.iter().cloned().map(|item| Record::Item { item }));
+        self.write_whole(id, records)
+    }
+
+    /// The session `id` was branched from, if it is a branch.
+    pub fn branch_of(&self, id: &str) -> Option<String> {
+        self.summary(id).ok().flatten()?.0.branch_of
     }
 
     pub fn append(&self, id: &str, records: &[Record]) -> Result<()> {
@@ -221,6 +265,7 @@ impl Store {
             created_at: String::new(),
             parent: None,
             agent: None,
+            branch_of: None,
             title: None,
             items: vec![],
             spent: 0.0,
@@ -244,12 +289,14 @@ impl Store {
                     created_at,
                     parent,
                     agent,
+                    branch_of,
                     ..
                 }) => {
                     data.cwd = cwd;
                     data.created_at = created_at;
                     data.parent = parent;
                     data.agent = agent;
+                    data.branch_of = branch_of;
                 }
                 Ok(Record::Item { item }) => data.items.push(item),
                 Ok(Record::Title { title }) => data.title = Some(title),
@@ -331,11 +378,17 @@ impl Store {
         else {
             bail!("{} has no meta record", path.display());
         };
-        let mut buf = Vec::new();
         let records = std::iter::once(meta)
             .chain(title.map(|title| Record::Title { title }))
             .chain(spent.map(|usd| Record::Spent { usd }))
             .chain(items.iter().cloned().map(|item| Record::Item { item }));
+        self.write_whole(id, records)
+    }
+
+    /// Writes session `id`'s file with `records`, through a temporary file renamed into place.
+    fn write_whole(&self, id: &str, records: impl Iterator<Item = Record>) -> Result<()> {
+        let path = self.path(id)?;
+        let mut buf = Vec::new();
         for r in records {
             serde_json::to_writer(&mut buf, &r)?;
             buf.push(b'\n');
@@ -370,7 +423,13 @@ impl Store {
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let Header { meta, title, .. } = Self::header(file);
-        let Some(Record::Meta { cwd, parent, .. }) = meta else {
+        let Some(Record::Meta {
+            cwd,
+            parent,
+            branch_of,
+            ..
+        }) = meta
+        else {
             return Ok(None);
         };
         Ok(Some((
@@ -379,6 +438,7 @@ impl Store {
                 cwd,
                 title,
                 updated_at,
+                branch_of,
             },
             parent,
         )))
@@ -440,6 +500,40 @@ mod tests {
             .unwrap();
         store.append_items("s1", &[Item::user_text("c")]).unwrap();
         assert_eq!(store.load("s1").unwrap().unwrap().items.len(), 2);
+    }
+
+    #[test]
+    fn a_branch_is_listed_with_its_origin_and_outlives_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("a", Path::new("/w"), None, None).unwrap();
+        store
+            .append(
+                "a",
+                &[
+                    Record::Title { title: "T".into() },
+                    Record::Spent { usd: 1.5 },
+                ],
+            )
+            .unwrap();
+        store.branch("a", "b", &[Item::user_text("x")]).unwrap();
+        assert!(store.branch("a", "b", &[]).is_err(), "never over another");
+        let b = store.load("b").unwrap().unwrap();
+        assert_eq!(b.branch_of.as_deref(), Some("a"));
+        assert_eq!((b.parent, b.title.as_deref()), (None, Some("T")));
+        assert_eq!((b.items.len(), b.spent), (1, 0.0));
+        assert_eq!(b.cwd, PathBuf::from("/w"));
+        assert_eq!(store.branch_of("b").as_deref(), Some("a"));
+        assert_eq!(store.branch_of("a"), None);
+        // Rewriting a branch, as going back does, keeps what it was branched from.
+        store.rewrite("b", &[]).unwrap();
+        assert_eq!(store.branch_of("b").as_deref(), Some("a"));
+        let listed = store.list(None).unwrap();
+        assert_eq!(listed.len(), 2);
+        let b = listed.iter().find(|s| s.id == "b").unwrap();
+        assert_eq!(b.branch_of.as_deref(), Some("a"));
+        assert!(store.delete("a").unwrap());
+        assert!(store.load("b").unwrap().is_some());
     }
 
     #[test]

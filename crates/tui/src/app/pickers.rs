@@ -2,6 +2,83 @@
 
 use super::*;
 
+/// The rows of the list of branches: the sessions in `list` (a `session/list` answer) that come from the same
+/// conversation as `current`, as a tree from the one they all come from, each branch under the session it was
+/// branched from, the most recently changed first. A session whose origin was deleted starts a tree of its own.
+pub(super) fn branch_rows(
+    list: &Value,
+    current: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> Vec<crate::picker::Row> {
+    let sessions = list["sessions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let ids: HashSet<&str> = sessions
+        .iter()
+        .filter_map(|s| s["sessionId"].as_str())
+        .collect();
+    // The session each was branched from, when that one is still listed.
+    fn origin<'a>(s: &'a Value, ids: &HashSet<&str>) -> Option<&'a str> {
+        s.pointer("/_meta/codezal/branchOf")
+            .and_then(Value::as_str)
+            .filter(|o| ids.contains(o))
+    }
+    let by_id: HashMap<&str, &Value> = sessions
+        .iter()
+        .filter_map(|s| Some((s["sessionId"].as_str()?, s)))
+        .collect();
+    let Some(mut top) = by_id.get_key_value(current).map(|(k, _)| *k) else {
+        return vec![];
+    };
+    // Bounded, so that sessions naming each other in a loop cannot hold it.
+    for _ in 0..64 {
+        match by_id.get(top).and_then(|s| origin(s, &ids)) {
+            Some(o) => top = o,
+            None => break,
+        }
+    }
+    let mut rows = Vec::new();
+    let mut stack = vec![(top, 0usize)];
+    let mut seen = HashSet::new();
+    while let Some((id, depth)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let s = by_id[id];
+        let when = s["updatedAt"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Local));
+        let title = s["title"].as_str().unwrap_or("(untitled)");
+        let indent = if depth == 0 {
+            String::new()
+        } else {
+            format!("{}└ ", "  ".repeat(depth - 1))
+        };
+        rows.push(crate::picker::Row {
+            id: id.to_string(),
+            title: format!("{indent}{title}"),
+            detail: format!(
+                "{:>3}",
+                when.map(|t| crate::picker::age((now - t).num_seconds()))
+                    .unwrap_or_default()
+            ),
+            group: String::new(),
+            current: id == current,
+            deletable: false,
+        });
+        // The list comes most recent first; pushed in reverse, the most recent branch is shown first.
+        let children: Vec<&str> = sessions
+            .iter()
+            .filter(|c| origin(c, &ids) == Some(id))
+            .filter_map(|c| c["sessionId"].as_str())
+            .collect();
+        stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+    }
+    rows
+}
+
 /// The rows of the mode list: each mode's name, with what it does beside it, and `current` marked.
 pub(super) fn mode_rows(
     modes: &[(String, String, String)],
@@ -243,6 +320,52 @@ impl App {
         });
     }
 
+    /// Opens the list of the user's messages, to branch the conversation at one.
+    pub(super) fn open_branch(&mut self) {
+        let Some(sid) = self.session.clone() else {
+            self.error("no session to branch");
+            return;
+        };
+        if self.busy() {
+            self.error("stop the turn first (Esc), then branch");
+            return;
+        }
+        if self.going_back() {
+            return;
+        }
+        self.picker.push(crate::picker::Screen::new(
+            crate::picker::Kind::Branch,
+            "Branch before a message",
+        ));
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(method::SESSION_CHECKPOINTS, json!({"sessionId": sid}))
+                .await;
+            let _ = tx.send(Done::Checkpoints(r));
+        });
+    }
+
+    /// Opens the list of the branches of this conversation: the sessions of this folder that come from the same
+    /// one.
+    pub(super) fn open_branches(&mut self) {
+        if self.session.is_none() {
+            self.error("no session open");
+            return;
+        }
+        self.picker.push(crate::picker::Screen::new(
+            crate::picker::Kind::Branches,
+            "Branches of this conversation",
+        ));
+        let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(method::SESSION_LIST, json!({"cwd": cwd}))
+                .await;
+            let _ = tx.send(Done::Branches(r));
+        });
+    }
+
     /// The rows of the list to go back: the newest message first, with whether its files can be put back.
     pub(super) fn checkpoint_rows(v: &Value) -> Vec<crate::picker::Row> {
         let list = v["checkpoints"]
@@ -321,6 +444,9 @@ impl App {
                     .map(|t| (now.date_naive() - t.date_naive()).num_days())
                     .map(crate::picker::day_group)
                     .unwrap_or("Earlier");
+                if s.pointer("/_meta/codezal/branchOf").is_some() {
+                    detail = format!("branch  {detail}");
+                }
                 let current = self.session.as_deref() == Some(id.as_str());
                 Some(crate::picker::Row {
                     current,
@@ -466,6 +592,17 @@ impl App {
                     }
                 }
                 Kind::RewindHow { index } => self.rewind(index, id == "files"),
+                Kind::Branch => {
+                    if let Ok(index) = id.parse::<usize>() {
+                        self.fork(index);
+                    }
+                }
+                Kind::Branches => {
+                    self.picker.clear();
+                    if self.session.as_deref() != Some(id.as_str()) {
+                        self.load(id);
+                    }
+                }
                 Kind::Plan => {
                     self.picker.clear();
                     if id == PLAN {
@@ -486,6 +623,47 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::session::modes_from;
+
+    #[test]
+    fn the_branches_are_the_sessions_from_the_same_conversation_as_a_tree() {
+        let s = |id: &str, title: &str, from: Option<&str>| {
+            let mut v =
+                json!({"sessionId": id, "title": title, "updatedAt": "2026-12-05T10:00:00Z"});
+            if let Some(from) = from {
+                v["_meta"] = json!({"codezal": {"branchOf": from}});
+            }
+            v
+        };
+        // Most recently changed first, as `session/list` gives them; `gone` was deleted.
+        let list = json!({"sessions": [
+            s("c2", "late branch", Some("a")),
+            s("other", "unrelated", None),
+            s("b1", "branch of a branch", Some("c1")),
+            s("c1", "early branch", Some("a")),
+            s("a", "start", None),
+            s("orphan", "origin deleted", Some("gone")),
+        ]});
+        let now = chrono::Local::now();
+        let rows = branch_rows(&list, "b1", now);
+        let shown: Vec<(&str, &str, bool)> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.title.as_str(), r.current))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a", "start", false),
+                ("c2", "└ late branch", false),
+                ("c1", "└ early branch", false),
+                ("b1", "  └ branch of a branch", true),
+            ]
+        );
+        assert_eq!(branch_rows(&list, "orphan", now).len(), 1);
+        assert!(branch_rows(&list, "not listed", now).is_empty());
+        // Sessions naming each other in a loop are each shown once.
+        let looped = json!({"sessions": [s("x", "x", Some("y")), s("y", "y", Some("x"))]});
+        assert!(branch_rows(&looped, "x", now).len() <= 2);
+    }
 
     #[test]
     fn the_mode_list_marks_and_chooses_the_mode_on() {

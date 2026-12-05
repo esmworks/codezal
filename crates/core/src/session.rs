@@ -108,6 +108,15 @@ pub struct Checkpoint {
     pub files: bool,
 }
 
+/// What branching gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forked {
+    /// The branch's session id.
+    pub id: String,
+    /// The message branched at, for the user to send again or change.
+    pub text: String,
+}
+
 /// What a rewind did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rewound {
@@ -740,6 +749,46 @@ impl Session {
             text,
             paths: restored.map(|r| r.paths).unwrap_or_default(),
         })
+    }
+
+    /// Starts a branch: a new session whose history is this one's before the user's message at `index`, with
+    /// this one left as it is. No file is changed. The copied messages lose their file snapshots: those were
+    /// taken under this session's name, and going back to them in the branch could put back files the branch
+    /// never had. A subagent session has no branches, since it belongs to its parent's conversation.
+    pub async fn fork(&self, eng: &Engine, index: usize) -> Result<Forked, RpcError> {
+        if self.parent.is_some() {
+            return Err(RpcError::invalid_request(
+                "a subagent's session cannot be branched",
+            ));
+        }
+        // Held as a turn, so that the history copied is not one a turn is half way through.
+        let _reserved = self
+            .begin_turn()
+            .map_err(|_| RpcError::invalid_request("stop the running turn before branching"))?;
+        let _end = EndTurn(self);
+        let st = self.state.lock().await;
+        let Some(Item::User { content, .. }) = st.items.get(index) else {
+            return Err(RpcError::invalid_params(
+                "there is no message of yours at that place in the history",
+            ));
+        };
+        let text = codezal_providers::history::parts_text(content);
+        let items: Vec<Item> = st.items[..index]
+            .iter()
+            .cloned()
+            .map(|item| match item {
+                Item::User { content, .. } => Item::User {
+                    content,
+                    checkpoint: None,
+                },
+                other => other,
+            })
+            .collect();
+        let id = uuid::Uuid::new_v4().to_string();
+        eng.store
+            .branch(&self.id, &id, &items)
+            .map_err(|e| RpcError::internal(format!("cannot write the branch: {e:#}")))?;
+        Ok(Forked { id, text })
     }
 
     /// Undoes the last rewind, history and files, if no message was sent since. Returns the files it changed.

@@ -22,6 +22,8 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 - **Mistakes can be undone.** In a git repository, `/rewind` takes the conversation and the files back to an earlier
   message, and `/redo` brings them forward again. The recordings live in a store of their own, so your repository's
   history, index and stash are left alone (see Rewind under [Behaviour worth knowing](#behaviour-worth-knowing)).
+  `/branch` tries another way from an earlier message without losing the one taken, and `/branches` moves
+  between them.
 - **Long sessions keep their thread.** Compaction updates the notes of the last compaction instead of summarising a
   summary, keeps the request being worked on word for word, and carries the list of files read and changed.
 - **Your provider, your keys, nothing else.** OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, with
@@ -85,7 +87,8 @@ without image input refuses the message, which goes back into the input. A `/` l
 finds, opens or deletes an earlier session; `/model` chooses a model from every connected provider, and Tab there
 (or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say; Shift+Tab
 goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, or
-Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below). Answers are drawn as
+Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below); `/branch` and
+`/branches` open and switch between branches of the conversation (see Branches below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it;
 reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
@@ -181,6 +184,14 @@ the bare model id; the cache rates are the input rate when left out:
   outside the repository. Recordings are kept 30 days. A recording that fails or takes longer than 20 seconds
   turns recording off for the rest of the session, and the conversation can still be rewound. Subagents record
   nothing, and a rewind is refused while a turn is running.
+- **Branches.** `/branch` lists your messages; choosing one starts a new session with the conversation before it,
+  opens it, and puts the message in the input to send again or change. The conversation you branched from stays as
+  it was, and `/branches` lists every branch of the conversation as a tree to switch between; `/sessions` marks
+  them too. Branching and switching change the conversation only, never your files: what is on disk is what the
+  last turn of any branch left, and `/rewind` is the way to put files back. In a branch, the messages it copied
+  cannot take the files back (their recordings belong to the other conversation), and its subagents can be
+  looked at but not continued. A branch starts its own cost at zero, and deleting the conversation it came from
+  leaves the branch.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
   MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the
@@ -326,7 +337,10 @@ the bare model id; the cache rates are the input rate when left out:
 methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `_codezal/session/checkpoints`
 (`{sessionId}` → your messages, each with whether its files can be restored), `_codezal/session/rewind`
 (`{sessionId, index, files}` → the message text and the paths put back) and `_codezal/session/redo` (→ the paths
-put back); the last two replay the history as `session/update`s before they answer. A `subagent` tool call carries
+put back); the last two replay the history as `session/update`s before they answer. `_codezal/session/fork`
+(`{sessionId, index}` → `{sessionId, text}`) starts a branch with the conversation before that message, for the
+client to open with `session/load`; `session/list` names the session a branch came from in
+`_meta.codezal.branchOf`. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

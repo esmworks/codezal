@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, ContentBlock, HistoryParams, Job, JobsResult, LoadSessionRequest, McpServer, Message,
-    NewSessionRequest, PromptRequest, RequestPermissionRequest, RequestPermissionResponse,
-    RewindParams, RpcError, SessionIdParams, SessionInfo, SessionNotification, SessionUpdate,
-    SetConfigOptionRequest, SetModeRequest, SetProviderRequest, SteeringRequest, StopJobParams,
-    StopSubagentParams, PROTOCOL_VERSION,
+    method, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
+    McpServer, Message, NewSessionRequest, PromptRequest, RequestPermissionRequest,
+    RequestPermissionResponse, RewindParams, RpcError, SessionIdParams, SessionInfo,
+    SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest, SetProviderRequest,
+    SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, McpTool};
@@ -259,6 +259,12 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
     serde_json::to_value(v).map_err(|e| RpcError::internal(e.to_string()))
 }
 
+/// Session `id` and the sessions it was branched from, nearest first. Bounded, so that files naming each other
+/// in a loop cannot hold it.
+fn lineage<'a>(store: &'a codezal_store::Store, id: &str) -> impl Iterator<Item = String> + 'a {
+    std::iter::successors(Some(id.to_string()), move |id| store.branch_of(id)).take(64)
+}
+
 fn session(engine: &Engine, id: &str) -> Result<Arc<Session>, RpcError> {
     engine
         .session(id)
@@ -341,6 +347,9 @@ async fn handle(
                     updated_at: Some(
                         chrono::DateTime::<chrono::Utc>::from(s.updated_at).to_rfc3339(),
                     ),
+                    meta: s
+                        .branch_of
+                        .map(|from| json!({"codezal": {"branchOf": from}})),
                 })
                 .collect();
             Ok(json!({ "sessions": sessions }))
@@ -434,7 +443,12 @@ async fn handle(
                         .store
                         .load(&p.subagent_id)
                         .map_err(|e| RpcError::internal(format!("{e:#}")))?
-                        .filter(|d| d.parent.as_deref() == Some(s.id.as_str()))
+                        // A branch shows the subagents of the conversation it copied as well.
+                        .filter(|d| {
+                            d.parent
+                                .as_deref()
+                                .is_some_and(|p| lineage(&engine.store, &s.id).any(|id| id == p))
+                        })
                         .ok_or_else(|| {
                             RpcError::resource_not_found(format!(
                                 "no subagent {} in this session",
@@ -452,6 +466,12 @@ async fn handle(
             let r = s.rewind(engine, p.index, p.files).await?;
             replay_history(&client, &s).await;
             Ok(json!({ "text": r.text, "paths": r.paths }))
+        }
+        method::SESSION_FORK => {
+            let p: ForkParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let f = s.fork(engine, p.index).await?;
+            Ok(json!({ "sessionId": f.id, "text": f.text }))
         }
         method::SESSION_REDO => {
             let p: SessionIdParams = parse(params)?;

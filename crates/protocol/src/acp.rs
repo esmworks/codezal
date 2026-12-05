@@ -29,6 +29,11 @@ pub mod method {
     pub const SESSION_CHECKPOINTS: &str = "_codezal/session/checkpoints";
     pub const SESSION_REWIND: &str = "_codezal/session/rewind";
     pub const SESSION_REDO: &str = "_codezal/session/redo";
+    /// Opening a branch, Codezal's own: `{sessionId, index}` starts a new session with the conversation before
+    /// the user's message at `index` (a place the checkpoints give) and gives `{sessionId, text}`, its id and the
+    /// message, for the client to open with `session/load`. The session branched from stays as it was, and no
+    /// file is changed. `session/list` names the session a branch came from in `_meta.codezal.branchOf`.
+    pub const SESSION_FORK: &str = "_codezal/session/fork";
     /// Connecting providers from a client, Codezal's own beside `providers/*`, which carry a whole configuration:
     /// the providers Codezal can reach, taking a key typed into the client and checking it before it is kept,
     /// forgetting a key, and the models of the providers reached.
@@ -425,6 +430,15 @@ pub struct HistoryParams {
     pub subagent_id: String,
 }
 
+/// Parameters of [`method::SESSION_FORK`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkParams {
+    pub session_id: String,
+    /// The message's place in the history, as the checkpoints give it.
+    pub index: usize,
+}
+
 /// Parameters of [`method::SESSION_REWIND`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -507,6 +521,8 @@ pub struct SessionInfo {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

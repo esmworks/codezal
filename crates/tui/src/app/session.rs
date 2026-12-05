@@ -502,6 +502,51 @@ impl App {
         }
     }
 
+    /// Branches the conversation at the user's message at `index`; the branch opens once it is made.
+    pub(super) fn fork(&mut self, index: usize) {
+        self.picker.clear();
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
+        tokio::spawn(async move {
+            let r = client
+                .request(
+                    method::SESSION_FORK,
+                    json!({"sessionId": sid, "index": index}),
+                )
+                .await;
+            let _ = tx.send(Done::Forked(r));
+        });
+    }
+
+    /// Opens the branch just made, with the message branched at in an empty input to send again or change.
+    pub(super) fn forked(&mut self, r: Result<Value, RpcError>) {
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => {
+                self.error(format!("cannot branch: {}", error_text(&e)));
+                return;
+            }
+        };
+        let Some(id) = v["sessionId"].as_str() else {
+            self.error("cannot branch: the agent named no session");
+            return;
+        };
+        let text = v["text"].as_str().unwrap_or_default();
+        let put_back = self.composer.input.trim().is_empty() && !text.is_empty();
+        if put_back {
+            self.set_input(text.to_string());
+        }
+        self.load(id.to_string());
+        let note = if put_back {
+            "a branch from before that message · it is in the input · /branches goes back"
+        } else {
+            "a branch from before that message · /branches goes back"
+        };
+        self.flash = Some((note.into(), tokio::time::Instant::now() + FLASH));
+    }
+
     /// Undoes the last rewind, if nothing was sent since.
     pub(super) fn redo(&mut self) {
         let Some(sid) = self.session.clone() else {

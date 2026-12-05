@@ -122,6 +122,8 @@ impl App {
             "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
             "/rewind" => self.open_rewind(),
             "/redo" => self.redo(),
+            "/branch" => self.open_branch(),
+            "/branches" => self.open_branches(),
             // `/load <id>` is the older name, still taken but no longer listed.
             "/load" | "/resume" => {
                 if arg.is_empty() {

@@ -125,6 +125,10 @@ enum Done {
     Jobs(String, Result<Value, RpcError>),
     /// The answer to going back (`true`) or to redoing (`false`).
     Rewound(bool, Result<Value, RpcError>),
+    /// The answer to branching the conversation.
+    Forked(Result<Value, RpcError>),
+    /// The sessions of this folder, for the list of this conversation's branches.
+    Branches(Result<Value, RpcError>),
     /// The files and folders of the working folder, for `@`.
     Files(Vec<String>),
     /// What Ctrl+V found on the clipboard.
@@ -597,15 +601,23 @@ impl App {
                 }
             },
             Done::Checkpoints(r) => {
-                let Some(top) = self
-                    .picker
-                    .last_mut()
-                    .filter(|t| t.kind == crate::picker::Kind::Rewind)
-                else {
+                let Some(top) = self.picker.last_mut().filter(|t| {
+                    matches!(
+                        t.kind,
+                        crate::picker::Kind::Rewind | crate::picker::Kind::Branch
+                    )
+                }) else {
                     return;
                 };
                 match r {
-                    Ok(v) => top.set_rows(Self::checkpoint_rows(&v)),
+                    Ok(v) => {
+                        let mut rows = Self::checkpoint_rows(&v);
+                        // A branch never takes the files anywhere, so whether they could go back says nothing.
+                        if top.kind == crate::picker::Kind::Branch {
+                            rows.iter_mut().for_each(|r| r.detail.clear());
+                        }
+                        top.set_rows(rows);
+                    }
                     Err(e) => {
                         top.loading = false;
                         top.note = Some(error_text(&e));
@@ -634,6 +646,34 @@ impl App {
             Done::Rewound(back, r) => {
                 self.went_back();
                 self.rewound(back, r);
+            }
+            Done::Forked(r) => self.forked(r),
+            Done::Branches(r) => {
+                let Some(top) = self
+                    .picker
+                    .last_mut()
+                    .filter(|t| t.kind == crate::picker::Kind::Branches)
+                else {
+                    return;
+                };
+                match r {
+                    Ok(v) => {
+                        let rows = self
+                            .session
+                            .as_deref()
+                            .map(|sid| pickers::branch_rows(&v, sid, chrono::Local::now()))
+                            .unwrap_or_default();
+                        if rows.len() < 2 {
+                            top.loading = false;
+                            top.note = Some("no branches yet · /branch opens one".into());
+                        }
+                        top.set_rows(rows);
+                    }
+                    Err(e) => {
+                        top.loading = false;
+                        top.note = Some(error_text(&e));
+                    }
+                }
             }
             Done::Listed(all, r) => {
                 let rows = r.as_ref().ok().map(|v| self.session_rows(v, all));

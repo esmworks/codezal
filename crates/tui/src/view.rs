@@ -1524,6 +1524,8 @@ fn draw_picker(
             "no models listed · type a model id and press Enter".into()
         } else if s.kind == Kind::Rewind {
             "no message of yours to go back to".into()
+        } else if s.kind == Kind::Branch {
+            "no message of yours to branch at".into()
         } else {
             "nothing here yet".into()
         };

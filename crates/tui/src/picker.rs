@@ -31,6 +31,10 @@ pub enum Kind {
     },
     /// Whether to carry out the plan the model proposed in plan mode, and in which mode.
     Plan,
+    /// The user's messages in the session, newest first, to branch the conversation at one.
+    Branch,
+    /// The sessions branched from the same conversation as this one, to switch to one.
+    Branches,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -367,6 +371,8 @@ impl Screen {
             Kind::Rewind => "↑↓ choose · Enter go back to it · Esc back".into(),
             Kind::RewindHow { .. } => "↑↓ choose · Enter go back · Esc back".into(),
             Kind::Plan => "↑↓ choose · Enter pick · Esc keep planning".into(),
+            Kind::Branch => "↑↓ choose · Enter branch before it · Esc back".into(),
+            Kind::Branches => "↑↓ choose · Enter open · Esc back".into(),
         }
     }
 }

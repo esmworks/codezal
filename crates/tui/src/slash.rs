@@ -29,6 +29,16 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ),
     ("rewind", None, "go back to an earlier message, files too"),
     ("redo", None, "undo the last /rewind"),
+    (
+        "branch",
+        None,
+        "branch the conversation at an earlier message",
+    ),
+    (
+        "branches",
+        None,
+        "switch to another branch of this conversation",
+    ),
     ("help", None, "keys and commands"),
     ("quit", None, "leave codezal"),
 ];
