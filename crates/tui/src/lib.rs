@@ -16,6 +16,7 @@ mod markdown;
 mod mention;
 mod paste;
 mod picker;
+mod prefs;
 mod slash;
 mod stream;
 mod term;

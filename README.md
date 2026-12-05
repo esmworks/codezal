@@ -112,7 +112,13 @@ its title, and shows them while it waits to be allowed, so a question to allow i
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
 window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
 subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in
-sight; a click opens it. Ctrl+O shows every call with its whole output.
+sight; a click opens it. Ctrl+O shows every call with its whole output. The model's thoughts each take one line
+that does not grow as they stream, so what is under them stays put: "Thinking" with its latest finished sentence
+while it is written, then "Thought" with its first. A click opens one; Ctrl+T shows them all whole, or back on one
+line each, and the choice is kept in `tui.json` in Codezal's folder. While a turn runs, a line over the input says
+what it is doing (thinking, writing, the command it runs, the subagents it waits for), with a mark that keeps
+turning, how long the turn has run and about how many tokens the model has written, so a long step never looks
+stuck. A bar at the right edge shows where the screen is in a transcript longer than it.
 
 ## Models and providers
 

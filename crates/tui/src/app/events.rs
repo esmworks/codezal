@@ -32,6 +32,7 @@ impl App {
 
     /// Adds answer text. During a turn it waits to be let out frame by frame; a replayed session is drawn at once.
     pub(super) fn agent_text(&mut self, text: String) {
+        self.turn_out += text.chars().count();
         if let Some(p) = &mut self.pending {
             if p.entry + 1 == self.entries.len() {
                 p.push(&text);
@@ -97,7 +98,11 @@ impl App {
                             *diff = Some(change);
                         }
                     }
-                    self.permission = Some(Permission { request, reply });
+                    self.permission = Some(Permission {
+                        request,
+                        reply,
+                        selected: 0,
+                    });
                 } else {
                     drop(reply);
                 }
@@ -115,6 +120,7 @@ impl App {
                         content: ContentBlock::Text { text },
                         ..
                     } => {
+                        self.turn_out += text.chars().count();
                         if let Some(Entry::Thought(s)) = self.entries.last_mut() {
                             s.push_str(&text);
                         } else {

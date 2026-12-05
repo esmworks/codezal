@@ -33,7 +33,7 @@ mod entries;
 mod events;
 mod input;
 mod layers;
-mod permission;
+pub(crate) mod permission;
 mod pickers;
 mod search;
 mod session;
@@ -81,6 +81,8 @@ const FLASH: Duration = Duration::from_secs(2);
 pub struct Permission {
     pub request: RequestPermissionRequest,
     reply: oneshot::Sender<RequestPermissionResponse>,
+    /// The answer ↑ and ↓ have moved to, among `choices()`; Enter gives it.
+    pub selected: usize,
 }
 
 /// Where the session's turn is. One at a time: going back is refused while a turn runs, and nothing is sent
@@ -182,12 +184,19 @@ pub struct App {
     pub hold: std::cell::RefCell<Option<(String, usize)>>,
     /// Tool output shown whole instead of its first or last lines (Ctrl+O).
     pub expand_tools: bool,
+    /// Thoughts shown whole instead of on one line each (Ctrl+T), kept in `prefs` for the next start.
+    pub show_thoughts: bool,
+    /// The file the TUI keeps its own choices in.
+    prefs: std::path::PathBuf,
     /// When each running tool call started.
     tool_started: HashMap<String, Instant>,
     /// How long each turn of this TUI ran, by its message's place in `entries`; a session read back has none.
     pub turn_took: HashMap<usize, Duration>,
     /// The running turn's messages, the first and any sent while it ran, and when each was sent.
     turn_from: Vec<(usize, Instant)>,
+    /// Characters of answer and thought the model wrote in the running turn, which the line over the input counts
+    /// as tokens.
+    pub turn_out: usize,
     /// Tokens sent and received over the session's turns in this TUI.
     pub tokens: (u64, u64),
     /// Of the tokens sent, those read from the provider's prompt cache, once a provider has reported any.
@@ -298,9 +307,12 @@ pub async fn run(opts: Options) -> Result<()> {
         open: HashSet::new(),
         hold: Default::default(),
         expand_tools: false,
+        show_thoughts: crate::prefs::Prefs::load(&opts.home.join("tui.json")).show_thoughts,
+        prefs: opts.home.join("tui.json"),
         tool_started: HashMap::new(),
         turn_took: HashMap::new(),
         turn_from: Vec::new(),
+        turn_out: 0,
         tokens: (0, 0),
         cache_read: None,
         branch: git_branch(&opts.cwd),
@@ -362,6 +374,9 @@ pub async fn run(opts: Options) -> Result<()> {
     // A working subagent's row counts its seconds.
     let mut seconds = tokio::time::interval(Duration::from_secs(1));
     seconds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // While a turn runs, the line over the input turns its mark and counts its time, so it never looks stuck.
+    let mut spin = tokio::time::interval(crate::view::SPIN_EVERY);
+    spin.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut terminal = ratatui::init();
     // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection, so the TUI
     // selects and copies what you drag over itself; most terminals still select with Shift (or Option) held.
@@ -485,6 +500,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 }
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
                 _ = seconds.tick(), if app.subagent_working() || app.watching_jobs() => app.on_second(),
+                _ = spin.tick(), if app.busy() => {}
                 _ = tokio::time::sleep_until(wake), if dirty => continue,
                 _ = tokio::time::sleep_until(flash_end.unwrap_or(wake)), if flash_end.is_some() => {
                     app.flash = None;
@@ -571,6 +587,23 @@ fn error_text(e: &RpcError) -> String {
 }
 
 impl App {
+    /// Ctrl+T: thoughts whole, or on one line each. Thoughts turned one by one with a click go back to the rest,
+    /// and the choice is kept for the next start.
+    fn toggle_thoughts(&mut self) {
+        self.show_thoughts = !self.show_thoughts;
+        self.open.retain(|k| !k.starts_with("thought:"));
+        let saved = crate::prefs::Prefs {
+            show_thoughts: self.show_thoughts,
+        }
+        .save(&self.prefs);
+        let note = match (self.show_thoughts, saved) {
+            (_, Err(e)) => format!("could not keep the choice: {e}"),
+            (true, Ok(())) => "thoughts shown whole".into(),
+            (false, Ok(())) => "thoughts on one line".into(),
+        };
+        self.flash = Some((note, tokio::time::Instant::now() + FLASH));
+    }
+
     fn info(&mut self, s: impl Into<String>) {
         self.entries.push(Entry::Info(s.into()));
     }

@@ -704,7 +704,15 @@ impl App {
     /// turn of its own in the transcript; the times are split when the turn ends, so one the agent did not take
     /// leaves the time before it whole.
     fn time_turn(&mut self, at: usize) {
+        if self.turn_from.is_empty() {
+            self.turn_out = 0;
+        }
         self.turn_from.push((at, Instant::now()));
+    }
+
+    /// When the running turn started, if this TUI started it.
+    pub fn turn_started(&self) -> Option<Instant> {
+        self.turn_from.first().map(|(_, at)| *at)
     }
 
     /// The message at `at` left the transcript: its time goes, and the turns after it move up one place.

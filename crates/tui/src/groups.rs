@@ -147,9 +147,12 @@ fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<
 }
 
 /// The key a group is opened by: its first call's id, which stays as the group grows, or for work with no call,
-/// where it starts.
+/// where it starts. A thought, drawn on one line, opens by its key too.
 pub fn key(entries: &[Entry], item: &Item) -> Option<String> {
     let (name, range) = match item {
+        Item::One(i) if matches!(entries[*i], Entry::Thought(_)) => {
+            return Some(format!("thought:@{i}"))
+        }
         Item::One(_) => return None,
         Item::Explored { range, .. } => ("explored", range),
         Item::Steps { range, .. } => ("steps", range),

@@ -61,7 +61,7 @@ text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out).decode("utf-8", "replace")
 # arrives in pieces with cursor moves between them: compare without spaces.
 text = re.sub(r"\s+", "", text)
 for needle in ["[Pasted text #1 +2 lines]", "Hello from the fake model", "Explored 2 files", "2 steps · 2 reads",
-               "▾ 2 steps", "Read a.txt · 1 line", "Allow", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
+               "▾ 2 steps", "Read a.txt · 1 line", "Run this command?", "echo codezal-fixture", "codezal-fixture", "Sessions · this folder", "stopped", "Done.",
                "Background commands", "1 background command", "bg-fixture-out", "stops this command", "was stopped"]:
     # Computed outside the f-string: a backslash inside one is an error before Python 3.12.
     found = re.sub(r"\s+", "", needle) in text

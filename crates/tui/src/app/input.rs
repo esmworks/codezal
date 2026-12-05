@@ -186,7 +186,13 @@ impl App {
         self.selection = None;
         match self.top() {
             Top::Permission => match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => self.answer_permission("allow_once"),
+                KeyCode::Up => self.move_permission(-1),
+                KeyCode::Down => self.move_permission(1),
+                KeyCode::Enter => self.choose_permission(None),
+                KeyCode::Char(c @ '1'..='9') => {
+                    self.choose_permission(Some(c as usize - '1' as usize))
+                }
+                KeyCode::Char('y') => self.answer_permission("allow_once"),
                 KeyCode::Char('a') => self.answer_permission("allow_always"),
                 KeyCode::Char('n') | KeyCode::Esc => self.answer_permission("reject_once"),
                 KeyCode::Char('d') => self.answer_permission("reject_always"),
@@ -429,6 +435,7 @@ impl App {
                 }
             }
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char('t') if ctrl => self.toggle_thoughts(),
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace => {
                 if self.composer.cursor > 0 {

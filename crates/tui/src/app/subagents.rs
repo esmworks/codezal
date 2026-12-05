@@ -96,6 +96,7 @@ impl App {
             KeyCode::Char('q') | KeyCode::Up => self.close_sub_view(),
             KeyCode::Char('c') if ctrl => self.close_sub_view(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char('t') if ctrl => self.toggle_thoughts(),
             KeyCode::Left | KeyCode::Right => {
                 let step = if key.code == KeyCode::Left { -1 } else { 1 };
                 if let Some(to) = sibling(&self.entries, &call, step) {
