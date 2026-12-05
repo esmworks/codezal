@@ -97,7 +97,10 @@ impl App {
                             *diff = Some(change);
                         }
                     }
-                    self.permission = Some(Permission { request, reply });
+                    let permission = Permission { request, reply };
+                    let title = permission.title();
+                    self.permission = Some(permission);
+                    self.notify(crate::notify::Reason::Permission(title));
                 } else {
                     drop(reply);
                 }

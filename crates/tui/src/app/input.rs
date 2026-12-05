@@ -97,6 +97,17 @@ impl App {
     }
 
     pub(super) async fn on_term(&mut self, ev: TermEvent) {
+        match &ev {
+            TermEvent::FocusGained | TermEvent::FocusLost => {
+                self.notifier.focus(matches!(ev, TermEvent::FocusGained));
+                return;
+            }
+            // The person is at the UI: what waits next is a new wait to tell of. A mouse merely passing over
+            // the window is not them.
+            TermEvent::Key(_) | TermEvent::Paste(_) => self.notifier.seen(),
+            TermEvent::Mouse(m) if m.kind != MouseEventKind::Moved => self.notifier.seen(),
+            _ => {}
+        }
         // The wheel moves the picker on top; under a permission request the picker is not drawn, so the wheel
         // scrolls the page, as it does when no picker is open.
         if let (TermEvent::Mouse(m), Top::Picker) = (&ev, self.top()) {

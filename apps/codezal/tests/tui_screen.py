@@ -50,7 +50,7 @@ try:
     tui.send("\x04")  # Ctrl-D quits
     status = tui.exit()
     check(status == 0, f"codezal exits cleanly ({status})", tui.screen)
-    left_on = tui.screen.modes & {1049, 1000, 1002, 1003, 1006, 1015, 2004}
+    left_on = tui.screen.modes & {1049, 1000, 1002, 1003, 1004, 1006, 1015, 2004}
     check(not left_on, f"no mode is left on: {sorted(left_on)}")
 finally:
     tui.kill()

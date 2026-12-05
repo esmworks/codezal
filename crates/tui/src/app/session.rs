@@ -543,6 +543,9 @@ impl App {
                 .collect(),
         );
         self.picker.push(screen);
+        self.notify(crate::notify::Reason::Question(
+            "carry out the plan?".into(),
+        ));
     }
 
     /// Goes back to the message at `index`, with its files or without. The agent sends the history anew before

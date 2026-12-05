@@ -209,13 +209,15 @@ past its `timeout` (60 seconds by default), is logged and passed over, so a brok
 run one after another, in the order given; the first to exit 2 ends the rest. Hooks do not run in subagents'
 prompts or turns, nor for the subagent call itself; the tools a subagent calls do have them.
 
-**Terminal UI settings** go under `tui` in `~/.codezal/config.json`: its colours (`theme`) and its keys (`keys`).
+**Terminal UI settings** go under `tui` in `~/.codezal/config.json`: its colours (`theme`), its keys (`keys`) and
+when it tells you it waits for you (`notifications`).
 A mistake there is said in the transcript and leaves that setting at its default; the UI starts all the same.
 
 ```json
 { "tui": {
     "theme": { "base": "dark", "colors": { "accent": "#88c0d0", "user": "#1e293b" }, "code": "base16-eighties.dark" },
-    "keys":  { "historySearch": "ctrl+f", "newline": ["shift+enter", "alt+enter"], "sessions": "f2" } } }
+    "keys":  { "historySearch": "ctrl+f", "newline": ["shift+enter", "alt+enter"], "sessions": "f2" },
+    "notifications": "auto" } }
 ```
 
 `theme` is `"auto"` (the default: `dark` or `light` by the terminal's background, as the terminal reports it or
@@ -268,6 +270,20 @@ of subagents and background commands, stay as they are.
 | `scrollTop`, `scrollBottom` | `ctrl+home`, `ctrl+end` | the oldest, the latest of the transcript |
 | `toggleDetails` | `ctrl+o` | show every call and its whole output |
 | `sessions`, `models`, `rewind` | none | open `/sessions`, `/model`, `/rewind` |
+
+`notifications` says when the UI notifies that codezal waits for you: a turn ended by itself (finished, failed or
+stopped by a limit, but not one you stopped), a permission request, or the question whether to carry out a plan.
+`"auto"` (the default) notifies only while the terminal is out of focus: the UI asks the terminal to report
+focus, and one that never does gets no notices. `"always"` notifies whatever the focus, `"off"` never. One wait
+sends one notice until you are back (a key, or the terminal in focus again). The notice names the folder and,
+for a permission request, the start of the call's title; nothing of your messages.
+
+The object form also picks how: `{ "when": "auto", "method": "osc9" }`. `method` is `"auto"` (the default),
+`"osc9"`, `"osc777"` or `"bell"`. `auto` sends OSC 9, which iTerm2, WezTerm, Ghostty, kitty and Windows Terminal
+show as a desktop notification, and the bell everywhere else, which Terminal.app shows as a badge and a bounce of
+its Dock icon. Inside tmux the notice goes through tmux's passthrough, which reaches the terminal only with
+`set -g allow-passthrough on`, and a bell follows it, which tmux handles itself in any case; tmux tells codezal
+about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped for screen to pass on.
 
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 

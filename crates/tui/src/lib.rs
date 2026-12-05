@@ -16,6 +16,7 @@ mod jobs;
 mod keys;
 mod markdown;
 mod mention;
+mod notify;
 mod paste;
 mod picker;
 mod slash;
@@ -39,8 +40,8 @@ pub struct Options {
     pub resume: Option<String>,
     /// Codezal's folder, where the messages typed before are kept for ↑.
     pub home: PathBuf,
-    /// The `tui` object of the config file, read here: its colours (`theme`) and keys (`keys`). Mistakes in it
-    /// are said in the transcript and leave the defaults in their place.
+    /// The `tui` object of the config file, read here: its colours (`theme`), keys (`keys`) and when to notify
+    /// (`notifications`). Mistakes in it are said in the transcript and leave the defaults in their place.
     pub tui: serde_json::Value,
 }
 

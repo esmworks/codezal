@@ -11,9 +11,10 @@ use codezal_protocol::{
     RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
-    MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::layout::{Position, Rect};
 use serde_json::{json, Value};
@@ -253,6 +254,8 @@ pub struct App {
     quit: bool,
     /// Set when the agent's output ended; the UI then exits and says where the agent's log is.
     agent_gone: bool,
+    /// Notices that codezal waits for the person, and whether the terminal has focus.
+    notifier: crate::notify::Notifier,
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
@@ -261,7 +264,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // while the agent starts are kept rather than read as answers.
     let answers = crate::term::ask();
     // Read once the terminal has said what its background is, which `auto` goes by.
-    let notices = settings(&opts.tui);
+    let (notices, notify) = settings(&opts.tui);
     crate::highlight::warm();
     let started = async {
         let (client, events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
@@ -340,6 +343,7 @@ pub async fn run(opts: Options) -> Result<()> {
         picker: Vec::new(),
         quit: false,
         agent_gone: false,
+        notifier: crate::notify::Notifier::new(notify, &|k| std::env::var(k).ok()),
         done_tx,
     };
     match &opts.resume {
@@ -373,9 +377,14 @@ pub async fn run(opts: Options) -> Result<()> {
     // The wheel scrolls the transcript. Capturing the mouse takes over the terminal's own selection, so the TUI
     // selects and copies what you drag over itself; most terminals still select with Shift (or Option) held.
     // A paste arrives whole, so its newlines do not send the message and a key pasted into the key field
-    // reaches only that field.
-    let _ =
-        ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
+    // reaches only that field. The terminal reports losing and gaining focus, which tells whether a notice that
+    // codezal waits is worth sending.
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        EnableFocusChange
+    );
     // A terminal speaking the kitty keyboard protocol tells Shift+Enter from Enter once asked to. Asked on the
     // alternate screen, which keeps its own setting, and put back before leaving it.
     if answers.keyboard {
@@ -384,8 +393,8 @@ pub async fn run(opts: Options) -> Result<()> {
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
     }
-    // ratatui's own panic hook restores the screen but not these two modes; left on, the shell would get escape
-    // codes for every click and around every paste until `reset`.
+    // ratatui's own panic hook restores the screen but not these modes; left on, the shell would get escape
+    // codes for every click, around every paste and on every change of focus until `reset`.
     let restore_screen = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if answers.keyboard {
@@ -394,7 +403,8 @@ pub async fn run(opts: Options) -> Result<()> {
         let _ = ratatui::crossterm::execute!(
             std::io::stdout(),
             DisableMouseCapture,
-            DisableBracketedPaste
+            DisableBracketedPaste,
+            DisableFocusChange
         );
         restore_screen(info);
     }));
@@ -420,6 +430,13 @@ pub async fn run(opts: Options) -> Result<()> {
                     app.copy(&text);
                     dirty = true;
                 }
+                // Written once the frame is out, so it never lands inside the frame's own sequences.
+                if let Some(seq) = app.notifier.take() {
+                    use std::io::Write;
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(seq.as_bytes());
+                    let _ = out.flush();
+                }
             }
             let flash_end = app.flash.as_ref().map(|(_, end)| *end);
             let wake = due.unwrap_or_else(tokio::time::Instant::now);
@@ -438,7 +455,8 @@ pub async fn run(opts: Options) -> Result<()> {
                         let _ = ratatui::crossterm::execute!(
                             std::io::stdout(),
                             DisableMouseCapture,
-                            DisableBracketedPaste
+                            DisableBracketedPaste,
+                            DisableFocusChange
                         );
                         if answers.keyboard {
                             let _ = ratatui::crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
@@ -453,7 +471,8 @@ pub async fn run(opts: Options) -> Result<()> {
                             std::io::stdout(),
                             ratatui::crossterm::terminal::EnterAlternateScreen,
                             EnableMouseCapture,
-                            EnableBracketedPaste
+                            EnableBracketedPaste,
+                            EnableFocusChange
                         );
                         if answers.keyboard {
                             let _ = ratatui::crossterm::execute!(
@@ -513,7 +532,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         DisableMouseCapture,
-        DisableBracketedPaste
+        DisableBracketedPaste,
+        DisableFocusChange
     );
     ratatui::restore();
     if let Some(s) = &app.session {
@@ -532,9 +552,9 @@ pub async fn run(opts: Options) -> Result<()> {
 }
 
 /// Reads the config file's `tui` object and puts its theme and keys in place for the run; returns what could not
-/// be read, each a line for the transcript. A mistake there costs the setting it is in, not the start: the UI is
-/// how the config file gets fixed.
-fn settings(tui: &Value) -> Vec<String> {
+/// be read, each a line for the transcript, and when to notify. A mistake there costs the setting it is in, not
+/// the start: the UI is how the config file gets fixed.
+fn settings(tui: &Value) -> (Vec<String>, crate::notify::Settings) {
     let mut problems = Vec::new();
     let none = serde_json::Map::new();
     let o = match tui {
@@ -542,14 +562,16 @@ fn settings(tui: &Value) -> Vec<String> {
         Value::Object(o) => o,
         other => {
             problems.push(format!(
-                "`tui` in the config file is {other}; it is an object with `theme` and `keys`"
+                "`tui` in the config file is {other}; it is an object with `theme`, `keys` and `notifications`"
             ));
             &none
         }
     };
     for key in o.keys() {
-        if !matches!(key.as_str(), "theme" | "keys") {
-            problems.push(format!("`tui`: unknown setting `{key}`; use theme or keys"));
+        if !matches!(key.as_str(), "theme" | "keys" | "notifications") {
+            problems.push(format!(
+                "`tui`: unknown setting `{key}`; use theme, keys or notifications"
+            ));
         }
     }
     crate::theme::install(crate::theme::Theme::read(
@@ -558,7 +580,8 @@ fn settings(tui: &Value) -> Vec<String> {
         &mut problems,
     ));
     crate::keys::install(crate::keys::Keymap::read(o.get("keys"), &mut problems));
-    problems
+    let notify = crate::notify::Settings::read(o.get("notifications"), &mut problems);
+    (problems, notify)
 }
 
 /// The branch checked out in the repository holding `dir`, or the short commit when none is.
@@ -617,6 +640,17 @@ impl App {
         self.entries.push(Entry::Error(s.into()));
     }
 
+    /// Tells the person that codezal waits for them, if they are likely looking elsewhere. Whatever stops the
+    /// agent until they answer calls this as it opens: a turn's end, a permission request, a question.
+    pub(super) fn notify(&mut self, reason: crate::notify::Reason) {
+        let path = std::path::Path::new(&self.cwd);
+        let place = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.cwd.clone());
+        self.notifier.notify(reason, &place);
+    }
+
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Shell(d) => self.shell_done(d),
@@ -641,6 +675,15 @@ impl App {
                     Ok(v) => v["stopReason"].as_str() == Some("cancelled"),
                     Err(_) => true,
                 };
+                // What to tell a person who is away; nothing when they stopped the turn themselves.
+                let reason = match &r {
+                    Ok(v) => match v["stopReason"].as_str() {
+                        Some("end_turn") | None => Some(crate::notify::Reason::TurnFinished),
+                        Some("cancelled") => None,
+                        Some(other) => Some(crate::notify::Reason::TurnStopped(other.to_string())),
+                    },
+                    Err(_) => Some(crate::notify::Reason::TurnFailed),
+                };
                 let sent = self.sent.take();
                 if let (Err(e), Some((text, at))) = (&r, sent) {
                     if e.code == INVALID_PARAMS {
@@ -659,6 +702,11 @@ impl App {
                 // A plan proposed and nothing sent after it: ask whether to carry it out.
                 if !stopped && !self.busy() && self.plan_proposed() {
                     self.offer_plan();
+                }
+                // A queued message keeps the agent working; otherwise it waits for the person. After a plan offer
+                // this is the same wait, which the offer has already told of.
+                if let Some(reason) = reason.filter(|_| !self.busy()) {
+                    self.notify(reason);
                 }
             }
             Done::Steer(text, at, r) => {
