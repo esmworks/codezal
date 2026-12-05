@@ -9,9 +9,11 @@ mod diff;
 mod editor;
 mod export;
 mod groups;
+mod highlight;
 mod history;
 mod images;
 mod jobs;
+mod keys;
 mod markdown;
 mod mention;
 mod paste;
@@ -19,6 +21,7 @@ mod picker;
 mod slash;
 mod stream;
 mod term;
+mod theme;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +39,9 @@ pub struct Options {
     pub resume: Option<String>,
     /// Codezal's folder, where the messages typed before are kept for ↑.
     pub home: PathBuf,
+    /// The `tui` object of the config file, read here: its colours (`theme`) and keys (`keys`). Mistakes in it
+    /// are said in the transcript and leave the defaults in their place.
+    pub tui: serde_json::Value,
 }
 
 pub async fn run(opts: Options) -> Result<()> {

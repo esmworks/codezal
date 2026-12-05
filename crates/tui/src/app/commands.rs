@@ -1,61 +1,99 @@
 //! Slash commands and the `/help` text.
 
 use super::*;
+use crate::keys::Keymap;
 
 /// The line under the word on a new screen: enough to send a first message, and where the rest is. One short line
-/// fits a narrow pane whole; the full list would be cut off at its end, where the commands are.
-pub const START: &str = "Enter send · Ctrl+J new line · Esc stop · /help keys and commands";
+/// fits a narrow pane whole; the full list would be cut off at its end, where the commands are. The keys are the
+/// ones bound to sending, a new line and stopping.
+pub fn start_line(keys: &Keymap) -> String {
+    let mut parts: Vec<String> = [
+        (Action::Send, "send"),
+        (Action::Newline, "new line"),
+        (Action::Stop, "stop"),
+    ]
+    .iter()
+    .filter_map(|(a, what)| keys.label(*a).map(|k| format!("{k} {what}")))
+    .collect();
+    parts.push("/help keys and commands".into());
+    parts.join(" · ")
+}
 
-/// The keys `/help` lists, with what each does.
-pub(super) const KEYS: &[(&str, &str)] = &[
-    ("Enter", "send; during a turn, add to it"),
-    ("Tab", "during a turn, send after it"),
-    ("↑↓", "messages typed before, in an empty input"),
-    ("↓", "past the last of them, the subagents of the session"),
-    (
-        "Ctrl+J",
-        "new line; Alt+Enter too, and Shift+Enter where the terminal tells it from Enter",
-    ),
-    ("@", "name a file or folder"),
-    (
+/// A row of the keys `/help` lists: an action with the keys it is bound to, an action pressed twice, or keys that
+/// are no action.
+enum KeyRow {
+    Action(Action),
+    Twice(Action, &'static str),
+    Fixed(&'static str, &'static str),
+}
+
+const KEY_ROWS: &[KeyRow] = &[
+    KeyRow::Action(Action::Send),
+    KeyRow::Action(Action::Queue),
+    KeyRow::Fixed("↑↓", "messages typed before, in an empty input"),
+    KeyRow::Fixed("↓", "past the last of them, the subagents of the session"),
+    KeyRow::Action(Action::Newline),
+    KeyRow::Fixed("@", "name a file or folder"),
+    KeyRow::Fixed(
         "!command",
         "run it here; its output goes with your next message (!! sends a message starting with !)",
     ),
-    ("Ctrl+R", "find an earlier message by its words"),
-    ("Ctrl+G", "write the message in $VISUAL or $EDITOR"),
-    (
+    KeyRow::Action(Action::HistorySearch),
+    KeyRow::Action(Action::OpenEditor),
+    KeyRow::Fixed(
         "Ctrl+W, Ctrl+U, Ctrl+K",
         "delete a word, to the line's start, to its end",
     ),
-    (
+    KeyRow::Fixed(
         "Ctrl+A, Ctrl+E, Alt+←→",
         "line start, line end, a word back or on",
     ),
-    ("Ctrl+V", "paste a picture from the clipboard"),
-    ("Shift+Tab", "next mode: full access, ask, plan"),
-    ("Esc", "stop the turn, or clear the input"),
-    ("Esc Esc", "go back to an earlier message"),
-    ("Ctrl+C", "stop the turn, clear the input, or quit"),
-    ("Ctrl+D", "quit when the input is empty"),
-    ("wheel, PgUp/PgDn", "scroll"),
-    ("Ctrl+Home, Ctrl+End", "oldest, latest"),
-    ("Ctrl+O", "show every call and its whole output"),
-    ("drag", "copy text"),
-    ("click a group", "open or close it"),
-    ("click a subagent", "see its work; or /agents"),
-    (
+    KeyRow::Action(Action::PastePicture),
+    KeyRow::Action(Action::CycleMode),
+    KeyRow::Action(Action::Stop),
+    KeyRow::Twice(Action::Stop, "go back to an earlier message"),
+    KeyRow::Action(Action::Interrupt),
+    KeyRow::Action(Action::Quit),
+    KeyRow::Fixed("wheel", "scroll"),
+    KeyRow::Action(Action::PageUp),
+    KeyRow::Action(Action::PageDown),
+    KeyRow::Action(Action::ScrollTop),
+    KeyRow::Action(Action::ScrollBottom),
+    KeyRow::Action(Action::ToggleDetails),
+    KeyRow::Action(Action::Sessions),
+    KeyRow::Action(Action::Models),
+    KeyRow::Action(Action::Rewind),
+    KeyRow::Fixed("drag", "copy text"),
+    KeyRow::Fixed("click a group", "open or close it"),
+    KeyRow::Fixed("click a subagent", "see its work; or /agents"),
+    KeyRow::Fixed(
         "in its work",
         "←→ the others, ↑ back, ↓ the list, Esc Esc stop it",
     ),
-    (
+    KeyRow::Fixed(
         "/jobs",
         "commands running in the background: see one's output, Ctrl+D stop one",
     ),
 ];
 
+/// The keys `/help` lists, with what each does, as `keys` binds them. An action without a key is left out.
+pub(super) fn key_rows(keys: &Keymap) -> Vec<(String, &'static str)> {
+    KEY_ROWS
+        .iter()
+        .filter_map(|row| match row {
+            KeyRow::Action(a) => {
+                let bound = keys.labels(*a);
+                (!bound.is_empty()).then(|| (bound, crate::keys::info(*a).help))
+            }
+            KeyRow::Twice(a, what) => keys.label(*a).map(|k| (format!("{k} {k}"), *what)),
+            KeyRow::Fixed(k, what) => Some((k.to_string(), *what)),
+        })
+        .collect()
+}
+
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
 /// a name and its description are not read as one run of words.
-pub fn help_text(agent: &[(String, String)]) -> String {
+pub fn help_text(agent: &[(String, String)], keys: &Keymap) -> String {
     let commands: Vec<(String, &str)> = crate::slash::BUILT_IN
         .iter()
         .map(|(name, args, description)| {
@@ -67,7 +105,7 @@ pub fn help_text(agent: &[(String, String)]) -> String {
         })
         .chain(agent.iter().map(|(n, d)| (format!("/{n}"), d.as_str())))
         .collect();
-    let keys: Vec<(String, &str)> = KEYS.iter().map(|(k, d)| (k.to_string(), *d)).collect();
+    let keys = key_rows(keys);
     let mut text = String::new();
     for (title, rows) in [("keys", keys), ("commands", commands)] {
         if !text.is_empty() {
@@ -117,7 +155,10 @@ impl App {
             return;
         }
         match cmd {
-            "/help" => self.entries.push(Entry::Help(help_text(&self.commands))),
+            "/help" => self.entries.push(Entry::Help(help_text(
+                &self.commands,
+                crate::keys::current(),
+            ))),
             "/quit" | "/exit" => self.quit = true,
             // Both start a session with the same model and mode. /new leaves the one before open; /clear closes
             // it, which stops its MCP servers, once the new one has started.
@@ -193,11 +234,13 @@ mod tests {
             "skill:deploy".to_string(),
             "ship it\nUse this skill whenever a release is due.".to_string(),
         )];
-        let text = help_text(&agent);
+        let keys = Keymap::default();
+        let rows = key_rows(&keys);
+        let text = help_text(&agent, &keys);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "keys");
         let commands = lines.iter().position(|l| *l == "commands").unwrap();
-        assert_eq!(commands, KEYS.len() + 1);
+        assert_eq!(commands, rows.len() + 1);
         assert!(text.contains("/mode "));
         assert!(lines.last().unwrap().starts_with("  /skill:deploy"));
         assert!(lines.last().unwrap().ends_with("  ship it"));
@@ -207,7 +250,7 @@ mod tests {
         };
         let keys: Vec<usize> = lines[1..commands]
             .iter()
-            .zip(KEYS)
+            .zip(&rows)
             .map(|(l, (_, d))| column(l, d))
             .collect();
         assert!(keys.iter().all(|c| *c == keys[0]), "{keys:?}");
@@ -221,5 +264,32 @@ mod tests {
             .map(|(l, d)| column(l, d))
             .collect();
         assert!(cmds.iter().all(|c| *c == cmds[0]), "{cmds:?}");
+    }
+
+    #[test]
+    fn help_and_the_start_line_show_the_keys_as_bound() {
+        let mut problems = Vec::new();
+        let keys = Keymap::read(
+            Some(
+                &serde_json::json!({"historySearch": "ctrl+f", "stop": "ctrl+x", "sessions": "f2"}),
+            ),
+            &mut problems,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let text = help_text(&[], &keys);
+        assert!(text.contains("  Ctrl+F "), "{text}");
+        assert!(!text.contains("Ctrl+R"), "{text}");
+        assert!(text.contains("  Ctrl+X Ctrl+X "), "{text}");
+        assert!(text.contains("  F2 "), "{text}");
+        // An action without a key is not listed.
+        assert!(!help_text(&[], &Keymap::default()).contains("as /sessions"));
+        assert_eq!(
+            start_line(&Keymap::default()),
+            "Enter send · Ctrl+J new line · Esc stop · /help keys and commands"
+        );
+        assert_eq!(
+            start_line(&keys),
+            "Enter send · Ctrl+J new line · Ctrl+X stop · /help keys and commands"
+        );
     }
 }

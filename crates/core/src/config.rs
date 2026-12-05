@@ -69,6 +69,9 @@ pub struct Config {
     pub projects: Vec<(PathBuf, ProjectSettings)>,
     /// Commands run at points of every session's turns ([`crate::hooks`]).
     pub hooks: crate::hooks::Hooks,
+    /// The terminal UI's own settings (its colours and keys), an object or `Null`. Kept as written: the UI reads
+    /// it and says what it cannot use, so the agent need not know its settings.
+    pub tui: Value,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -226,6 +229,8 @@ pub(crate) struct FileConfig {
     projects: BTreeMap<String, Value>,
     /// Read on its own, so that a mistake in it leaves out only the hooks.
     hooks: Option<Value>,
+    /// The terminal UI's settings, read by the UI.
+    tui: Option<Value>,
     /// What was left out while the file was put together with others, such as `mcp.json`.
     #[serde(skip)]
     problems: Vec<String>,
@@ -698,10 +703,21 @@ impl Config {
                 crate::hooks::Hooks::read(v, "`hooks` in the config file", &mut config_problems)
             }
         };
+        let tui = match file.tui {
+            None | Some(Value::Null) => Value::Null,
+            Some(v @ Value::Object(_)) => v,
+            Some(other) => {
+                config_problems.push(format!(
+                    "`tui` in the config file was left out: it is {other}, not an object"
+                ));
+                Value::Null
+            }
+        };
         for p in &config_problems {
             tracing::warn!("{p}");
         }
         Ok(Config {
+            tui,
             permissions,
             projects,
             hooks,
@@ -1016,6 +1032,22 @@ mod tests {
             "{:?}",
             c.config_problems
         );
+    }
+
+    #[test]
+    fn the_tui_settings_are_kept_as_written_for_the_ui_to_read() {
+        let read = |text: &str| {
+            let file: FileConfig = serde_json::from_str(text).unwrap();
+            Config::from_parts(Path::new("/h"), file, &|_| None).unwrap()
+        };
+        // Settings the agent does not know are the UI's to judge, not a problem here.
+        let c = read(r#"{"tui":{"theme":"no such theme","keys":{"fly":"x"}}}"#);
+        assert_eq!(c.tui["theme"], "no such theme");
+        assert!(c.config_problems.is_empty());
+        assert_eq!(read("{}").tui, Value::Null);
+        let c = read(r#"{"tui":"dark"}"#);
+        assert_eq!(c.tui, Value::Null);
+        assert_eq!(c.config_problems.len(), 1, "{:?}", c.config_problems);
     }
 
     #[test]

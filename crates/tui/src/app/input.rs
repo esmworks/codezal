@@ -48,6 +48,15 @@ pub(super) fn wheel_lines() -> u16 {
     }
 }
 
+/// What the command list did with a key.
+pub(super) enum MenuKey {
+    /// Nothing: the key does what it does without the list.
+    Pass,
+    Used,
+    /// A command that needs nothing more was chosen; it runs now.
+    Run,
+}
+
 impl App {
     /// ↑: the line above in a message of several lines; on the first line, the message typed before (in an empty
     /// input, or while going through them), or else the start of the input. The transcript scrolls with the wheel
@@ -271,18 +280,23 @@ impl App {
         true
     }
 
-    /// Keys the command list takes while it is open. Returns true when the key was used up; Enter on a command
-    /// that needs nothing more puts its full name in the input and lets the key run it.
-    pub(super) fn on_menu_key(&mut self, key: &KeyEvent) -> bool {
+    /// Keys the command list takes while it is open: whether the key was used up, left to do what it does
+    /// without the list, or chose a command to run now. The list's keys are its own, whatever `send` is bound to:
+    /// they are the keys of every such list.
+    pub(super) fn on_menu_key(&mut self, key: &KeyEvent) -> MenuKey {
         let items = self.menu();
         if items.is_empty() {
-            return false;
+            return MenuKey::Pass;
         }
         let selected = self.composer.menu_selected.min(items.len() - 1);
         if items[selected].sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
             // A path already typed out, such as a folder's, leaves the key to do what it does without the list:
             // Enter sends the message.
-            return self.choose_file(&items[selected].name);
+            return if self.choose_file(&items[selected].name) {
+                MenuKey::Used
+            } else {
+                MenuKey::Pass
+            };
         }
         let mut moved = |to: usize| {
             self.composer.menu_selected = to;
@@ -299,13 +313,13 @@ impl App {
                     self.set_input(format!("/{} ", item.name));
                 } else {
                     self.set_input(format!("/{}", item.name));
-                    return false;
+                    return MenuKey::Run;
                 }
             }
             KeyCode::Esc => self.composer.menu_hidden = true,
-            _ => return false,
+            _ => return MenuKey::Pass,
         }
-        true
+        MenuKey::Used
     }
 
     /// Puts `text` in the input in place of what was there, labels included.
@@ -320,18 +334,25 @@ impl App {
         self.want_files();
     }
 
-    /// Keys on the transcript, with nothing open over it.
+    /// Keys on the transcript, with nothing open over it: an action's key runs it ([`crate::keys`]), and the
+    /// others edit the input.
     pub(super) async fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if self.search.is_some() && self.on_search_key(&key) {
             return;
         }
-        if !ctrl && self.on_menu_key(&key) {
-            return;
+        if !ctrl {
+            match self.on_menu_key(&key) {
+                MenuKey::Used => return,
+                MenuKey::Run => return self.submit().await,
+                MenuKey::Pass => {}
+            }
+        }
+        if let Some(action) = crate::keys::current().action(&key) {
+            return self.act(action).await;
         }
         match key.code {
-            KeyCode::Char('r') if ctrl => self.start_search(),
             KeyCode::Char('w') if ctrl => {
                 self.composer.delete_word_before();
                 self.edited();
@@ -350,85 +371,9 @@ impl App {
             KeyCode::Char('f') if alt => self.composer.word_right(),
             KeyCode::Left if alt || ctrl => self.composer.word_left(),
             KeyCode::Right if alt || ctrl => self.composer.word_right(),
-            KeyCode::Char('c') if ctrl && self.stop_shell() => {}
-            KeyCode::Char('g') if ctrl => self.edit_requested = true,
-            KeyCode::Char('c') if ctrl => {
-                if self.busy() {
-                    self.stop();
-                } else if !self.composer.input.is_empty() {
-                    self.composer.clear();
-                } else {
-                    self.quit = true;
-                }
-            }
-            KeyCode::Char('d') if ctrl => {
-                if self.composer.input.is_empty() && !self.busy() {
-                    self.quit = true;
-                }
-            }
-            KeyCode::Char('j') if ctrl => self.insert('\n'),
-            KeyCode::Char('v') if ctrl => {
-                let tx = self.done_tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _ = tx.send(Done::Clipboard(crate::images::from_clipboard()));
-                });
-            }
-            KeyCode::Esc => {
-                // Only an Esc that did nothing else counts towards the double Esc: pressing it twice to stop a turn
-                // or to clear the input must not open the rewind list.
-                let now = tokio::time::Instant::now();
-                let last = self.last_esc.take();
-                if self.stop_shell() {
-                } else if self.busy() {
-                    self.stop();
-                } else if !self.composer.input.is_empty() {
-                    self.composer.clear();
-                } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
-                    self.open_rewind();
-                } else {
-                    self.last_esc = Some(now);
-                }
-            }
-            // Where the terminal tells them from Enter: Alt+Enter in all but a few, Shift+Enter with the kitty
-            // keyboard protocol.
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
-                self.insert('\n')
-            }
-            KeyCode::Enter => {
-                let text = self.composer.input.trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                if self.going_back() {
-                    self.error("going back is not done yet; send this once it is");
-                    return;
-                }
-                let text = self.composer.pastes.expand(&text);
-                self.composer.clear();
-                self.composer.history.add(&text);
-                if text.starts_with("!!") {
-                    // `!!` sends a message that starts with `!`, which would otherwise be run.
-                    let text = text[1..].to_string();
-                    if self.busy() {
-                        self.steer(text);
-                    } else {
-                        self.send_prompt(text);
-                    }
-                } else if let Some(command) = text.strip_prefix('!') {
-                    self.run_shell(command.trim().to_string());
-                } else if text.starts_with('/') {
-                    self.command(&text).await;
-                } else if self.busy() {
-                    self.steer(text);
-                } else {
-                    self.send_prompt(text);
-                }
-            }
-            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            // A Ctrl key no action has types nothing. With Alt as well it is AltGr on Windows, which types the
+            // character shown (`@`, `{`).
+            KeyCode::Char(_) if ctrl && !alt => {}
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace => {
                 if self.composer.cursor > 0 {
@@ -481,17 +426,105 @@ impl App {
                 self.composer.cursor =
                     (self.composer.cursor + 1).min(self.composer.input.chars().count())
             }
-            KeyCode::Home if ctrl => self.scroll_up.set(usize::MAX),
-            KeyCode::End if ctrl => self.scroll_up.set(0),
             KeyCode::Home => self.composer.cursor = 0,
             KeyCode::End => self.composer.cursor = self.composer.input.chars().count(),
-            KeyCode::PageUp => self.scroll(10),
-            KeyCode::PageDown => self.scroll(-10),
-            KeyCode::Tab if self.busy() => self.queue(),
-            KeyCode::BackTab => self.next_mode().await,
             KeyCode::Up => self.up(),
             KeyCode::Down => self.down(),
             _ => {}
+        }
+    }
+
+    /// Runs what a key bound to `action` does on the transcript.
+    pub(super) async fn act(&mut self, action: Action) {
+        match action {
+            Action::Send => self.submit().await,
+            Action::Newline => self.insert('\n'),
+            Action::Queue => {
+                if self.busy() {
+                    self.queue();
+                }
+            }
+            Action::Stop => {
+                // Only a stop that did nothing else counts towards the double one: pressing it twice to stop a
+                // turn or to clear the input must not open the rewind list.
+                let now = tokio::time::Instant::now();
+                let last = self.last_esc.take();
+                if self.stop_shell() {
+                } else if self.busy() {
+                    self.stop();
+                } else if !self.composer.input.is_empty() {
+                    self.composer.clear();
+                } else if last.is_some_and(|t| now - t < DOUBLE_ESC) {
+                    self.open_rewind();
+                } else {
+                    self.last_esc = Some(now);
+                }
+            }
+            Action::Interrupt => {
+                if self.stop_shell() {
+                } else if self.busy() {
+                    self.stop();
+                } else if !self.composer.input.is_empty() {
+                    self.composer.clear();
+                } else {
+                    self.quit = true;
+                }
+            }
+            Action::Quit => {
+                if self.composer.input.is_empty() && !self.busy() {
+                    self.quit = true;
+                }
+            }
+            Action::HistorySearch => self.start_search(),
+            Action::OpenEditor => self.edit_requested = true,
+            Action::PastePicture => {
+                let tx = self.done_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(Done::Clipboard(crate::images::from_clipboard()));
+                });
+            }
+            Action::CycleMode => self.next_mode().await,
+            Action::ToggleDetails => self.expand_tools = !self.expand_tools,
+            Action::PageUp => self.scroll(10),
+            Action::PageDown => self.scroll(-10),
+            Action::ScrollTop => self.scroll_up.set(usize::MAX),
+            Action::ScrollBottom => self.scroll_up.set(0),
+            Action::Sessions => self.command("/sessions").await,
+            Action::Models => self.command("/model").await,
+            Action::Rewind => self.command("/rewind").await,
+        }
+    }
+
+    /// Sends what the input holds: a message, a `!command` to run, or a slash command. During a turn a message
+    /// is added to it.
+    pub(super) async fn submit(&mut self) {
+        let text = self.composer.input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.going_back() {
+            self.error("going back is not done yet; send this once it is");
+            return;
+        }
+        let text = self.composer.pastes.expand(&text);
+        self.composer.clear();
+        self.composer.history.add(&text);
+        if text.starts_with("!!") {
+            // `!!` sends a message that starts with `!`, which would otherwise be run.
+            let text = text[1..].to_string();
+            if self.busy() {
+                self.steer(text);
+            } else {
+                self.send_prompt(text);
+            }
+        } else if let Some(command) = text.strip_prefix('!') {
+            self.run_shell(command.trim().to_string());
+        } else if text.starts_with('/') {
+            self.command(&text).await;
+        } else if self.busy() {
+            self.steer(text);
+        } else {
+            self.send_prompt(text);
         }
     }
 

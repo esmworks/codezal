@@ -112,7 +112,8 @@ its title, and shows them while it waits to be allowed, so a question to allow i
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
 window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
 subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in
-sight; a click opens it. Ctrl+O shows every call with its whole output.
+sight; a click opens it. Ctrl+O shows every call with its whole output. The keys named here are the defaults;
+`tui.keys` in the config moves them (see Terminal UI settings below), and `/help` lists them as they are bound.
 
 ## Models and providers
 
@@ -207,6 +208,66 @@ writes with exit 0 is added to the prompt, as it is to a message sent while the 
 past its `timeout` (60 seconds by default), is logged and passed over, so a broken hook does not stop work. Hooks
 run one after another, in the order given; the first to exit 2 ends the rest. Hooks do not run in subagents'
 prompts or turns, nor for the subagent call itself; the tools a subagent calls do have them.
+
+**Terminal UI settings** go under `tui` in `~/.codezal/config.json`: its colours (`theme`) and its keys (`keys`).
+A mistake there is said in the transcript and leaves that setting at its default; the UI starts all the same.
+
+```json
+{ "tui": {
+    "theme": { "base": "dark", "colors": { "accent": "#88c0d0", "user": "#1e293b" }, "code": "base16-eighties.dark" },
+    "keys":  { "historySearch": "ctrl+f", "newline": ["shift+enter", "alt+enter"], "sessions": "f2" } } }
+```
+
+`theme` is `"auto"` (the default: `dark` or `light` by the terminal's background, as the terminal reports it or
+`COLORFGBG` says), `"dark"`, `"light"`, or an object with a `base` of those, `colors` for some of its roles, and
+`code`, the theme code blocks are coloured with. A colour is `"#rrggbb"`, a name (`red`, `lightcyan`, `darkgray`,
+`default` for the terminal's own) or a number of the 256-colour palette; colours are brought down to what the
+terminal takes, and `NO_COLOR` turns them all off. The roles:
+
+| Role | Used for | `dark` / `light` |
+|---|---|---|
+| `text` | ordinary text | the terminal's own |
+| `dim` | hints, borders, thoughts, line numbers | dark gray |
+| `accent` | headings, group names in lists | cyan |
+| `link` | links | blue |
+| `code` | inline code, and code blocks in a language that is not coloured | yellow |
+| `success` | finished calls, notes that something worked | green |
+| `error` | errors, failed calls | red |
+| `warning` | calls still running, notes in lists | yellow |
+| `user` | background of your messages and of a list's selected row | `#1e293b` / `#e2e8f4` |
+| `panel` | background of the command list | `#2c2e36` / `#e8e8ec` |
+| `added`, `removed` | lines a change adds and removes | green, red |
+| `selection` | background of text selected with the mouse | reverse video |
+| `permission` | frame of a permission request | yellow |
+
+`code` is one of the bundled code themes: `base16-ocean.dark` (`dark`'s), `base16-eighties.dark`,
+`base16-mocha.dark`, `base16-ocean.light`, `InspiredGitHub` (`light`'s), `Solarized (dark)` and
+`Solarized (light)`.
+
+`keys` gives actions other keys: a key, or a list of keys, replaces the action's own (`[]` leaves it without one),
+and a key given to one action is taken from the defaults of the others. A key is modifiers `ctrl`, `alt` and
+`shift` and a key name joined by `+`: `a` to `z`, `0` to `9`, `enter`, `esc`, `tab`, `backspace`, `space`, `up`,
+`down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `f1` to `f12`. Not every terminal tells every key
+apart: most send Shift+Enter as Enter, and Ctrl+I as Tab. The keys apply on the transcript and its input; those
+that edit the text (arrows, Ctrl+W, Ctrl+A and the like), and those of pickers, permission requests and the views
+of subagents and background commands, stay as they are.
+
+| Action | Default | What it does |
+|---|---|---|
+| `send` | `enter` | send; during a turn, add to it |
+| `queue` | `tab` | during a turn, send after it |
+| `newline` | `ctrl+j`, `alt+enter`, `shift+enter` | new line |
+| `historySearch` | `ctrl+r` | find an earlier message by its words (again: an older one) |
+| `openEditor` | `ctrl+g` | write the message in `$VISUAL` or `$EDITOR` |
+| `pastePicture` | `ctrl+v` | paste a picture from the clipboard |
+| `cycleMode` | `shift+tab` | next mode: full access, ask, plan |
+| `stop` | `esc` | stop the turn, or clear the input; twice on an empty input, go back |
+| `interrupt` | `ctrl+c` | stop the turn, clear the input, or quit |
+| `quit` | `ctrl+d` | quit when the input is empty |
+| `pageUp`, `pageDown` | `pageup`, `pagedown` | scroll the transcript a page |
+| `scrollTop`, `scrollBottom` | `ctrl+home`, `ctrl+end` | the oldest, the latest of the transcript |
+| `toggleDetails` | `ctrl+o` | show every call and its whole output |
+| `sessions`, `models`, `rewind` | none | open `/sessions`, `/model`, `/rewind` |
 
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 
@@ -432,6 +493,10 @@ prompts or turns, nor for the subagent call itself; the tools a subagent calls d
     }
   }
   ```
+- **Code in answers.** A fenced code block is coloured by the language its fence names (`rust`, `py`, `ts`,
+  `sh`, `json`, `diff` and the other languages of the bundled grammars; TypeScript is coloured as JavaScript) once
+  its closing fence has arrived; until then, and in a language without a grammar, it is drawn in the plain code
+  colour. The colours come from the theme's `code` theme, on the terminal's own background.
 - **Network.** Codezal sends no telemetry and checks for no updates; it talks only to the model provider and the MCP
   servers you configure.
 

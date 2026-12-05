@@ -219,7 +219,7 @@ fn main() -> Result<()> {
             None => {
                 let home = codezal_store::default_home();
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
-                codezal_core::Config::load(&home)?;
+                let config = codezal_core::Config::load(&home)?;
                 let cwd = std::env::current_dir()?;
                 ask_about_project_mcp(&home, &cwd)?;
                 codezal_tui::run(codezal_tui::Options {
@@ -229,6 +229,7 @@ fn main() -> Result<()> {
                     model: cli.model,
                     resume: cli.resume,
                     home,
+                    tui: config.tui,
                 })
                 .await
             }

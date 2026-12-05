@@ -1,7 +1,6 @@
 //! Drawing.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use codezal_protocol::{ToolCallStatus, ToolKind};
@@ -14,7 +13,9 @@ use ratatui::Frame;
 
 use crate::app::{App, Entry, Page, Top};
 use crate::groups::{self, Item};
+use crate::keys::Action;
 use crate::markdown::{clean, plain, render_cached, Blocks};
+use crate::theme::{current as theme, fg};
 
 /// Output lines shown under a tool call until the output is expanded.
 const TOOL_PREVIEW_LINES: usize = 3;
@@ -22,38 +23,6 @@ const TOOL_PREVIEW_LINES: usize = 3;
 /// Columns kept clear on each side of every entry's text, so the answers line up with the text of your messages
 /// inside their panel instead of starting at the terminal's edge.
 const INSET: u16 = 1;
-
-/// Background colours of the panels that hold your messages and the command list.
-struct Palette {
-    user: Color,
-    panel: Color,
-}
-
-/// Panels need a background that differs from the terminal's a little. Terminals that say so in `COLORFGBG`
-/// (`fg;bg`, with 7 or 15 for a light background) get light panels; the rest, most of them dark, get dark ones.
-fn palette() -> &'static Palette {
-    static P: OnceLock<Palette> = OnceLock::new();
-    P.get_or_init(|| {
-        // The colour the terminal gave when asked comes first: most terminals do not set COLORFGBG.
-        let light = crate::term::light_background().unwrap_or_else(|| {
-            std::env::var("COLORFGBG")
-                .ok()
-                .and_then(|v| v.rsplit(';').next().map(str::to_string))
-                .is_some_and(|bg| bg == "7" || bg == "15")
-        });
-        if light {
-            Palette {
-                user: Color::Rgb(226, 232, 244),
-                panel: Color::Rgb(232, 232, 236),
-            }
-        } else {
-            Palette {
-                user: Color::Rgb(30, 41, 59),
-                panel: Color::Rgb(44, 46, 54),
-            }
-        }
-    })
-}
 
 /// An item of the transcript as last drawn: its lines, the panel behind them if any, and its height at `width`.
 struct Drawn {
@@ -392,9 +361,9 @@ fn entry_lines(
     expanded: bool,
     width: u16,
 ) -> (Vec<Line<'static>>, Option<Color>) {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     match e {
-        Entry::User(t) => (plain(t, Style::default()), Some(palette().user)),
+        Entry::User(t) => (plain(t, Style::default()), Some(theme().user)),
         Entry::Agent(t) => (render_cached(t, blocks), None),
         Entry::Thought(t) => (plain(t, dim.add_modifier(Modifier::ITALIC)), None),
         Entry::Tool { .. } => (tool_lines(e, expanded), None),
@@ -415,7 +384,7 @@ fn entry_lines(
         Entry::Banner => (banner_lines(width), None),
         Entry::Help(t) => (help_lines(t, width), None),
         Entry::Info(t) => (plain(t, dim), None),
-        Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
+        Entry::Error(t) => (plain(t, fg(theme().error)), None),
     }
 }
 
@@ -431,7 +400,7 @@ const WORDMARK: [&str; 4] = [
 /// The word, the version at its foot and the help below, each in the middle of the screen. A screen too narrow
 /// for the word gets it as plain text; a help line too long for `width` is cut short rather than wrapped.
 fn banner_lines(width: u16) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let version = env!("CARGO_PKG_VERSION");
     let width = width as usize;
@@ -463,7 +432,7 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
     }
     // A blank row keeps the help from reading as part of the word.
     lines.push(Line::default());
-    let help = cut(crate::app::START, width);
+    let help = cut(&crate::app::start_line(crate::keys::current()), width);
     let help_pad = width.saturating_sub(help.chars().count()) / 2;
     lines.push(Line::from(vec![
         Span::raw(" ".repeat(help_pad)),
@@ -474,7 +443,7 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
 
 /// The `/help` list with each row cut to `width`: a wrapped row would start its second line under the names.
 fn help_lines(text: &str, width: u16) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     clean(text)
         .lines()
         .map(|l| Line::styled(cut(l, width as usize), dim))
@@ -500,7 +469,7 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     else {
         return Vec::new();
     };
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     if let Some(change) = diff.as_ref().filter(|_| *status != ToolCallStatus::Failed) {
         let mut head = tool_head(title, *kind, *status);
         let mut note = vec![change.counts()];
@@ -580,7 +549,7 @@ const DIFF_PREVIEW_LINES: usize = 12;
 /// A change to a file under its call: each line with its number, added lines green, removed ones red.
 fn diff_lines(change: &crate::diff::Change, expanded: bool) -> Vec<Line<'static>> {
     use crate::diff::Tag;
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let width = change
         .lines
         .iter()
@@ -605,8 +574,8 @@ fn diff_lines(change: &crate::diff::Change, expanded: bool) -> Vec<Line<'static>
                 .map(|n| format!("{n:>width$} "))
                 .unwrap_or_else(|| format!("{:>width$} ", ""));
             let (mark, style) = match l.tag {
-                Tag::Added => ("+", Style::default().fg(Color::Green)),
-                Tag::Removed => ("-", Style::default().fg(Color::Red)),
+                Tag::Added => ("+", fg(theme().added)),
+                Tag::Removed => ("-", fg(theme().removed)),
                 Tag::Same => (" ", dim),
                 Tag::Gap => ("⋮", dim),
             };
@@ -640,10 +609,10 @@ fn tool_head(title: &str, kind: Option<ToolKind>, status: ToolCallStatus) -> Vec
     let title = clean(title);
     let mut head = vec![match status {
         ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-            Span::styled("◐ ", Style::default().fg(Color::Yellow))
+            Span::styled("◐ ", fg(theme().warning))
         }
-        ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
-        ToolCallStatus::Completed => Span::styled("• ", Style::default().fg(Color::Green)),
+        ToolCallStatus::Failed => Span::styled("✗ ", fg(theme().error)),
+        ToolCallStatus::Completed => Span::styled("• ", fg(theme().success)),
     }];
     if kind == Some(ToolKind::Execute) {
         head.push(Span::styled(format!("$ {title}"), bold));
@@ -670,7 +639,7 @@ fn took_label(t: std::time::Duration) -> String {
 /// Calls that only looked around, on one line: what they looked at, counted. While one runs it shows under the
 /// line; opened, each call and the thoughts between them do.
 fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let running = |e: &Entry| {
         matches!(
@@ -684,12 +653,9 @@ fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
     let busy = entries.iter().any(running);
     let mut head = vec![
         if busy {
-            Span::styled("◐ ", Style::default().fg(Color::Yellow))
+            Span::styled("◐ ", fg(theme().warning))
         } else {
-            Span::styled(
-                if open { "▾ " } else { "▸ " },
-                Style::default().fg(Color::Green),
-            )
+            Span::styled(if open { "▾ " } else { "▸ " }, fg(theme().success))
         },
         Span::styled(if busy { "Exploring" } else { "Explored" }, bold),
         Span::raw(format!(" {}", groups::exploring_counts(entries))),
@@ -761,7 +727,7 @@ fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
 /// A finished turn's work on one line: how many steps, what they did, and how long the turn ran when this TUI ran
 /// it. A click opens it.
 fn steps_lines(entries: &[Entry], open: bool, took: Option<Duration>) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let steps = entries
         .iter()
         .filter(|e| {
@@ -777,10 +743,7 @@ fn steps_lines(entries: &[Entry], open: bool, took: Option<Duration>) -> Vec<Lin
         })
         .count();
     vec![Line::from(vec![
-        Span::styled(
-            if open { "▾ " } else { "▸ " },
-            Style::default().fg(Color::Green),
-        ),
+        Span::styled(if open { "▾ " } else { "▸ " }, fg(theme().success)),
         Span::styled(
             format!("{steps} {}", if steps == 1 { "step" } else { "steps" }),
             Style::default().add_modifier(Modifier::BOLD),
@@ -819,7 +782,7 @@ fn subagent_lines(
     if children.is_empty() {
         return Vec::new();
     }
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let running = matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress);
     if !running && !expanded {
         let n = children.len();
@@ -838,9 +801,9 @@ fn subagent_lines(
     for c in &children[skip..] {
         let mark = match c.status {
             ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                Span::styled("◐ ", Style::default().fg(Color::Yellow))
+                Span::styled("◐ ", fg(theme().warning))
             }
-            ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
+            ToolCallStatus::Failed => Span::styled("✗ ", fg(theme().error)),
             ToolCallStatus::Completed => Span::styled("✓ ", dim),
         };
         lines.push(Line::from(vec![
@@ -866,7 +829,7 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     else {
         return Vec::new();
     };
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let width = width as usize;
     let mut lines = Vec::new();
@@ -893,9 +856,9 @@ fn subagent_row(e: &Entry, place: &Place, expanded: bool, width: u16) -> Vec<Lin
     let running = *status == ToolCallStatus::InProgress;
     let mark = match status {
         ToolCallStatus::Pending => Span::styled("◌ ", dim),
-        ToolCallStatus::InProgress => Span::styled("◐ ", Style::default().fg(Color::Yellow)),
-        ToolCallStatus::Failed => Span::styled("✗ ", Style::default().fg(Color::Red)),
-        ToolCallStatus::Completed => Span::styled("✓ ", Style::default().fg(Color::Green)),
+        ToolCallStatus::InProgress => Span::styled("◐ ", fg(theme().warning)),
+        ToolCallStatus::Failed => Span::styled("✗ ", fg(theme().error)),
+        ToolCallStatus::Completed => Span::styled("✓ ", fg(theme().success)),
     };
     let branch = if place.last { "└ " } else { "├ " };
 
@@ -1008,7 +971,7 @@ fn cut_line(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
 /// The messages waiting for the turn to end, one line each, the oldest first; at most three, then how many more.
 fn queued_lines(queued: &[String]) -> Vec<Line<'static>> {
     const SHOWN: usize = 3;
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let mut lines: Vec<Line> = queued
         .iter()
         .take(SHOWN)
@@ -1133,14 +1096,19 @@ pub fn draw(f: &mut Frame, app: &App) {
             *app.copied.borrow_mut() = Some(text);
         }
     }
+    let keys = crate::keys::current();
     if up > 0 && main.height > 0 {
         let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
+        let latest = match keys.label(Action::ScrollBottom) {
+            Some(k) => format!(" ↓ Jump to latest · {k} "),
+            None => " ↓ Jump to latest ".to_string(),
+        };
         f.render_widget(
             Paragraph::new(Line::styled(
                 if !matches!(app.page, Page::Transcript) {
-                    " Jump to latest · End "
+                    " Jump to latest · End ".to_string()
                 } else {
-                    " ↓ Jump to latest · Ctrl+End "
+                    latest
                 },
                 Style::default().add_modifier(Modifier::REVERSED),
             ))
@@ -1160,22 +1128,35 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Span::raw(p.title()),
                 Span::raw("?"),
             ]),
-            Line::from(Span::styled(keys, Style::default().fg(Color::DarkGray))),
+            Line::from(Span::styled(keys, fg(theme().dim))),
         ];
         f.render_widget(
             Paragraph::new(text).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Yellow)),
+                    .border_style(fg(theme().permission)),
             ),
             perm,
         );
     }
 
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     f.render_widget(Paragraph::new(waiting), queue);
     let menu = app.menu();
-    let search_hint = app.search.as_ref().map(|s| s.hint());
+    let search_hint = app
+        .search
+        .as_ref()
+        .map(|s| s.hint(keys.label(Action::HistorySearch).as_deref()));
+    // What the keys bound to them do during a turn, for those that have one.
+    let working = [
+        (Action::Send, "adds to the turn"),
+        (Action::Queue, "sends after it"),
+        (Action::Stop, "stops"),
+    ]
+    .iter()
+    .filter_map(|(a, what)| keys.label(*a).map(|k| format!(" · {k} {what}")))
+    .collect::<String>();
+    let working = format!(" working{working} ");
     let hint = if app.sub_view().is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if app.job_view().is_some() {
@@ -1187,7 +1168,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
     } else if app.busy() {
-        " working · Enter adds to the turn · Tab sends after it · Esc stops "
+        working.as_str()
     } else if app.composer.pastes.shown_in(&app.composer.input) {
         " message · paste again to expand "
     } else {
@@ -1198,9 +1179,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         .border_style(dim)
         .title(Span::styled(hint, dim));
     if let Some((note, _)) = &app.flash {
-        block = block.title(
-            Line::styled(format!(" {note} "), Style::default().fg(Color::Green)).right_aligned(),
-        );
+        block = block.title(Line::styled(format!(" {note} "), fg(theme().success)).right_aligned());
     }
     let inner = block.inner(input);
     // The rows around the cursor, when there are more than fit.
@@ -1304,7 +1283,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 /// A subagent's work in `area`: a heading row with its name and task, then its transcript, scrolled as the main
 /// one is. Returns the rows scrolled up from the bottom.
 fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubView) -> usize {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
     let title = clean(&v.title);
     let mut spans = vec![Span::styled(
@@ -1368,7 +1347,7 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
 /// A background command's output in `area`: a heading row with its id, command and how it stands, then the
 /// output's last lines, scrolled as the transcript is. Returns the rows scrolled up from the bottom.
 fn draw_job(buf: &mut Buffer, area: Rect, app: &App, v: &crate::jobs::JobView) -> usize {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
     let job = app.jobs.iter().find(|j| j.id == v.id);
     let mut spans = vec![Span::styled(
@@ -1432,7 +1411,7 @@ fn select(buf: &mut Buffer, area: Rect, a: Position, b: Position) -> String {
         let mut covered = 0;
         for x in from..to {
             let cell = &mut buf[(x, y)];
-            cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+            cell.set_style(theme().selection_style());
             if covered > 0 {
                 covered -= 1;
                 continue;
@@ -1482,8 +1461,8 @@ fn draw_menu(
         .max()
         .unwrap_or(0)
         .clamp(12, widest);
-    let p = palette();
-    let dim = Style::default().fg(Color::DarkGray);
+    let p = theme();
+    let dim = fg(theme().dim);
     let mut lines: Vec<Line<'static>> = items[first..first + shown]
         .iter()
         .enumerate()
@@ -1532,8 +1511,8 @@ fn draw_picker(
     let Some(s) = stack.last() else {
         return;
     };
-    let p = palette();
-    let dim = Style::default().fg(Color::DarkGray);
+    let p = theme();
+    let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let shown = s.shown();
     let lines = s.lines(&shown);
@@ -1626,7 +1605,7 @@ fn draw_picker(
     {
         let row = Rect::new(list.x, list.y + n as u16, list.width, 1);
         let text = match *line {
-            L::Group(i) => Line::styled(format!(" {}", s.rows[i].group), bold.fg(Color::Cyan)),
+            L::Group(i) => Line::styled(format!(" {}", s.rows[i].group), bold.fg(theme().accent)),
             L::Row(i) => {
                 let r = &s.rows[i];
                 if selected == Some(i) {
@@ -1634,7 +1613,7 @@ fn draw_picker(
                 }
                 let doomed = s.confirm.as_deref() == Some(r.id.as_str());
                 let title_style = if doomed {
-                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                    fg(theme().error).add_modifier(Modifier::BOLD)
                 } else if selected == Some(i) {
                     bold
                 } else {
@@ -1646,7 +1625,7 @@ fn draw_picker(
                 let title = cut(&r.title, width.saturating_sub(3 + detail + 2));
                 let pad = width.saturating_sub(3 + title.chars().count() + detail + 1);
                 Line::from(vec![
-                    Span::styled(mark, Style::default().fg(Color::Green)),
+                    Span::styled(mark, fg(theme().success)),
                     Span::styled(title, title_style),
                     Span::raw(" ".repeat(pad)),
                     Span::styled(r.detail.clone(), dim),
@@ -1658,10 +1637,7 @@ fn draw_picker(
 
     let last = Rect::new(inner.x + 1, inner.y + inner.height - 1, inner.width - 2, 1);
     let line = if let Some(note) = &s.note {
-        Line::styled(
-            cut(note, last.width as usize),
-            Style::default().fg(Color::Red),
-        )
+        Line::styled(cut(note, last.width as usize), fg(theme().error))
     } else if s.confirm.is_some() {
         let what = match s.kind {
             Kind::Providers => "forgets the saved key",
@@ -1670,13 +1646,10 @@ fn draw_picker(
         };
         Line::styled(
             format!("Ctrl+D again {what} · any other key keeps it"),
-            Style::default().fg(Color::Red),
+            fg(theme().error),
         )
     } else if let Some(info) = &s.info {
-        Line::styled(
-            cut(info, last.width as usize),
-            Style::default().fg(Color::Yellow),
-        )
+        Line::styled(cut(info, last.width as usize), fg(theme().warning))
     } else {
         let mut hints = s.hints();
         if shown.len() > list.height as usize {
@@ -1689,7 +1662,7 @@ fn draw_picker(
 
 /// The key field: the key as dots, never as itself, so neither the screen nor a drag-copy of it holds the key.
 fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = fg(theme().dim);
     let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
     let typed = s.secret.chars().count();
     let label = "API key  ";
@@ -1726,15 +1699,9 @@ fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
     }
     let last = Rect::new(inner.x + 1, inner.y + inner.height - 1, inner.width - 2, 1);
     let line = if let Some(note) = &s.note {
-        Line::styled(
-            cut(note, last.width as usize),
-            Style::default().fg(Color::Red),
-        )
+        Line::styled(cut(note, last.width as usize), fg(theme().error))
     } else if let Some(info) = &s.info {
-        Line::styled(
-            cut(info, last.width as usize),
-            Style::default().fg(Color::Yellow),
-        )
+        Line::styled(cut(info, last.width as usize), fg(theme().warning))
     } else {
         Line::styled(s.hints(), dim)
     };
@@ -1929,8 +1896,8 @@ mod tests {
         assert!(row(7).starts_with(&top), "{}", row(7));
         assert_eq!(row(6), "");
         // The selected row's colour reaches the panel's right edge.
-        assert_eq!(buf[(59, 14)].bg, palette().user);
-        assert_eq!(buf[(59, 13)].bg, palette().panel);
+        assert_eq!(buf[(59, 14)].bg, theme().user);
+        assert_eq!(buf[(59, 13)].bg, theme().panel);
     }
 
     #[test]
@@ -1988,7 +1955,10 @@ mod tests {
         }
         assert!(wide[3].ends_with(env!("CARGO_PKG_VERSION")));
         assert_eq!(wide[4], "");
-        assert_eq!(wide[5].trim_start(), crate::app::START);
+        assert_eq!(
+            wide[5].trim_start(),
+            crate::app::start_line(crate::keys::current())
+        );
         // In the middle: as much room on the left as on the right, to a column. The word's last row is its widest,
         // with the version; the rows start at one column, so the word stays whole.
         let left = |l: &str| l.len() - l.trim_start().len();
@@ -1998,7 +1968,12 @@ mod tests {
         }
         assert!(wide[1..4].iter().all(|l| left(l) == left(&wide[3])));
         // The start line fits an 80-column terminal whole.
-        assert!(crate::app::START.chars().count() <= 80);
+        assert!(
+            crate::app::start_line(crate::keys::current())
+                .chars()
+                .count()
+                <= 80
+        );
         // Every row of the word is as wide, so the version lines up at its foot.
         assert!(WORDMARK
             .iter()

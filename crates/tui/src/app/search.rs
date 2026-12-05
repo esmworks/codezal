@@ -1,6 +1,7 @@
 //! Ctrl+R: finding an earlier message by words in it, so one sent long ago need not be typed again or reached
-//! with ↑ one message at a time. The message found is shown in the input as the words are typed; Ctrl+R again goes to an older one, Enter keeps it to change or send, and Esc puts back
-//! what was there before.
+//! with ↑ one message at a time. The message found is shown in the input as the words are typed; Ctrl+R (or the
+//! key `historySearch` is bound to) again goes to an older one, Enter keeps it to change or send, and Esc puts
+//! back what was there before.
 
 use super::*;
 
@@ -13,15 +14,16 @@ pub struct Search {
 }
 
 impl Search {
-    /// The input's title while searching.
-    pub fn hint(&self) -> String {
+    /// The input's title while searching; `again` is the key that goes to an older message, if one does.
+    pub fn hint(&self, again: Option<&str>) -> String {
         let missing = if self.found.is_none() && !self.query.is_empty() {
             " (none)"
         } else {
             ""
         };
+        let older = again.map(|k| format!("{k} older · ")).unwrap_or_default();
         format!(
-            " search: {}{missing} · Ctrl+R older · Enter keep · Esc cancel ",
+            " search: {}{missing} · {older}Enter keep · Esc cancel ",
             self.query
         )
     }
@@ -46,7 +48,7 @@ impl App {
             return false;
         };
         match key.code {
-            KeyCode::Char('r') if ctrl => {
+            _ if crate::keys::current().is(Action::HistorySearch, key) => {
                 let older = self.composer.history.find(&search.query, search.found);
                 if older.is_some() {
                     search.found = older;
@@ -110,9 +112,11 @@ mod tests {
             before: String::new(),
         };
         assert!(s("cargo", Some(1))
-            .hint()
-            .starts_with(" search: cargo · Ctrl+R"));
-        assert!(s("zzz", None).hint().starts_with(" search: zzz (none) ·"));
-        assert!(s("", None).hint().starts_with(" search:  · "));
+            .hint(Some("Ctrl+R"))
+            .starts_with(" search: cargo · Ctrl+R older"));
+        assert!(s("zzz", None)
+            .hint(Some("Ctrl+R"))
+            .starts_with(" search: zzz (none) ·"));
+        assert!(s("", None).hint(None).starts_with(" search:  · Enter keep"));
     }
 }

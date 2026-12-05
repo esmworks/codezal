@@ -19,6 +19,7 @@ use ratatui::layout::{Position, Rect};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::keys::Action;
 use crate::stream::{Pending, FRAME};
 use crate::view::Target;
 
@@ -40,7 +41,7 @@ mod session;
 mod shell;
 mod subagents;
 
-pub use commands::START;
+pub use commands::start_line;
 use composer::Composer;
 pub use entries::{Entry, SubCall};
 pub use layers::{Page, Top};
@@ -259,6 +260,9 @@ pub async fn run(opts: Options) -> Result<()> {
     // Asked first, before anything reads the keyboard: the terminal's answers arrive with the keys, and keys typed
     // while the agent starts are kept rather than read as answers.
     let answers = crate::term::ask();
+    // Read once the terminal has said what its background is, which `auto` goes by.
+    let notices = settings(&opts.tui);
+    crate::highlight::warm();
     let started = async {
         let (client, events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
         client
@@ -344,6 +348,9 @@ pub async fn run(opts: Options) -> Result<()> {
             app.new_session().await;
         }
     }
+    for n in notices {
+        app.error(n);
+    }
 
     let typed = crate::term::typed_early();
     if !typed.is_empty() {
@@ -402,6 +409,7 @@ pub async fn run(opts: Options) -> Result<()> {
             if dirty && (urgent || due.is_none_or(|d| d <= tokio::time::Instant::now())) {
                 terminal.draw(|f| {
                     crate::view::draw(f, &app);
+                    crate::theme::current().paint_text(f.buffer_mut());
                     crate::term::fit(f.buffer_mut(), crate::term::depth());
                 })?;
                 last_draw = Some(tokio::time::Instant::now());
@@ -521,6 +529,36 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     result
+}
+
+/// Reads the config file's `tui` object and puts its theme and keys in place for the run; returns what could not
+/// be read, each a line for the transcript. A mistake there costs the setting it is in, not the start: the UI is
+/// how the config file gets fixed.
+fn settings(tui: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let none = serde_json::Map::new();
+    let o = match tui {
+        Value::Null => &none,
+        Value::Object(o) => o,
+        other => {
+            problems.push(format!(
+                "`tui` in the config file is {other}; it is an object with `theme` and `keys`"
+            ));
+            &none
+        }
+    };
+    for key in o.keys() {
+        if !matches!(key.as_str(), "theme" | "keys") {
+            problems.push(format!("`tui`: unknown setting `{key}`; use theme or keys"));
+        }
+    }
+    crate::theme::install(crate::theme::Theme::read(
+        o.get("theme"),
+        crate::theme::light_background,
+        &mut problems,
+    ));
+    crate::keys::install(crate::keys::Keymap::read(o.get("keys"), &mut problems));
+    problems
 }
 
 /// The branch checked out in the repository holding `dir`, or the short commit when none is.

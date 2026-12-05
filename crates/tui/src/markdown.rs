@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 const TAB_STOP: usize = 4;
@@ -99,10 +99,20 @@ struct Renderer {
     lists: Vec<Option<u64>>,
     quote: usize,
     in_code: bool,
+    /// The fenced code block being read, drawn once it ends.
+    code: Option<Code>,
     link: Option<String>,
     /// The last block was a paragraph, so a list that follows belongs under it.
     after_paragraph: bool,
     table: Option<Table>,
+}
+
+/// A fenced code block being read: its language as the fence names it, whether its closing fence has come, and
+/// its text.
+struct Code {
+    lang: String,
+    closed: bool,
+    text: String,
 }
 
 /// A table being read: its cells' text, drawn with borders once it ends.
@@ -114,7 +124,7 @@ struct Table {
 
 impl Table {
     fn lines(self) -> Vec<Line<'static>> {
-        let border = Style::default().fg(Color::DarkGray);
+        let border = crate::theme::fg(crate::theme::current().dim);
         let cols = self.rows.iter().map(Vec::len).max().unwrap_or(0);
         let width = |c: &[Span<'_>]| c.iter().map(Span::width).sum::<usize>();
         let widths: Vec<usize> = (0..cols)
@@ -189,11 +199,38 @@ impl Renderer {
         if self.quote > 0 {
             spans.push(Span::styled(
                 "│ ".repeat(self.quote),
-                Style::default().fg(Color::DarkGray),
+                crate::theme::fg(crate::theme::current().dim),
             ));
         }
         spans.append(&mut self.spans);
         self.lines.push(Line::from(spans));
+    }
+
+    /// The lines of a fenced code block, indented: coloured by its language once its closing fence has come, and
+    /// before that, or in a language without colours, in the plain code colour. A block still arriving is not
+    /// coloured, as colouring it again for every piece that arrives would take ever longer; once closed it is
+    /// coloured once and kept with the rest of its answer.
+    fn code_lines(&mut self, c: Code, plain: Style, theme: &str) {
+        let coloured = if c.closed {
+            crate::highlight::highlight(&c.lang, &c.text, theme)
+        } else {
+            None
+        };
+        match coloured {
+            Some(lines) => {
+                for spans in lines {
+                    self.spans.push(Span::raw("  "));
+                    self.spans.extend(spans);
+                    self.flush();
+                }
+            }
+            None => {
+                for l in c.text.lines() {
+                    self.text(&format!("  {l}"), plain);
+                    self.flush();
+                }
+            }
+        }
     }
 
     /// Ends the current block with one empty line, unless one is already there.
@@ -217,26 +254,30 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         lists: Vec::new(),
         quote: 0,
         in_code: false,
+        code: None,
         link: None,
         after_paragraph: false,
         table: None,
     };
-    let code = Style::default().fg(Color::Yellow);
-    let dim = Style::default().fg(Color::DarkGray);
-    for ev in Parser::new_ext(text, OPTIONS) {
+    let theme = crate::theme::current();
+    let code = crate::theme::fg(theme.code);
+    let dim = crate::theme::fg(theme.dim);
+    let accent = theme.accent;
+    let link = theme.link;
+    for (ev, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         let after_paragraph = std::mem::take(&mut r.after_paragraph);
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Heading { .. } => {
                     r.flush();
-                    r.push_style(|s| s.add_modifier(Modifier::BOLD).fg(Color::Cyan));
+                    r.push_style(|s| s.add_modifier(Modifier::BOLD).fg(accent));
                 }
                 Tag::Strong => r.push_style(|s| s.add_modifier(Modifier::BOLD)),
                 Tag::Emphasis => r.push_style(|s| s.add_modifier(Modifier::ITALIC)),
                 Tag::Strikethrough => r.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT)),
                 Tag::Link { dest_url, .. } => {
                     r.link = Some(dest_url.to_string());
-                    r.push_style(|s| s.fg(Color::Blue).add_modifier(Modifier::UNDERLINED));
+                    r.push_style(|s| s.fg(link).add_modifier(Modifier::UNDERLINED));
                 }
                 Tag::CodeBlock(kind) => {
                     r.flush();
@@ -245,6 +286,11 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                         if !lang.is_empty() {
                             r.lines.push(Line::styled(format!("  {lang}"), dim));
                         }
+                        r.code = Some(Code {
+                            lang: lang.to_string(),
+                            closed: fence_closed(&text[range]),
+                            text: String::new(),
+                        });
                     }
                 }
                 Tag::List(start) => {
@@ -308,6 +354,9 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                 }
                 TagEnd::CodeBlock => {
                     r.in_code = false;
+                    if let Some(c) = r.code.take() {
+                        r.code_lines(c, code, &theme.code_theme);
+                    }
                     r.gap();
                 }
                 TagEnd::Item => r.flush(),
@@ -344,6 +393,10 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                 _ => {}
             },
             Event::Text(t) if r.in_code => {
+                if let Some(c) = &mut r.code {
+                    c.text.push_str(&t);
+                    continue;
+                }
                 for l in t.lines() {
                     r.text(&format!("  {l}"), code);
                     r.flush();
@@ -379,6 +432,25 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         r.lines.pop();
     }
     r.lines
+}
+
+/// Whether the source of a fenced code block ends with its closing fence: a line of at least as many of the
+/// opening fence's characters. Without one the block is still arriving, or the answer ended inside it.
+fn fence_closed(source: &str) -> bool {
+    let mut lines = source
+        .trim_end_matches(['\n', '\r'])
+        .lines()
+        .map(|l| l.trim_start_matches([' ', '>', '\t']).trim_end());
+    let Some(open) = lines.next() else {
+        return false;
+    };
+    let Some(c) = open.chars().next().filter(|c| *c == '`' || *c == '~') else {
+        return false;
+    };
+    let n = open.chars().take_while(|&x| x == c).count();
+    lines
+        .next_back()
+        .is_some_and(|l| l.len() >= n && l.chars().all(|x| x == c))
 }
 
 /// Drops the last line of an open fenced code block when it is the start of the closing fence (a backtick or two
@@ -615,6 +687,60 @@ mod tests {
         );
     }
 
+    /// The foreground colours of the spans of `lines` after their indent.
+    fn colours(lines: &[Line<'_>]) -> std::collections::HashSet<Option<ratatui::style::Color>> {
+        lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .filter(|s| !s.content.trim().is_empty())
+            .map(|s| s.style.fg)
+            .collect()
+    }
+
+    #[test]
+    fn a_closed_code_block_is_coloured_by_its_language_with_its_text_unchanged() {
+        let source = "```rust\nfn main() {\n    let x = \"hi\"; // note\n\n}\n```";
+        let lines = render(source);
+        assert_eq!(
+            texts(&lines),
+            [
+                "  rust",
+                "  fn main() {",
+                "      let x = \"hi\"; // note",
+                "  ",
+                "  }"
+            ]
+        );
+        assert!(colours(&lines[1..]).len() > 1, "{lines:?}");
+        // Inside a quote and a list the text is what a block that is not coloured has.
+        let quoted = render("> ```py\n> x = 1\n> ```\n\n- item\n\n  ```sh\n  ls -l\n  ```");
+        assert_eq!(
+            texts(&quoted),
+            ["  py", "│   x = 1", "", "• item", "  sh", "  ls -l"]
+        );
+    }
+
+    #[test]
+    fn code_in_an_unknown_language_or_still_arriving_keeps_the_plain_code_colour() {
+        let plain = Some(crate::theme::current().code);
+        let unknown = render("```nosuchlanguage\nfn main() {}\nlet x = 1;\n```");
+        assert_eq!(colours(&unknown[1..]), [plain].into());
+        let open = render("```rust\nfn main() {}\nlet x = 1;");
+        assert_eq!(texts(&open), ["  rust", "  fn main() {}", "  let x = 1;"]);
+        assert_eq!(colours(&open[1..]), [plain].into());
+        let bare = render("```\nfn main() {}\n```");
+        assert_eq!(colours(&bare), [plain].into());
+    }
+
+    #[test]
+    fn only_a_fence_as_long_as_the_opening_one_closes_a_block() {
+        assert!(fence_closed("```rust\nx\n```\n"));
+        assert!(fence_closed("> ~~~~\n> x\n> ~~~~~"));
+        assert!(!fence_closed("````\nx\n```"));
+        assert!(!fence_closed("```rust\nx"));
+        assert!(!fence_closed("```"));
+    }
+
     #[test]
     fn a_partial_closing_fence_is_not_shown() {
         assert_eq!(
@@ -640,6 +766,7 @@ mod tests {
             "```\nopen code\n``",
             "<div>\nhi\n</div>\n\nafter\n\n<!-- note -->\n- item",
             "intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend",
+            "Code:\n\n```rust\nfn a() -> u8 { 1 }\n```\n\nafter",
         ];
         for s in samples {
             let mut cache = Blocks::default();
@@ -649,7 +776,7 @@ mod tests {
 
         // An answer arriving a few characters at a time draws like the whole at every step.
         let answer =
-            samples[..4].join("\n\n") + "\n\nSteps:\n1. a\n2. b\n\nTitle\n===\n\n```\ncode\n```\n";
+            samples[..4].join("\n\n") + "\n\nSteps:\n1. a\n2. b\n\nTitle\n===\n\n```\ncode\n```\n\n```rust\nlet x = 1;\n```\n";
         let mut cache = Blocks::default();
         let chars: Vec<char> = answer.chars().collect();
         for n in (1..=chars.len()).step_by(3).chain([chars.len()]) {
