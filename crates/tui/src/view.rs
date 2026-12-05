@@ -1275,10 +1275,19 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(jobs) = crate::jobs::status_label(&app.jobs) {
         left.push(format!("{jobs} · /jobs"));
     }
-    let right: Vec<&str> = [crate::app::model_label(&app.model), app.mode.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    // The thinking level is shown once it is set, next to the model it applies to.
+    let thinking = match app.thinking.as_str() {
+        "" | "default" => String::new(),
+        level => format!("thinking {level}"),
+    };
+    let right: Vec<&str> = [
+        crate::app::model_label(&app.model),
+        thinking.as_str(),
+        app.mode.as_str(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
     f.render_widget(
         Paragraph::new(Line::styled(left.join(" · "), dim)),
         second_line,

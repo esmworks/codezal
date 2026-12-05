@@ -88,7 +88,11 @@ finds, opens or deletes an earlier session; `/model` chooses a model from every 
 (or `/providers`) connects another one by its API key. `/new`, `/mode` and `/help` do what they say; Shift+Tab
 goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below); `/branch` and
-`/branches` open and switch between branches of the conversation (see Branches below). Answers are drawn as
+`/branches` open and switch between branches of the conversation (see Branches below). `/thinking` sets how hard
+the model thinks in this session (shown next to the model once set); `/rename <title>` names the session as
+`/sessions` lists it; `/copy` puts the last answer on the clipboard; `/export` saves the conversation as Markdown,
+with each edit's change and each command's output, to a new `codezal-<title>.md` in the working folder or to the
+file named after it. Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it; an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
@@ -383,7 +387,8 @@ methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `
 put back); the last two replay the history as `session/update`s before they answer. `_codezal/session/fork`
 (`{sessionId, index}` → `{sessionId, text}`) starts a branch with the conversation before that message, for the
 client to open with `session/load`; `session/list` names the session a branch came from in
-`_meta.codezal.branchOf`. A `subagent` tool call carries
+`_meta.codezal.branchOf`. `_codezal/session/rename` (`{sessionId, title}`) gives a session a title in place of
+the one taken from its first message, and says so in a `session_info_update`. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

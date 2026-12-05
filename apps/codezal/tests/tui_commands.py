@@ -1,0 +1,186 @@
+"""Session commands of the terminal UI, in a pseudo-terminal: /thinking lists the levels and shows the one picked,
+/thinking <level> sets it, /rename names the session where /sessions lists it, /export writes the conversation as
+Markdown next to the work, and /copy takes the last answer. The provider is played here: it echoes the last
+message.
+
+Usage: tui_commands.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the
+first that fails.
+"""
+
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+EXE, SCRATCH = sys.argv[1], sys.argv[2]
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        last = body["messages"][-1]["content"]
+        if isinstance(last, list):
+            last = " ".join(p.get("text", "") for p in last if isinstance(p, dict))
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for chunk in (
+            {"choices": [{"index": 0, "delta": {"content": f"echo {last}"}, "finish_reason": None}]},
+            {
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+            },
+        ):
+            self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+home, work = os.path.join(SCRATCH, "home"), os.path.join(SCRATCH, "work")
+os.makedirs(os.path.join(home, ".codezal"))
+os.makedirs(work)
+subprocess.run(["git", "init", "-q", work], check=True)
+with open(os.path.join(home, ".codezal", "config.json"), "w") as f:
+    json.dump(
+        {
+            "model": "m",
+            "defaultMode": "full-access",
+            "provider": {
+                "apiType": "openai",
+                "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+                "apiKeyEnv": "FAKE_KEY",
+            },
+        },
+        f,
+    )
+# The clipboard commands are stand-ins that keep what they are given, so the test leaves your clipboard alone.
+bin_dir, clip = os.path.join(SCRATCH, "bin"), os.path.join(SCRATCH, "clip.txt")
+os.makedirs(bin_dir)
+for name in ("pbcopy", "xclip", "xsel", "wl-copy"):
+    path = os.path.join(bin_dir, name)
+    with open(path, "w") as f:
+        f.write(f"#!/bin/sh\ncat > '{clip}'\n")
+    os.chmod(path, 0o755)
+env = {
+    "PATH": bin_dir + os.pathsep + os.environ["PATH"],
+    "HOME": home,
+    "CODEZAL_HOME": os.path.join(home, ".codezal"),
+    "FAKE_KEY": "k",
+    "TERM": "xterm-256color",
+    "LANG": "C.UTF-8",
+}
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(work)
+    os.execve(EXE, [EXE], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+out = b""
+
+
+def pump(seconds):
+    global out
+    end = time.time() + seconds
+    while time.time() < end:
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        if ready:
+            try:
+                out += os.read(fd, 65536)
+            except OSError:
+                return
+
+
+def text(since):
+    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", out[since:]).decode("utf-8", "replace")
+    return re.sub(r"\s+", "", plain)
+
+
+def wait_for(needle, since, seconds=10):
+    """Whether `needle` (spaces ignored) is drawn after byte `since` within `seconds`."""
+    end = time.time() + seconds
+    while True:
+        if re.sub(r"\s+", "", needle) in text(since):
+            return True
+        if time.time() > end:
+            return False
+        pump(0.1)
+
+
+def send(keys, settle=0.3):
+    os.write(fd, keys.encode())
+    pump(settle)
+
+
+def read(name):
+    path = os.path.join(work, name)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return f.read().strip()
+
+
+def check(name, ok):
+    print(f"{name}: {'ok' if ok else 'NO'}", flush=True)
+    if not ok:
+        os.kill(pid, 9)
+        sys.exit(1)
+
+
+ESC, ENTER, UP, DOWN = "\x1b", "\r", "\x1b[A", "\x1b[B"
+
+pump(1.5)
+mark = len(out)
+send("hello there" + ENTER)
+check("a turn ran", wait_for("echo hello there", mark))
+
+mark = len(out)
+send("/thinking" + ENTER)
+check("/thinking lists the levels", wait_for("careful reasoning", mark))
+mark = len(out)
+send("high", 0.2)
+send(ENTER, 0.8)
+check("the level picked is set", wait_for("thinking: high", mark))
+check("and shown by the model", wait_for("thinking high", mark))
+mark = len(out)
+send("/thinking max" + ENTER, 0.8)
+check("/thinking <level> sets it", wait_for("thinking: max", mark))
+mark = len(out)
+send("/thinking hard" + ENTER, 0.8)
+check("an unknown level is refused", wait_for("unknown thinking level hard", mark))
+
+mark = len(out)
+send("/rename  The   parser  work " + ENTER, 0.8)
+check("/rename names the session", wait_for("session named: The parser work", mark))
+mark = len(out)
+send("/sessions" + ENTER, 1.0)
+check("the list shows the name", wait_for("The parser work", mark))
+send(ESC, 0.5)
+
+mark = len(out)
+send("/export" + ENTER, 0.8)
+check("/export says where", wait_for("saved to", mark))
+md = read("codezal-the-parser-work.md")
+check("the file holds the conversation", md is not None and "## You" in md and "echo hello there" in md)
+
+mark = len(out)
+send("/copy" + ENTER, 0.8)
+check("/copy takes the last answer", wait_for("copied 16 chars", mark))
+check("the clipboard holds it", os.path.exists(clip) and open(clip).read() == "echo hello there")
+
+send("\x04", 2)
+_, status = os.waitpid(pid, 0)
+print("exit status", os.waitstatus_to_exitcode(status))

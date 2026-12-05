@@ -21,6 +21,11 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("model", None, "choose the model; or /model <name>"),
     ("providers", None, "connect a provider or forget its key"),
     ("mode", None, "ask before tools run, or not; or /mode <id>"),
+    (
+        "thinking",
+        None,
+        "how hard the model thinks; or /thinking <level>",
+    ),
     ("agents", None, "see the work of a subagent of this session"),
     (
         "jobs",
@@ -38,6 +43,13 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         "branches",
         None,
         "switch to another branch of this conversation",
+    ),
+    ("rename", Some("<title>"), "give this session a title"),
+    ("copy", None, "copy the last answer"),
+    (
+        "export",
+        None,
+        "save the conversation as Markdown; or /export <file>",
     ),
     ("help", None, "keys and commands"),
     ("quit", None, "leave codezal"),

@@ -12,6 +12,8 @@ pub enum Kind {
     Model,
     /// The agent's modes: whether tools ask before they run.
     Mode,
+    /// How hard the model thinks.
+    Thinking,
     /// The session's subagents, to open one's work.
     Agents,
     /// The commands the session runs in the background, to see one's output or stop it.
@@ -357,7 +359,7 @@ impl Screen {
     pub fn hints(&self) -> String {
         match self.kind {
             Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
-            Kind::Mode => "↑↓ choose · Enter use · Esc back".into(),
+            Kind::Mode | Kind::Thinking => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Agents => "↑↓ choose · Enter see its work · Esc back".into(),
             Kind::Jobs => "↑↓ choose · Enter see its output · Ctrl+D stop · Esc back".into(),
             Kind::Providers => {

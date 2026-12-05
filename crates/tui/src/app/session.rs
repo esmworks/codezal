@@ -50,6 +50,25 @@ impl App {
         }
         if let Some(opts) = v.get("configOptions").and_then(Value::as_array) {
             for o in opts {
+                if o.get("id").and_then(Value::as_str) == Some("thinking") {
+                    if let Some(t) = o.get("currentValue").and_then(Value::as_str) {
+                        self.thinking = t.into();
+                    }
+                    if let Some(list) = o.get("options").and_then(Value::as_array) {
+                        self.thinkings = list
+                            .iter()
+                            .filter_map(|l| {
+                                let value = l.get("value")?.as_str()?.to_string();
+                                let name = l
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&value)
+                                    .to_string();
+                                Some((value, name))
+                            })
+                            .collect();
+                    }
+                }
                 if o.get("id").and_then(Value::as_str) == Some("model") {
                     if let Some(m) = o.get("currentValue").and_then(Value::as_str) {
                         self.model = m.into();
@@ -134,22 +153,93 @@ impl App {
     }
 
     pub(super) async fn set_model(&mut self, model: String) {
+        if self.set_option("model", &model).await {
+            self.info(format!("model: {}", model_label(&self.model)));
+        }
+    }
+
+    pub(super) async fn rename(&mut self, title: String) {
+        if title.is_empty() {
+            self.error("usage: /rename <title>");
+            return;
+        }
         let Some(sid) = self.session.clone() else {
+            self.error("no session to name");
             return;
         };
         match self
             .client
             .request(
+                method::SESSION_RENAME,
+                json!({"sessionId": sid, "title": title}),
+            )
+            .await
+        {
+            Ok(_) => {
+                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                self.info(format!("session named: {title}"));
+                self.title = Some(title);
+            }
+            Err(e) => self.error(error_text(&e)),
+        }
+    }
+
+    /// Writes the conversation as Markdown to `path` (from the working folder), or to a new file named after the
+    /// session there.
+    pub(super) fn export(&mut self, path: &str) {
+        let title = self
+            .title
+            .clone()
+            .unwrap_or_else(|| "Codezal session".into());
+        let dir = std::path::Path::new(&self.cwd);
+        let target = if path.is_empty() {
+            crate::export::default_path(dir, &title)
+        } else {
+            dir.join(path)
+        };
+        let text = crate::export::markdown(&self.entries, &title);
+        match std::fs::write(&target, text) {
+            Ok(()) => self.info(format!("saved to {}", target.display())),
+            Err(e) => self.error(format!("cannot write {}: {e}", target.display())),
+        }
+    }
+
+    /// Sets how hard the model thinks in this session; `default` leaves it to the config or the model.
+    pub(super) async fn set_thinking(&mut self, level: String) {
+        if !self.thinkings.is_empty() && !self.thinkings.iter().any(|(v, _)| *v == level) {
+            let levels: Vec<&str> = self.thinkings.iter().map(|(v, _)| v.as_str()).collect();
+            self.error(format!(
+                "unknown thinking level {level}; use {}",
+                levels.join(", ")
+            ));
+            return;
+        }
+        if self.set_option("thinking", &level).await {
+            self.info(format!("thinking: {}", self.thinking));
+        }
+    }
+
+    /// Sets one of the agent's session options, and takes the state it answers with.
+    async fn set_option(&mut self, id: &str, value: &str) -> bool {
+        let Some(sid) = self.session.clone() else {
+            return false;
+        };
+        match self
+            .client
+            .request(
                 method::SESSION_SET_CONFIG_OPTION,
-                json!({"sessionId": sid, "configId": "model", "value": model}),
+                json!({"sessionId": sid, "configId": id, "value": value}),
             )
             .await
         {
             Ok(v) => {
                 self.apply_state(&v);
-                self.info(format!("model: {}", model_label(&self.model)));
+                true
             }
-            Err(e) => self.error(error_text(&e)),
+            Err(e) => {
+                self.error(error_text(&e));
+                false
+            }
         }
     }
 

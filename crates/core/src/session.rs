@@ -1112,6 +1112,36 @@ impl Session {
         Ok(())
     }
 
+    /// Gives the session a title of the user's choosing, in place of the one taken from its first message.
+    pub async fn rename(
+        &self,
+        eng: &Engine,
+        client: &Arc<dyn Client>,
+        title: &str,
+    ) -> Result<(), RpcError> {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            return Err(RpcError::invalid_params("a title needs some text"));
+        }
+        eng.store
+            .append(
+                &self.id,
+                &[Record::Title {
+                    title: title.clone(),
+                }],
+            )
+            .map_err(|e| RpcError::internal(format!("{e:#}")))?;
+        self.state.lock().await.title = Some(title.clone());
+        self.notify(
+            client,
+            SessionUpdate::SessionInfoUpdate {
+                title: Some(title),
+                updated_at: Some(chrono::Utc::now().to_rfc3339()),
+            },
+        );
+        Ok(())
+    }
+
     async fn set_title_from(&self, eng: &Engine, client: &Arc<dyn Client>, parts: &[Part]) {
         let mut st = self.state.lock().await;
         if st.title.is_some() {

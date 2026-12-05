@@ -80,6 +80,19 @@ pub(super) fn branch_rows(
 }
 
 /// The rows of the mode list: each mode's name, with what it does beside it, and `current` marked.
+/// What a thinking level does, under its name.
+fn thinking_detail(level: &str) -> &'static str {
+    match level {
+        "default" => "as the config says, or as the model does by default",
+        "low" => "quick answers, little reasoning",
+        "medium" => "some reasoning",
+        "high" => "careful reasoning",
+        "xhigh" => "more than high, where the model has it",
+        "max" => "as much as the model can",
+        _ => "",
+    }
+}
+
 pub(super) fn mode_rows(
     modes: &[(String, String, String)],
     current: &str,
@@ -281,6 +294,29 @@ impl App {
         }
         self.picker
             .push(crate::picker::Screen::key_field(id, &name, prompt));
+    }
+
+    /// The thinking levels the agent offers, the one in use marked and chosen.
+    pub(super) fn open_thinking(&mut self) {
+        if self.thinkings.is_empty() {
+            self.error("the agent offers no thinking levels to choose from");
+            return;
+        }
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Thinking, "Thinking");
+        screen.set_rows(
+            self.thinkings
+                .iter()
+                .map(|(value, name)| crate::picker::Row {
+                    id: value.clone(),
+                    title: name.clone(),
+                    detail: thinking_detail(value).into(),
+                    group: String::new(),
+                    current: *value == self.thinking,
+                    deletable: false,
+                })
+                .collect(),
+        );
+        self.picker.push(screen);
     }
 
     /// The list of the agent's modes, the one on marked and chosen.
@@ -546,6 +582,12 @@ impl App {
                     self.picker.clear();
                     if id != self.mode {
                         self.set_mode(id).await;
+                    }
+                }
+                Kind::Thinking => {
+                    self.picker.clear();
+                    if id != self.thinking {
+                        self.set_thinking(id).await;
                     }
                 }
                 Kind::Agents => {

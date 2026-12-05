@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use codezal_protocol::{
     method, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
-    McpServer, Message, NewSessionRequest, PromptRequest, RequestPermissionRequest,
+    McpServer, Message, NewSessionRequest, PromptRequest, RenameParams, RequestPermissionRequest,
     RequestPermissionResponse, RewindParams, RpcError, SessionIdParams, SessionInfo,
     SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest, SetProviderRequest,
     SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
@@ -474,6 +474,12 @@ async fn handle(
             let s = session(engine, &p.session_id)?;
             let f = s.fork(engine, p.index).await?;
             Ok(json!({ "sessionId": f.id, "text": f.text }))
+        }
+        method::SESSION_RENAME => {
+            let p: RenameParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            s.rename(engine, &client, &p.title).await?;
+            Ok(json!({}))
         }
         method::SESSION_REDO => {
             let p: SessionIdParams = parse(params)?;

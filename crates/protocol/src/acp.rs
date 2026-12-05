@@ -34,6 +34,9 @@ pub mod method {
     /// message, for the client to open with `session/load`. The session branched from stays as it was, and no
     /// file is changed. `session/list` names the session a branch came from in `_meta.codezal.branchOf`.
     pub const SESSION_FORK: &str = "_codezal/session/fork";
+    /// Naming a session, Codezal's own: `{sessionId, title}` gives it that title in place of the one taken from
+    /// its first message, said to the client as a `session_info_update`.
+    pub const SESSION_RENAME: &str = "_codezal/session/rename";
     /// Connecting providers from a client, Codezal's own beside `providers/*`, which carry a whole configuration:
     /// the providers Codezal can reach, taking a key typed into the client and checking it before it is kept,
     /// forgetting a key, and the models of the providers reached.
@@ -437,6 +440,14 @@ pub struct ForkParams {
     pub session_id: String,
     /// The message's place in the history, as the checkpoints give it.
     pub index: usize,
+}
+
+/// Parameters of [`method::SESSION_RENAME`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameParams {
+    pub session_id: String,
+    pub title: String,
 }
 
 /// Parameters of [`method::SESSION_REWIND`].

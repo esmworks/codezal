@@ -208,6 +208,11 @@ pub struct App {
     /// The mode the session was in before plan mode, offered first for carrying the plan out.
     before_plan: Option<String>,
     pub model: String,
+    /// How hard the model thinks in this session, as the agent's `thinking` option says; `default` leaves it to
+    /// the config or the model.
+    pub thinking: String,
+    /// The thinking levels the agent offers: the value to send and the name to show.
+    thinkings: Vec<(String, String)>,
     pub context: Option<(u64, u64)>,
     /// What the session has cost so far, as the agent reports it; none while no model with a known price was used.
     pub cost: Option<codezal_protocol::Cost>,
@@ -297,6 +302,8 @@ pub async fn run(opts: Options) -> Result<()> {
         before_plan: None,
         modes: Vec::new(),
         model: opts.model.clone().unwrap_or_default(),
+        thinking: String::new(),
+        thinkings: Vec::new(),
         context: None,
         cost: None,
         selection: None,

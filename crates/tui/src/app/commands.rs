@@ -93,7 +93,12 @@ impl App {
             }
             return;
         }
-        if self.busy() && !matches!(cmd, "/help" | "/agents" | "/jobs" | "/quit" | "/exit") {
+        if self.busy()
+            && !matches!(
+                cmd,
+                "/help" | "/agents" | "/jobs" | "/copy" | "/export" | "/quit" | "/exit"
+            )
+        {
             self.error("a turn is running; stop it with Esc first");
             return;
         }
@@ -132,7 +137,21 @@ impl App {
                 }
                 self.load(arg);
             }
+            "/rename" => self.rename(arg).await,
+            "/copy" => {
+                let last = self.entries.iter().rev().find_map(|e| match e {
+                    Entry::Agent(t) if !t.trim().is_empty() => Some(t.trim().to_string()),
+                    _ => None,
+                });
+                match last {
+                    Some(text) => self.copy(&text),
+                    None => self.error("no answer to copy yet"),
+                }
+            }
+            "/export" => self.export(&arg),
             "/mode" if arg.is_empty() => self.open_modes(),
+            "/thinking" if arg.is_empty() => self.open_thinking(),
+            "/thinking" => self.set_thinking(arg.to_lowercase()).await,
             "/agents" => self.open_agents(),
             "/jobs" => self.open_jobs(),
             "/mode" => self.set_mode(arg).await,
