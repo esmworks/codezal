@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "codezal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "codezal-protocol",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-exec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-providers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",

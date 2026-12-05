@@ -9,7 +9,7 @@ A coding agent for the terminal, **written in Rust**. It runs on your machine, w
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
 terminal interface.
 
-Status: early; 0.2.0 is the latest release. The agent, its ACP server, the terminal UI and `codezal exec` work and
+Status: early; 0.3.0 is the latest release. The agent, its ACP server, the terminal UI and `codezal exec` work and
 are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
