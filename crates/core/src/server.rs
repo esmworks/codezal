@@ -875,7 +875,7 @@ async fn connect_mcp(
             Ok(Err(e)) => Err(format!(
                 "MCP server `{}` is not available: {}",
                 server.name(),
-                mcp_failure(&e)
+                mcp_failure(server.name(), &e)
             )),
             Err(_) => Err(format!(
                 "MCP server `{}` did not start within {} seconds",
@@ -960,10 +960,12 @@ async fn connect_mcp(
 }
 
 /// Why a server could not be used, with what to do when it asked to be signed in to.
-fn mcp_failure(e: &anyhow::Error) -> String {
+fn mcp_failure(name: &str, e: &anyhow::Error) -> String {
     let text = format!("{e:#}");
     if text.contains("HTTP 401") || text.contains("HTTP 403") {
-        format!("{text}. It wants you signed in: give its key in `headers`, or sign in with `codezal mcp login`")
+        format!(
+            "{text}. It wants you signed in: give its key in `headers`, or sign in with `codezal mcp login {name}`"
+        )
     } else {
         text
     }

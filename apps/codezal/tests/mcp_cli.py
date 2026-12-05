@@ -117,7 +117,8 @@ for d in (codezal_home, user_home, project, os.path.join(project, ".git"), bin_d
 for opener in ("open", "xdg-open"):
     path = os.path.join(bin_dir, opener)
     with open(path, "w") as f:
-        f.write(f"#!/bin/sh\nexec '{sys.executable}' -c 'import sys, urllib.request; "
+        f.write(f"#!/bin/sh\necho \"$1\" >> '{os.path.join(SCRATCH, 'opened')}'\n"
+                f"exec '{sys.executable}' -c 'import sys, urllib.request; "
                 f"urllib.request.urlopen(sys.argv[1]).read()' \"$1\" >/dev/null 2>&1 &\n")
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
 config = {"model": "m", "defaultMode": "full-access",
@@ -157,6 +158,8 @@ out = cli("login", "kb", ok=False)
 check("is a program" in out, out)
 out = cli("login", "secure")
 check("Signed in to `secure`" in out, out)
+opened = open(os.path.join(SCRATCH, "opened")).read().split()
+check(len(opened) == 1 and opened[0].startswith(base + "/auth/authorize?"), f"opened {opened}")
 check(STATE["registered"]["redirect_uris"][0].startswith("http://127.0.0.1:"), STATE["registered"])
 check(STATE["resource"] == [base + "/mcp", base + "/mcp"], STATE["resource"])
 auth_file = os.path.join(codezal_home, "mcp-auth.json")

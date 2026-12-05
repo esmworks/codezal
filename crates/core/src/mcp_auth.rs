@@ -328,7 +328,7 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
     }
     let field = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).map(str::to_string);
     let origin = Url::parse(&issuer)?.origin().ascii_serialization();
-    Ok(match meta {
+    let found = match meta {
         Some(m) => {
             if let Some(methods) = m
                 .get("code_challenge_methods_supported")
@@ -356,7 +356,29 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
             scope,
             resource,
         },
+    };
+    Ok(Found {
+        authorization: checked(&found.authorization, "authorization endpoint")?,
+        token: checked(&found.token, "token endpoint")?,
+        registration: found
+            .registration
+            .map(|r| checked(&r, "registration endpoint"))
+            .transpose()?,
+        ..found
     })
+}
+
+/// Refuses an endpoint a server's metadata names that is not `https` (or `http` on this machine): the sign-in
+/// address is opened in the browser, where another scheme (`file:`, an app's own) would start something else, and
+/// tokens are not sent in the clear.
+fn checked(url: &str, what: &str) -> Result<String> {
+    let u = Url::parse(url).with_context(|| format!("the {what} `{url}` is not a URL"))?;
+    let local = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    match u.scheme() {
+        "https" => Ok(url.to_string()),
+        "http" if local => Ok(url.to_string()),
+        _ => bail!("the {what} `{url}` is not an https address; codezal does not use it"),
+    }
 }
 
 fn random(bytes: usize) -> Result<String> {
@@ -623,6 +645,22 @@ mod tests {
         let a = random(48).unwrap();
         assert_eq!(a.len(), 64);
         assert_ne!(a, random(48).unwrap());
+    }
+
+    #[test]
+    fn only_https_endpoints_are_used() {
+        assert!(checked("https://a.example/authorize", "x").is_ok());
+        assert!(checked("http://127.0.0.1:8080/token", "x").is_ok());
+        assert!(checked("http://localhost/token", "x").is_ok());
+        for bad in [
+            "http://a.example/authorize",
+            "file:///Applications/Calculator.app",
+            "x-app://open",
+            "javascript:alert(1)",
+            "http://127.0.0.1.evil.example/",
+        ] {
+            assert!(checked(bad, "x").is_err(), "{bad}");
+        }
     }
 
     #[test]

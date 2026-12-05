@@ -1342,6 +1342,10 @@ impl Session {
         parts: &mut [Part],
         cancel: &CancellationToken,
     ) -> Result<(), RpcError> {
+        // A subagent's task comes from a model, not from the person, and is taken as it is written.
+        if self.parent.is_some() {
+            return Ok(());
+        }
         let Some(Part::Text { text }) = parts.first_mut() else {
             return Ok(());
         };
