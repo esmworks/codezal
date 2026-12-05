@@ -1821,6 +1821,14 @@ impl Session {
         always: Option<String>,
         cancel: &CancellationToken,
     ) -> Permission {
+        // The change an edit would make, so the question shows what is allowed.
+        let content = tool.preview(args, &self.cwd).await.map(|d| {
+            vec![ToolCallContent::Diff {
+                path: d.path,
+                old_text: d.old_text,
+                new_text: d.new_text,
+            }]
+        });
         let req = RequestPermissionRequest {
             session_id: self.id.clone(),
             tool_call: ToolCallUpdate {
@@ -1828,6 +1836,7 @@ impl Session {
                 title: Some(tool.title(args)),
                 kind: Some(tool.kind()),
                 status: Some(ToolCallStatus::Pending),
+                content,
                 locations: Some(tool.locations(args, &self.cwd)).filter(|l| !l.is_empty()),
                 raw_input: Some(args.clone()),
                 ..Default::default()

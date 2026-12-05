@@ -137,6 +137,11 @@ pub trait Tool: Send + Sync {
     fn removals(&self, _args: &Value) -> removal::Removals {
         removal::Removals::default()
     }
+    /// The change this call would make to a file, worked out without making it, so the user asked to allow it
+    /// sees what they allow. `None` when the call changes no file or the change cannot be known before it runs.
+    async fn preview(&self, _args: &Value, _cwd: &Path) -> Option<FileDiff> {
+        None
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput;
 }
 

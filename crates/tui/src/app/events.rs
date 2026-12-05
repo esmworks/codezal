@@ -89,6 +89,14 @@ impl App {
             }
             Event::Permission { request, reply } => {
                 if Some(&request.session_id) == self.session.as_ref() {
+                    // The change it asks to make is shown on the call, above the question.
+                    if let Some(change) = update_diff(&request.tool_call) {
+                        if let Some(Entry::Tool { diff, .. }) =
+                            self.tool_mut(&request.tool_call.tool_call_id)
+                        {
+                            *diff = Some(change);
+                        }
+                    }
                     self.permission = Some(Permission { request, reply });
                 } else {
                     drop(reply);
@@ -162,10 +170,12 @@ impl App {
                             subagent,
                             sub_session,
                             started: None,
+                            diff: None,
                         })
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
                         let text = update_text(&u);
+                        let change = update_diff(&u);
                         let (_, named) = subagent_meta(u.meta.as_ref());
                         let finished = matches!(
                             u.status,
@@ -184,9 +194,13 @@ impl App {
                             sub_session,
                             subagent,
                             started: began,
+                            diff,
                             ..
                         }) = self.tool_mut(&u.tool_call_id)
                         {
+                            if change.is_some() {
+                                *diff = change;
+                            }
                             if named.is_some() {
                                 *sub_session = named;
                             }

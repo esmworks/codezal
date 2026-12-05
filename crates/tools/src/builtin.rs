@@ -13,7 +13,7 @@ use codezal_protocol::acp::{PlanEntry, ToolCallLocation, ToolKind};
 use codezal_providers::ToolSpec;
 use serde_json::{json, Value};
 
-use crate::{Approval, FileDiff, Tool, ToolContext, ToolOutput};
+use crate::{resolve_path, Approval, FileDiff, Tool, ToolContext, ToolOutput};
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -465,6 +465,14 @@ impl Tool for WriteTool {
     fn locations(&self, args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
         path_location(args, cwd)
     }
+    async fn preview(&self, args: &Value, cwd: &Path) -> Option<FileDiff> {
+        let path = resolve_path(cwd, str_arg(args, "path")?);
+        Some(FileDiff {
+            path: path.display().to_string(),
+            old_text: tokio::fs::read_to_string(&path).await.ok(),
+            new_text: str_arg(args, "content")?.into(),
+        })
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let (Some(p), Some(content)) = (str_arg(&args, "path"), str_arg(&args, "content")) else {
             return ToolOutput::error("`path` and `content` are required");
@@ -585,6 +593,28 @@ fn apply_edits(
     Ok((out, found[0].0))
 }
 
+/// [`apply_edits`], and in a CRLF file, as models write LF, matched and replaced in its LF form with the CRLFs
+/// put back.
+fn edited(before: &str, edits: &[Replacement], path: &Path) -> Result<(String, usize), String> {
+    match apply_edits(before, edits, path) {
+        Ok(r) => Ok(r),
+        Err(e) if before.contains("\r\n") => {
+            let lf = |t: &str| t.replace("\r\n", "\n");
+            let edits: Vec<Replacement> = edits
+                .iter()
+                .map(|r| Replacement {
+                    old: lf(&r.old),
+                    new: lf(&r.new),
+                })
+                .collect();
+            apply_edits(&lf(before), &edits, path)
+                .map(|(after, at)| (after.replace('\n', "\r\n"), at))
+                .map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[async_trait::async_trait]
 impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
@@ -628,6 +658,17 @@ impl Tool for EditTool {
     fn locations(&self, args: &Value, cwd: &Path) -> Vec<ToolCallLocation> {
         path_location(args, cwd)
     }
+    async fn preview(&self, args: &Value, cwd: &Path) -> Option<FileDiff> {
+        let path = resolve_path(cwd, str_arg(args, "path")?);
+        let edits = replacements(args).ok()?;
+        let before = tokio::fs::read_to_string(&path).await.ok()?;
+        let (after, _) = edited(&before, &edits, &path).ok()?;
+        Some(FileDiff {
+            path: path.display().to_string(),
+            old_text: Some(before),
+            new_text: after,
+        })
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(p) = str_arg(&args, "path") else {
             return ToolOutput::error("missing `path`");
@@ -641,25 +682,7 @@ impl Tool for EditTool {
             Ok(t) => t,
             Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
         };
-        // Models write LF. In a CRLF file, match and replace in its LF form and put the CRLFs back.
-        let applied = match apply_edits(&before, &edits, &path) {
-            Ok(r) => Ok(r),
-            Err(e) if before.contains("\r\n") => {
-                let lf = |t: &str| t.replace("\r\n", "\n");
-                let edits: Vec<Replacement> = edits
-                    .iter()
-                    .map(|r| Replacement {
-                        old: lf(&r.old),
-                        new: lf(&r.new),
-                    })
-                    .collect();
-                apply_edits(&lf(&before), &edits, &path)
-                    .map(|(after, at)| (after.replace('\n', "\r\n"), at))
-                    .map_err(|_| e)
-            }
-            Err(e) => Err(e),
-        };
-        let (after, first) = match applied {
+        let (after, first) = match edited(&before, &edits, &path) {
             Ok(r) => r,
             Err(e) => return ToolOutput::error(e),
         };
@@ -922,6 +945,28 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("w.txt")).unwrap(),
             "a\r\nB\r\nb\r\nc\r\n"
         );
+    }
+
+    #[tokio::test]
+    async fn an_edit_shows_the_change_it_would_make_and_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("w.txt"), "a\r\nb\r\n").unwrap();
+        let edit = json!({"path": "w.txt", "edits": [{"oldText": "a\nb", "newText": "a\nB"}]});
+        let d = EditTool.preview(&edit, tmp.path()).await.unwrap();
+        assert_eq!(d.old_text.as_deref(), Some("a\r\nb\r\n"));
+        assert_eq!(d.new_text, "a\r\nB\r\n");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("w.txt")).unwrap(),
+            "a\r\nb\r\n"
+        );
+        // An edit that would fail shows nothing; the call says why when it runs.
+        let missing = json!({"path": "w.txt", "edits": [{"oldText": "zz", "newText": "y"}]});
+        assert!(EditTool.preview(&missing, tmp.path()).await.is_none());
+        // A write shows the file it replaces, or none for a new file.
+        let new = json!({"path": "n.txt", "content": "x"});
+        let d = WriteTool.preview(&new, tmp.path()).await.unwrap();
+        assert_eq!((d.old_text, d.new_text.as_str()), (None, "x"));
+        assert!(!tmp.path().join("n.txt").exists());
     }
 
     #[tokio::test]

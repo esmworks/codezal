@@ -26,6 +26,8 @@ pub enum Entry {
         /// When the subagent started working: subagents called together wait for a free place, and the time
         /// shown is its own.
         started: Option<Instant>,
+        /// The change it makes to a file, or would make while it waits to be allowed.
+        diff: Option<crate::diff::Change>,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript.
@@ -82,11 +84,20 @@ pub(super) fn update_text(u: &codezal_protocol::ToolCallUpdate) -> Option<String
                 ToolCallContent::Content {
                     content: ContentBlock::Text { text },
                 } => Some(text.clone()),
-                ToolCallContent::Diff { path, .. } => Some(format!("changed {path}")),
                 _ => None,
             })
             .collect::<Vec<_>>()
             .join("\n")
+    })
+}
+
+/// The change to a file a call's update or permission question carries.
+pub(super) fn update_diff(u: &codezal_protocol::ToolCallUpdate) -> Option<crate::diff::Change> {
+    u.content.as_ref()?.iter().find_map(|c| match c {
+        ToolCallContent::Diff {
+            old_text, new_text, ..
+        } => Some(crate::diff::Change::new(old_text.as_deref(), new_text)),
+        _ => None,
     })
 }
 
@@ -131,19 +142,30 @@ pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
                 subagent: false,
                 sub_session: None,
                 started: None,
+                diff: None,
             }),
             SessionUpdate::ToolCallUpdate(u) => {
                 let text = update_text(&u);
+                let change = update_diff(&u);
                 let found = entries
                     .iter_mut()
                     .rev()
                     .find(|e| matches!(e, Entry::Tool { id, .. } if *id == u.tool_call_id));
-                if let Some(Entry::Tool { status, output, .. }) = found {
+                if let Some(Entry::Tool {
+                    status,
+                    output,
+                    diff,
+                    ..
+                }) = found
+                {
                     if let Some(s) = u.status {
                         *status = s;
                     }
                     if let Some(t) = text {
                         *output = t;
+                    }
+                    if change.is_some() {
+                        *diff = change;
                     }
                 }
             }

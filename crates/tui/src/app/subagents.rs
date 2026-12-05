@@ -300,6 +300,7 @@ mod tests {
             subagent: true,
             sub_session: None,
             started: None,
+            diff: None,
         }
     }
 

@@ -5,6 +5,7 @@
 
 mod app;
 mod clipboard;
+mod diff;
 mod groups;
 mod history;
 mod images;

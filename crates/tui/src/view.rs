@@ -494,12 +494,27 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         output,
         took,
         children,
+        diff,
         ..
     } = e
     else {
         return Vec::new();
     };
     let dim = Style::default().fg(Color::DarkGray);
+    if let Some(change) = diff.as_ref().filter(|_| *status != ToolCallStatus::Failed) {
+        let mut head = tool_head(title, *kind, *status);
+        let mut note = vec![change.counts()];
+        if let Some(t) = took {
+            note.push(took_label(*t));
+        }
+        note.retain(|n| !n.is_empty());
+        if !note.is_empty() {
+            head.push(Span::styled(format!(" · {}", note.join(" · ")), dim));
+        }
+        let mut lines = vec![Line::from(head)];
+        lines.extend(diff_lines(change, expanded));
+        return lines;
+    }
     let output = clean(output);
     let out: Vec<&str> = output.lines().collect();
     let failed = *status == ToolCallStatus::Failed;
@@ -555,6 +570,58 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         line.spans
             .insert(0, Span::styled(if i == 0 { "  └ " } else { "    " }, dim));
         lines.push(line);
+    }
+    lines
+}
+
+/// How many lines of a change are shown before Ctrl+O shows all of it.
+const DIFF_PREVIEW_LINES: usize = 12;
+
+/// A change to a file under its call: each line with its number, added lines green, removed ones red.
+fn diff_lines(change: &crate::diff::Change, expanded: bool) -> Vec<Line<'static>> {
+    use crate::diff::Tag;
+    let dim = Style::default().fg(Color::DarkGray);
+    let width = change
+        .lines
+        .iter()
+        .filter_map(|l| l.number)
+        .max()
+        .unwrap_or(1)
+        .to_string()
+        .len();
+    let total = change.lines.len();
+    let shown = if expanded {
+        total
+    } else {
+        total.min(DIFF_PREVIEW_LINES)
+    };
+    let mut lines: Vec<Line<'static>> = change.lines[..shown]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let lead = Span::styled(if i == 0 { "  └ " } else { "    " }, dim);
+            let number = l
+                .number
+                .map(|n| format!("{n:>width$} "))
+                .unwrap_or_else(|| format!("{:>width$} ", ""));
+            let (mark, style) = match l.tag {
+                Tag::Added => ("+", Style::default().fg(Color::Green)),
+                Tag::Removed => ("-", Style::default().fg(Color::Red)),
+                Tag::Same => (" ", dim),
+                Tag::Gap => ("⋮", dim),
+            };
+            Line::from(vec![
+                lead,
+                Span::styled(number, dim),
+                Span::styled(format!("{mark} {}", clean(&l.text)), style),
+            ])
+        })
+        .collect();
+    if shown < total {
+        lines.push(Line::from(vec![
+            Span::styled("    ", dim),
+            Span::styled(format!("… {} more lines", total - shown), dim),
+        ]));
     }
     lines
 }
@@ -2039,6 +2106,7 @@ mod tests {
             subagent: false,
             sub_session: None,
             started: None,
+            diff: None,
         }
     }
 
@@ -2066,6 +2134,7 @@ mod tests {
             subagent: true,
             sub_session: Some(format!("kid-{id}")),
             started: None,
+            diff: None,
         }
     }
 
@@ -2190,6 +2259,47 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
+    }
+
+    #[test]
+    fn an_edit_shows_the_lines_it_changes_instead_of_its_output() {
+        let mut e = tool(
+            ToolKind::Edit,
+            "Edit src/a.rs",
+            "Edited src/a.rs (1 replacement).",
+            ToolCallStatus::Completed,
+        );
+        if let Entry::Tool { diff, .. } = &mut e {
+            *diff = Some(crate::diff::Change::new(Some("a\nb\nc\n"), "a\nB\nc\n"));
+        }
+        assert_eq!(
+            texts(&tool_lines(&e, false)),
+            [
+                "• Edit src/a.rs · +1 -1 · 1.2s",
+                "  └ 1   a",
+                "    2 - b",
+                "    2 + B",
+                "    3   c"
+            ]
+        );
+        // A long change shows its start until Ctrl+O shows all of it.
+        let new: Vec<String> = (1..=30).map(|i| format!("l{i}")).collect();
+        if let Entry::Tool { diff, .. } = &mut e {
+            *diff = Some(crate::diff::Change::new(None, &new.join("\n")));
+        }
+        let shown = texts(&tool_lines(&e, false));
+        assert_eq!(shown.len(), 1 + DIFF_PREVIEW_LINES + 1);
+        assert_eq!(shown.last().unwrap(), "    … 18 more lines");
+        assert_eq!(tool_lines(&e, true).len(), 1 + 30);
+        // A failed edit changed nothing: its error is shown.
+        if let Entry::Tool { status, output, .. } = &mut e {
+            *status = ToolCallStatus::Failed;
+            *output = "Could not find the text".into();
+        }
+        assert_eq!(
+            texts(&tool_lines(&e, false))[1],
+            "  └ Could not find the text"
+        );
     }
 
     #[test]

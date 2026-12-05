@@ -25,6 +25,11 @@ impl Permission {
             .title
             .clone()
             .unwrap_or_else(|| call.tool_call_id.clone());
+        // How much an edit changes, as its lines are shown on the call above.
+        let title = match update_diff(call).map(|c| c.counts()) {
+            Some(counts) if !counts.is_empty() => format!("{title} ({counts})"),
+            _ => title,
+        };
         // A subagent's question: say so, since its call is not on screen as a call of its own.
         if parent_call(call.meta.as_ref()).is_some() {
             format!("{title} (subagent)")
