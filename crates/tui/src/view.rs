@@ -453,11 +453,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(status);
     let width = status.width as usize;
     // First line: the folder and branch, and the session's title on the right.
-    let title: String = app
-        .title
-        .as_deref()
-        .map(|t| t.chars().take(40).collect())
-        .unwrap_or_default();
+    // A long title is cut with an ellipsis, so it does not read as a word broken off.
+    let title = app.title.as_deref().map(|t| cut(t, 40)).unwrap_or_default();
     let place_room = width.saturating_sub(title.chars().count() + 2);
     let mut place = home_relative(&app.cwd);
     if let Some(b) = &app.branch {
