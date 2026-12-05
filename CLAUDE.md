@@ -11,3 +11,6 @@ Notes for people and coding agents working on this repository.
 - Commit messages, pull request titles and descriptions are written in English. 
 - `PRD.md`, `TASKS.md` and anything under `docs/` are local working notes and stay out of the repository (they
   are in `.gitignore`).
+- Keep a file to one concern, so a reader and an agent can hold it whole. When a file's code, not counting its tests,
+  passes about 1000 lines, put new work in a module of its own instead of growing the file, and split an existing one
+  along its concerns when a change already touches that part. Don't split a file only to bring its count down.
