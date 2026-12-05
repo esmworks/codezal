@@ -222,14 +222,18 @@ fn killing_codezal_kills_its_running_command() {
         "providerId":"fake","apiType":"openai","baseUrl":format!("http://127.0.0.1:{port}/v1"),
         "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}),
     );
-    send(
-        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}),
-    );
     let mut session = None;
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut running = false;
     while let Some(line) = out.next_before(deadline) {
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        // Requests run side by side in the agent, so the session waits for the provider to be set, as a client
+        // waits; otherwise a slow machine can start the turn with no model.
+        if v["id"] == 2 && v.get("method").is_none() {
+            send(
+                serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}),
+            );
+        }
         if v["id"] == 3 {
             let sid = v["result"]["sessionId"].as_str().unwrap().to_string();
             send(
@@ -322,15 +326,33 @@ fn cancel_sent_with_the_prompt_stops_the_turn() {
             }
         }
     };
-    let init = format!(
-        "{}\n{}\n{}\n",
-        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
-        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
+    // Requests run side by side in the agent, so each waits for the one before, as a client waits; otherwise a
+    // slow machine can start the turn before the provider is set.
+    for (id, request) in [
+        (
+            1,
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
+        ),
+        (
+            2,
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"providers/set","params":{
             "providerId":"fake","apiType":"openai","baseUrl":format!("http://127.0.0.1:{}/v1", port.trim()),
             "headers":{"Authorization":"Bearer test-key"},"_meta":{"model":"fake-model"}}}),
-        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}}),
-    );
-    stdin.write_all(init.as_bytes()).unwrap();
+        ),
+    ] {
+        stdin.write_all(format!("{request}\n").as_bytes()).unwrap();
+        stdin.flush().unwrap();
+        read_response(id).unwrap();
+    }
+    stdin
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":work,"mcpServers":[]}})
+            )
+            .as_bytes(),
+        )
+        .unwrap();
     stdin.flush().unwrap();
     let sid = read_response(3).unwrap()["result"]["sessionId"]
         .as_str()
