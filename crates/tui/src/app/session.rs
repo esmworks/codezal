@@ -263,7 +263,8 @@ impl App {
     pub(super) fn load(&mut self, id: String) {
         let leaving = self.session.clone();
         let mode = self.mode.clone();
-        let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
+        let banner = self.banner();
+        let entries = std::mem::replace(&mut self.entries, vec![banner]);
         self.forget_turns();
         let title = self.title.take();
         // What to show again if `id` does not open: the session left stays open in the agent until then.
@@ -552,7 +553,7 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
-        self.entries = vec![Entry::Banner];
+        self.entries = vec![self.banner()];
         self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
@@ -668,7 +669,7 @@ impl App {
         if self.going_back() {
             return;
         }
-        self.entries = vec![Entry::Banner];
+        self.entries = vec![self.banner()];
         self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
@@ -794,7 +795,7 @@ mod tests {
         let before = || {
             Some(Previous {
                 id: "old".into(),
-                entries: vec![Entry::Banner, Entry::User("hi".into())],
+                entries: vec![Entry::Banner(None), Entry::User("hi".into())],
                 title: Some("Old".into()),
             })
         };

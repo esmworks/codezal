@@ -65,6 +65,15 @@ cargo install --path apps/codezal
 Builds target macOS and Linux on arm64 and x64, and Windows on x64. On Windows, commands run in Git Bash, so Git
 for Windows must be installed (or `CODEZAL_GIT_BASH_PATH` set to its `bash.exe`).
 
+### Updating
+
+Once a day at most, the terminal UI asks npm for the latest release, in the background, and says under its banner
+when a newer one is out; `"checkForUpdates": false` in `~/.codezal/config.json` turns that off, and `codezal exec`
+and `codezal acp` never ask. Nothing is installed on its own: `codezal update` installs the latest release with the
+package manager that installed this one (npm, pnpm or bun), and `codezal update --check` only says whether there is
+one. On Windows it gives the command to run once every codezal is closed, since a running program cannot be written
+over there. A codezal built from source is updated from its source; `/update` in the TUI says the same.
+
 ## Use
 
 ```bash

@@ -139,6 +139,8 @@ enum Done {
     Clipboard(Result<crate::images::Clip, String>),
     /// A `!command` of the user's ended.
     Shell(shell::ShellDone),
+    /// A newer release is out.
+    Newer(String),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -188,6 +190,8 @@ pub struct App {
     pub show_thoughts: bool,
     /// The file the TUI keeps its own choices in.
     prefs: std::path::PathBuf,
+    /// A newer release than this one, told of under the banner.
+    newer: Option<String>,
     /// When each running tool call started.
     tool_started: HashMap<String, Instant>,
     /// How long each turn of this TUI ran, by its message's place in `entries`; a session read back has none.
@@ -292,7 +296,7 @@ pub async fn run(opts: Options) -> Result<()> {
         cwd: opts.cwd.display().to_string(),
         session: None,
         title: None,
-        entries: vec![Entry::Banner],
+        entries: vec![Entry::Banner(None)],
         pending: None,
         draw_cache: Default::default(),
         page: Page::Transcript,
@@ -309,6 +313,7 @@ pub async fn run(opts: Options) -> Result<()> {
         expand_tools: false,
         show_thoughts: crate::prefs::Prefs::load(&opts.home.join("tui.json")).show_thoughts,
         prefs: opts.home.join("tui.json"),
+        newer: None,
         tool_started: HashMap::new(),
         turn_took: HashMap::new(),
         turn_from: Vec::new(),
@@ -355,6 +360,15 @@ pub async fn run(opts: Options) -> Result<()> {
         None => {
             app.new_session().await;
         }
+    }
+
+    if let Some(check) = opts.newer {
+        let tx = app.done_tx.clone();
+        tokio::spawn(async move {
+            if let Some(v) = check.await {
+                let _ = tx.send(Done::Newer(v));
+            }
+        });
     }
 
     let typed = crate::term::typed_early();
@@ -604,6 +618,11 @@ impl App {
         self.flash = Some((note, tokio::time::Instant::now() + FLASH));
     }
 
+    /// The banner a transcript starts with.
+    fn banner(&self) -> Entry {
+        Entry::Banner(self.newer.clone())
+    }
+
     fn info(&mut self, s: impl Into<String>) {
         self.entries.push(Entry::Info(s.into()));
     }
@@ -615,6 +634,15 @@ impl App {
     fn on_done(&mut self, d: Done) {
         match d {
             Done::Shell(d) => self.shell_done(d),
+            Done::Newer(v) => {
+                self.newer = Some(v);
+                let banner = self.banner();
+                for e in &mut self.entries {
+                    if matches!(e, Entry::Banner(_)) {
+                        *e = banner.clone();
+                    }
+                }
+            }
             Done::Prompt(r) => {
                 // The answer's text still being let out is drawn whole: what is decided from it below (whether a
                 // plan was given) reads all of it.

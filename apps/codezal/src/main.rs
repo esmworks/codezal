@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 
 mod exec;
 mod mcp;
+mod update;
 
 /// Hidden subcommand that runs the process reaper (see codezal-exec).
 const REAPER_COMMAND: &str = "__reaper";
@@ -63,6 +64,12 @@ enum Command {
     Mcp {
         #[command(subcommand)]
         command: mcp::McpCommand,
+    },
+    /// Look for a newer codezal and install it the way this one was installed (npm, pnpm or bun).
+    Update {
+        /// Only say whether a newer one is out.
+        #[arg(long)]
+        check: bool,
     },
     /// What models cost, which codezal uses to tell what a session has cost.
     Prices {
@@ -202,6 +209,7 @@ fn main() -> Result<()> {
                 .await
             }
             Some(Command::Mcp { command }) => mcp::run(command).await,
+            Some(Command::Update { check }) => update::run(check).await,
             Some(Command::Prices {
                 command: PricesCommand::Update { from, out },
             }) => {
@@ -219,7 +227,7 @@ fn main() -> Result<()> {
             None => {
                 let home = codezal_store::default_home();
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
-                codezal_core::Config::load(&home)?;
+                let config = codezal_core::Config::load(&home)?;
                 let cwd = std::env::current_dir()?;
                 ask_about_project_mcp(&home, &cwd)?;
                 codezal_tui::run(codezal_tui::Options {
@@ -228,6 +236,10 @@ fn main() -> Result<()> {
                     log: codezal_tui::default_log(&home),
                     model: cli.model,
                     resume: cli.resume,
+                    newer: config.check_for_updates.then(|| {
+                        let home = home.clone();
+                        Box::pin(async move { codezal_core::update::newer(&home).await }) as _
+                    }),
                     home,
                 })
                 .await

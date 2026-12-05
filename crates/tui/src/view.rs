@@ -476,7 +476,7 @@ fn entry_lines(
                 .collect();
             (lines, None)
         }
-        Entry::Banner => (banner_lines(width), None),
+        Entry::Banner(newer) => (banner_lines(width, newer.as_deref()), None),
         Entry::Help(t) => (help_lines(t, width), None),
         Entry::Info(t) => (plain(t, dim), None),
         Entry::Error(t) => (plain(t, Style::default().fg(Color::Red)), None),
@@ -494,7 +494,7 @@ const WORDMARK: [&str; 4] = [
 
 /// The word, the version at its foot and the help below, each in the middle of the screen. A screen too narrow
 /// for the word gets it as plain text; a help line too long for `width` is cut short rather than wrapped.
-fn banner_lines(width: u16) -> Vec<Line<'static>> {
+fn banner_lines(width: u16, newer: Option<&str>) -> Vec<Line<'static>> {
     let dim = Style::default().fg(Color::DarkGray);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let version = env!("CARGO_PKG_VERSION");
@@ -533,6 +533,17 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
         Span::raw(" ".repeat(help_pad)),
         Span::styled(help, dim),
     ]));
+    if let Some(v) = newer {
+        let note = cut(
+            &format!("codezal {v} is out: quit and run `codezal update`"),
+            width,
+        );
+        let pad = width.saturating_sub(note.chars().count()) / 2;
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(pad)),
+            Span::styled(note, Style::default().fg(Color::Cyan)),
+        ]));
+    }
     lines
 }
 
@@ -2355,7 +2366,12 @@ mod tests {
 
     #[test]
     fn the_banner_writes_the_word_then_the_help() {
-        let text = |w| -> Vec<String> { banner_lines(w).iter().map(|l| l.to_string()).collect() };
+        let text = |w| -> Vec<String> {
+            banner_lines(w, None)
+                .iter()
+                .map(|l| l.to_string())
+                .collect()
+        };
         let wide = text(200);
         assert_eq!(wide.len(), WORDMARK.len() + 2);
         for (line, row) in wide.iter().zip(WORDMARK) {
@@ -2387,6 +2403,19 @@ mod tests {
         assert_eq!(narrow.len(), 3);
         assert!(narrow.iter().all(|l| l.chars().count() <= 30), "{narrow:?}");
         assert!(narrow[2].ends_with('…'));
+    }
+
+    #[test]
+    fn a_newer_release_is_told_under_the_help() {
+        let lines: Vec<String> = banner_lines(200, Some("9.0.0"))
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(lines.len(), WORDMARK.len() + 3);
+        assert_eq!(
+            lines.last().unwrap().trim(),
+            "codezal 9.0.0 is out: quit and run `codezal update`"
+        );
     }
 
     #[test]

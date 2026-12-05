@@ -114,7 +114,7 @@ impl App {
         if self.busy()
             && !matches!(
                 cmd,
-                "/help" | "/agents" | "/jobs" | "/copy" | "/export" | "/quit" | "/exit"
+                "/help" | "/agents" | "/jobs" | "/copy" | "/export" | "/update" | "/quit" | "/exit"
             )
         {
             self.error("a turn is running; stop it with Esc first");
@@ -127,7 +127,7 @@ impl App {
             // it, which stops its MCP servers, once the new one has started.
             "/new" | "/clear" => {
                 let leaving = self.session.clone();
-                self.entries = vec![Entry::Banner];
+                self.entries = vec![self.banner()];
                 self.forget_turns();
                 self.pending = None;
                 if !self.new_session().await {
@@ -167,6 +167,19 @@ impl App {
                 }
             }
             "/export" => self.export(&arg),
+            // A running codezal does not replace itself: on Windows its program cannot be written over while it
+            // runs, and a session should not change under the person using it.
+            "/update" => match &self.newer {
+                Some(v) => self.info(format!(
+                    "codezal {v} is out (this is {}): quit and run `codezal update`, which installs it the way \
+                     codezal was installed",
+                    env!("CARGO_PKG_VERSION")
+                )),
+                None => self.info(format!(
+                    "this is codezal {}; quit and run `codezal update` to look for a newer one and install it",
+                    env!("CARGO_PKG_VERSION")
+                )),
+            },
             "/mode" if arg.is_empty() => self.open_modes(),
             "/thinking" if arg.is_empty() => self.open_thinking(),
             "/thinking" => self.set_thinking(arg.to_lowercase()).await,

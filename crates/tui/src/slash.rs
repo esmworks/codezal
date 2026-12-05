@@ -51,6 +51,7 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         None,
         "save the conversation as Markdown; or /export <file>",
     ),
+    ("update", None, "how to get a newer codezal"),
     ("help", None, "keys and commands"),
     ("quit", None, "leave codezal"),
 ];

@@ -37,6 +37,9 @@ pub struct Options {
     pub resume: Option<String>,
     /// Codezal's folder, where the messages typed before are kept for ↑.
     pub home: PathBuf,
+    /// Finds a newer release than this one, to tell of under the banner; it runs beside the TUI, which does not
+    /// wait for it.
+    pub newer: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>>,
 }
 
 pub async fn run(opts: Options) -> Result<()> {

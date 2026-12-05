@@ -30,8 +30,8 @@ pub enum Entry {
         diff: Option<crate::diff::Change>,
     },
     Plan(Vec<PlanEntry>),
-    /// The logo, the version and the help at the top of the transcript.
-    Banner,
+    /// The logo, the version and the help at the top of the transcript, and a newer release when one is out.
+    Banner(Option<String>),
     /// The `/help` list: a row per key or command, cut at the screen's edge rather than wrapped, so a long
     /// description cannot push the next name out of its column.
     Help(String),

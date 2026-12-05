@@ -1,6 +1,7 @@
 """Session commands of the terminal UI, in a pseudo-terminal: /thinking lists the levels and shows the one picked,
 /thinking <level> sets it, /rename names the session where /sessions lists it, /export writes the conversation as
-Markdown next to the work, and /copy takes the last answer. The provider is played here: it echoes the last
+Markdown next to the work, and /copy takes the last answer. A newer release, which npm is played here to tell
+of, is shown under the banner, and /update says how to get it. The provider is played here: it echoes the last
 message.
 
 Usage: tui_commands.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the
@@ -27,6 +28,15 @@ EXE, SCRATCH = sys.argv[1], sys.argv[2]
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        # npm's answer for the latest release.
+        data = json.dumps({"name": "@esmworks/codezal", "version": "99.0.0"}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -80,6 +90,7 @@ env = {
     "HOME": home,
     "CODEZAL_HOME": os.path.join(home, ".codezal"),
     "FAKE_KEY": "k",
+    "CODEZAL_UPDATE_URL": f"http://127.0.0.1:{server.server_port}/latest",
     "TERM": "xterm-256color",
     "LANG": "C.UTF-8",
 }
@@ -143,6 +154,13 @@ def check(name, ok):
 ESC, ENTER, UP, DOWN = "\x1b", "\r", "\x1b[A", "\x1b[B"
 
 pump(1.5)
+check("a newer release is told under the banner", wait_for("codezal 99.0.0 is out: quit and run `codezal update`", 0))
+mark = len(out)
+send("/update" + ENTER, 0.8)
+check("/update says how to get it", wait_for("installs it the way codezal was installed", mark))
+check("the answer is kept for the next start",
+      json.load(open(os.path.join(home, ".codezal", "update-check.json")))["latest"] == "99.0.0")
+
 mark = len(out)
 send("hello there" + ENTER)
 check("a turn ran", wait_for("echo hello there", mark))

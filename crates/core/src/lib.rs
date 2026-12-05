@@ -24,6 +24,7 @@ pub mod server;
 pub mod session;
 pub mod snapshot;
 pub mod subagent;
+pub mod update;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
