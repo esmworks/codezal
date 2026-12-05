@@ -936,10 +936,19 @@ async fn connect_mcp(
         match prompts {
             Ok(list) => {
                 if let Ok(mut all) = s.mcp_prompts.lock() {
-                    all.extend(
-                        list.into_iter()
-                            .map(|def| crate::session::McpPrompt::new(conn.clone(), def)),
-                    );
+                    for def in list {
+                        let prompt = crate::session::McpPrompt::new(conn.clone(), def);
+                        // A command is made of the names' letters, so two names can give the same one; the
+                        // later prompt could not be reached, so it is said rather than hidden.
+                        match all.iter().find(|p| p.command == prompt.command) {
+                            Some(first) => problems.push(format!(
+                                "MCP server `{}`: its prompt `{}` would be /{} like `{}` of `{}`, so only that one \
+                                 can be used",
+                                conn.name, prompt.def.name, prompt.command, first.def.name, first.conn.name
+                            )),
+                            None => all.push(prompt),
+                        }
+                    }
                 }
             }
             Err(e) => problems.push(format!(

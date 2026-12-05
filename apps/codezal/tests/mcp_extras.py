@@ -3,7 +3,8 @@
 Usage: mcp_extras.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
 The stdio server has three tools, of which the config gives the model two, one with a short time limit; a prompt
-that takes arguments; and two resources, one of them binary. An HTTP server that wants a sign-in answers 401.
+that takes arguments, and one whose command would be the same; and two resources, one of them binary. An HTTP
+server that wants a sign-in answers 401.
 """
 
 import json
@@ -37,7 +38,8 @@ for line in sys.stdin:
         r = {"content": [{"type": "text", "text": "called " + p["name"]}]}
     elif meth == "prompts/list":
         r = {"prompts": [{"name": "review file", "description": "Review a file",
-                          "arguments": [{"name": "file", "required": True}, {"name": "focus"}]}]}
+                          "arguments": [{"name": "file", "required": True}, {"name": "focus"}]},
+                         {"name": "review_file", "description": "Another"}]}
     elif meth == "prompts/get":
         a = p["arguments"]
         r = {"messages": [{"role": "user", "content": {"type": "text", "text": "Review " + a["file"]}},
@@ -181,6 +183,7 @@ agent.wait()
 check(any("`locked`" in p and "HTTP 401" in p and "codezal mcp login" in p for p in problems), f"problems {problems}")
 check(any("`typo_tool`" in p and "names none" in p for p in problems), f"problems {problems}")
 check(not any("drop_" in p for p in problems), f"problems {problems}")
+check(any("`review_file` would be /mcp:kb:review_file like `review file`" in p for p in problems), f"problems {problems}")
 review = next((c for c in commands if c["name"] == "mcp:kb:review_file"), None)
 check(review is not None, f"commands {commands}")
 check(review["description"] == "Review a file" and review["input"]["hint"] == "<file> [focus]", f"{review}")

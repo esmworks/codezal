@@ -103,6 +103,31 @@ fn canonical(url: &str) -> Result<String> {
     })
 }
 
+fn ran_out(kept: &Kept) -> bool {
+    kept.expires_at.is_some_and(|at| now() + RENEW_BEFORE >= at)
+}
+
+/// Held by the task of this process that is renewing a sign-in.
+static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The lock on `.mcp-auth.json.renew.lock` that other codezal processes take to renew a sign-in, held until the
+/// file is dropped. It is apart from the one around writing the file, which is not held across a request.
+async fn renewal_turn(home: &Path) -> Result<std::fs::File> {
+    let path = home.join(format!(".{FILE}.renew.lock"));
+    tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("cannot lock {}", path.display()))?;
+        Ok(file)
+    })
+    .await?
+}
+
 /// The `Authorization` header to send `server` for its kept sign-in, renewed first when it has run out. `Ok(None)`
 /// when the server is a program, sets its own `Authorization`, or has no sign-in kept for its URL.
 pub async fn header(
@@ -122,11 +147,22 @@ pub async fn header(
     {
         return Ok(None);
     }
-    let Some(mut kept) = read(home).remove(name).filter(|k| &k.url == url) else {
+    let kept_for = || read(home).remove(name).filter(|k| &k.url == url);
+    let Some(kept) = kept_for() else {
         return Ok(None);
     };
-    let ran_out = kept.expires_at.is_some_and(|at| now() + RENEW_BEFORE >= at);
-    if ran_out {
+    if !ran_out(&kept) {
+        return Ok(Some(format!("Bearer {}", kept.access_token)));
+    }
+    // One renewal at a time, in this process and across codezal processes: a server that hands out a new refresh
+    // token with each renewal refuses the old one after, and may take its reuse for theft and end the sign-in.
+    // Whoever waited reads the sign-in again and finds it renewed.
+    let _process = RENEWING.lock().await;
+    let _file = renewal_turn(home).await?;
+    let Some(mut kept) = kept_for() else {
+        return Ok(None);
+    };
+    if ran_out(&kept) {
         let Some(refresh) = kept.refresh_token.clone() else {
             bail!("the sign-in has run out; sign in again with `codezal mcp login {name}`");
         };
@@ -246,6 +282,21 @@ struct Found {
     resource: String,
 }
 
+/// Refuses authorization server metadata that names another issuer than the one it was looked up for (RFC 8414
+/// section 3.3): the endpoints it gives would be another server's, and the code and verifier would go there.
+fn same_issuer(meta: &Value, issuer: &str) -> Result<()> {
+    let named = meta
+        .get("issuer")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("the authorization server's metadata names no issuer"))?;
+    if named.trim_end_matches('/') != issuer.trim_end_matches('/') {
+        bail!(
+            "the metadata found for the authorization server {issuer} is for another one, {named}"
+        );
+    }
+    Ok(())
+}
+
 async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
     // An unsigned request: a server that wants a sign-in answers 401 and says where its metadata is.
     let resp = http
@@ -330,6 +381,7 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
     let origin = Url::parse(&issuer)?.origin().ascii_serialization();
     let found = match meta {
         Some(m) => {
+            same_issuer(&m, &issuer)?;
             if let Some(methods) = m
                 .get("code_challenge_methods_supported")
                 .and_then(Value::as_array)
@@ -438,28 +490,29 @@ async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<Stri
             continue;
         }
         let q: BTreeMap<String, String> = u.query_pairs().into_owned().collect();
-        let (status, page, result) = match (q.get("code"), q.get("state"), q.get("error")) {
-            (Some(code), Some(s), _) if s == state => (
-                "200 OK",
-                "Codezal is signed in. You can close this tab.",
-                Ok(code.clone()),
-            ),
-            (_, _, Some(e)) => (
+        // Only an answer carrying this sign-in's state counts. Anything else that reaches the port (another
+        // program, an old tab) is turned away and the wait goes on, or it could end the sign-in.
+        let ours = q.get("state").is_some_and(|s| s == state);
+        let (status, page, result) = match (ours, q.get("code"), q.get("error")) {
+            (true, _, Some(e)) => (
                 "400 Bad Request",
                 "The sign-in was refused. You can close this tab.",
-                Err(anyhow!(
+                Some(Err(anyhow!(
                     "the sign-in was refused: {e}{}",
                     q.get("error_description")
                         .map(|d| format!(" ({d})"))
                         .unwrap_or_default()
-                )),
+                ))),
+            ),
+            (true, Some(code), None) => (
+                "200 OK",
+                "Codezal is signed in. You can close this tab.",
+                Some(Ok(code.clone())),
             ),
             _ => (
                 "400 Bad Request",
                 "This answer was not for this sign-in.",
-                Err(anyhow!(
-                    "the browser came back with an answer for another sign-in"
-                )),
+                None,
             ),
         };
         let reply = format!(
@@ -467,7 +520,9 @@ async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<Stri
             page.len()
         );
         let _ = sock.write_all(reply.as_bytes()).await;
-        return result;
+        if let Some(result) = result {
+            return result;
+        }
     }
 }
 
@@ -669,5 +724,132 @@ mod tests {
             form_body(&[("a", "x y".into()), ("b", "&=".into())]),
             "a=x+y&b=%26%3D"
         );
+    }
+
+    #[test]
+    fn metadata_is_taken_only_from_the_issuer_it_names() {
+        let meta = |issuer: &str| json!({ "issuer": issuer });
+        assert!(same_issuer(&meta("https://a.example/auth"), "https://a.example/auth").is_ok());
+        assert!(same_issuer(&meta("https://a.example/"), "https://a.example").is_ok());
+        let other = same_issuer(&meta("https://b.example"), "https://a.example").unwrap_err();
+        assert!(other.to_string().contains("another one"), "{other}");
+        assert!(same_issuer(&json!({}), "https://a.example").is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_answer_for_this_sign_in_ends_the_wait() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let wait = tokio::spawn(async move { callback(listener, "s1").await });
+        for target in [
+            "/callback?code=evil&state=other",
+            "/callback?error=access_denied",
+            "/callback?code=c1&state=s1",
+        ] {
+            let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+            conn.write_all(format!("GET {target} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            let _ = conn.read_to_string(&mut reply).await;
+        }
+        assert_eq!(wait.await.unwrap().unwrap(), "c1");
+    }
+
+    /// A token endpoint that renews `r1` once, handing out `r2` with it, and refuses every other renewal.
+    async fn rotating_token_endpoint() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            let mut spent = false;
+            loop {
+                let Ok((mut conn, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // The head, then the body its content-length gives.
+                let body = loop {
+                    let n = conn.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break String::new();
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len: usize = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + len {
+                            break text[end + 4..end + 4 + len].to_string();
+                        }
+                    }
+                };
+                count.fetch_add(1, Ordering::SeqCst);
+                let (status, reply) = if body.contains("refresh_token=r1") && !spent {
+                    spent = true;
+                    (
+                        "200 OK",
+                        r#"{"access_token":"a2","refresh_token":"r2","expires_in":3600}"#,
+                    )
+                } else {
+                    ("400 Bad Request", r#"{"error":"invalid_grant"}"#)
+                };
+                let _ = conn
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                            reply.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (format!("http://{addr}/token"), asked)
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_ran_out_is_renewed_once_when_two_ask_together() {
+        let home = tempfile::tempdir().unwrap();
+        let (endpoint, asked) = rotating_token_endpoint().await;
+        keep(
+            home.path(),
+            "kb",
+            Kept {
+                url: "https://kb.example/mcp".into(),
+                resource: "https://kb.example/mcp".into(),
+                token_endpoint: endpoint,
+                client_id: "c".into(),
+                access_token: "a1".into(),
+                refresh_token: Some("r1".into()),
+                expires_at: Some(1),
+                ..Kept::default()
+            },
+        )
+        .unwrap();
+        let server = McpServer::Http {
+            kind: "http".into(),
+            name: "kb".into(),
+            url: "https://kb.example/mcp".into(),
+            headers: vec![],
+        };
+        let http = reqwest::Client::new();
+        let (a, b) = tokio::join!(
+            header(home.path(), &http, &server),
+            header(home.path(), &http, &server)
+        );
+        assert_eq!(a.unwrap().as_deref(), Some("Bearer a2"));
+        assert_eq!(b.unwrap().as_deref(), Some("Bearer a2"));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(read(home.path())["kb"].refresh_token.as_deref(), Some("r2"));
     }
 }

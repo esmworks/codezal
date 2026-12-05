@@ -56,7 +56,7 @@ class Http(BaseHTTPRequestHandler):
             STATE["challenge"] = q.get("code_challenge")
             STATE["resource"].append(q.get("resource"))
             target = q["redirect_uri"] + "?" + urllib.parse.urlencode(
-                {"code": "code-1", "state": q["state"]} if ok else {"error": "access_denied"})
+                {"code": "code-1", "state": q["state"]} if ok else {"error": "access_denied", "state": q["state"]})
             return self.reply(302, None, [("location", target)])
         self.reply(404)
 
