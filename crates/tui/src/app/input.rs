@@ -167,6 +167,12 @@ impl App {
                         None => {}
                     }
                 }
+                // A click on the running turn's plan opens or closes it.
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.plan_bar.get().is_some_and(|r| r.contains(at)) =>
+                {
+                    self.plan_open = !self.plan_open;
+                }
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.selection = self.transcript.get().contains(at).then_some(Selection {
                         anchor: at,

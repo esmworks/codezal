@@ -720,8 +720,11 @@ impl Tool for UpdatePlan {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "update_plan".into(),
-            description: "Keep a short task list for multi-step work. Send the whole list each time; mark one step \
-                          in_progress while working on it and completed when done."
+            description: "Keep a short task list for multi-step work; the user follows your progress on it. Send \
+                          the whole list each time. Keep exactly one step in_progress while you work. As soon as a \
+                          step is done, send the list again with it completed and the next one in_progress, before \
+                          you start that next step: never mark several steps completed at once at the end. Add a \
+                          step you find on the way; when the plan changes, send the new list."
                 .into(),
             parameters: json!({
                 "type": "object",

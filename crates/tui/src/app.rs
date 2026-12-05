@@ -273,6 +273,10 @@ pub struct App {
     pub transcript: std::cell::Cell<Rect>,
     /// Where the "Jump to latest" bar was last drawn, if it was, so a click on it goes to the latest.
     pub latest: std::cell::Cell<Option<Rect>>,
+    /// Where the running turn's plan is drawn under the input's activity line, for a click to open or close it.
+    pub plan_bar: std::cell::Cell<Option<Rect>>,
+    /// The running turn's plan shown step by step rather than on one line.
+    pub plan_open: bool,
     /// Text a frame took from the screen to put on the clipboard.
     pub copied: std::cell::RefCell<Option<String>>,
     /// A short note in the input's border, and when it goes away.
@@ -376,6 +380,8 @@ pub async fn run(opts: Options) -> Result<()> {
         picker_rows: std::cell::Cell::new(8),
         transcript: Default::default(),
         latest: Default::default(),
+        plan_bar: Default::default(),
+        plan_open: false,
         copied: Default::default(),
         flash: None,
         last_esc: None,

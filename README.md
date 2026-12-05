@@ -137,7 +137,8 @@ while it is written, then "Thought" with its first. A click opens one; Ctrl+T sh
 line each, and the choice is kept in `tui.json` in Codezal's folder. While a turn runs, a line over the input says
 what it is doing (thinking, writing, the command it runs, the subagents it waits for), with a mark that keeps
 turning, how long the turn has run and about how many tokens the model has written, so a long step never looks
-stuck. A bar at the right edge shows where the screen is in a transcript longer than it. The keys named here are
+stuck. Under it the turn's plan stays in sight, as how many steps are done and the one being worked on; a click
+lists every step. The call that updates the plan has no row of its own, since the plan shows. A bar at the right edge shows where the screen is in a transcript longer than it. The keys named here are
 the defaults; `tui.keys` in the config moves them (see Terminal UI settings below), and `/help` lists them as they
 are bound.
 

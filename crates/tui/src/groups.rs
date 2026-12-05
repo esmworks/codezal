@@ -97,10 +97,26 @@ fn explore(entries: &[Entry], range: Range<usize>, open: &HashSet<String>, out: 
             });
             i = end;
         } else {
-            out.push(Item::One(i));
+            if !plan_call(&entries[i]) {
+                out.push(Item::One(i));
+            }
             i += 1;
         }
     }
+}
+
+/// A call that only updated the plan: the plan it sent is drawn on its own, so the call needs no row. One that
+/// failed keeps it, for its message.
+fn plan_call(e: &Entry) -> bool {
+    matches!(
+        e,
+        Entry::Tool {
+            kind: Some(ToolKind::Think),
+            subagent: false,
+            status,
+            ..
+        } if *status != ToolCallStatus::Failed
+    )
 }
 
 /// A finished turn's work: from its start to its last call or thought, when it holds two or more of them. What
@@ -313,6 +329,27 @@ pub(crate) mod tests {
             &format!("Read {id}.rs"),
             ToolCallStatus::Completed,
         )
+    }
+
+    #[test]
+    fn a_call_that_updated_the_plan_has_no_row_unless_it_failed() {
+        let entries = vec![
+            Entry::User("go".into()),
+            call(
+                "p",
+                ToolKind::Think,
+                "Update plan",
+                ToolCallStatus::Completed,
+            ),
+            Entry::Plan(vec![]),
+            call("q", ToolKind::Think, "Update plan", ToolCallStatus::Failed),
+        ];
+        assert_eq!(
+            items(&entries, &HashSet::new(), false, Some(true)),
+            [Item::One(0), Item::One(2), Item::One(3)]
+        );
+        // Ctrl+O shows every call.
+        assert_eq!(items(&entries, &HashSet::new(), true, Some(true)).len(), 4);
     }
 
     #[test]
@@ -557,7 +594,7 @@ pub(crate) mod tests {
                 Item::One(3),
             ]
         );
-        // Updating the plan after answering leaves the answer after the work.
+        // Updating the plan after answering leaves the answer after the work, and the call itself has no row.
         entries[4] = call(
             "p",
             ToolKind::Think,
@@ -572,7 +609,6 @@ pub(crate) mod tests {
                     open: false
                 },
                 Item::One(3),
-                Item::One(4),
             ]
         );
     }

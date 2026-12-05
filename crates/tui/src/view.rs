@@ -17,7 +17,9 @@ use crate::keys::Action;
 use crate::markdown::{clean, plain, render_cached, Blocks};
 use crate::theme::{current as theme, fg};
 
+mod plan;
 mod thought;
+use plan::{plan_lines, turn_plan};
 use thought::{headline, thought_lines};
 
 /// Output lines shown under a tool call until the output is expanded.
@@ -1283,11 +1285,23 @@ pub fn draw(f: &mut Frame, app: &App) {
     });
     let permission_height = permission.as_ref().map_or(0, |l| l.len() as u16 + 2);
     let waiting = queued_lines(&app.queued);
-    let [main, perm, queue, doing, input, status] = Layout::vertical([
+    // The turn's plan stays in sight under the line that says what the turn does; opened, it may take a third of
+    // the screen.
+    let plan = turn_plan(&app.entries).filter(|_| app.busy()).map(|p| {
+        plan_lines(
+            p,
+            app.plan_open,
+            (area.height / 3).max(2) as usize,
+            area.width,
+        )
+    });
+    let plan_height = plan.as_ref().map_or(0, |l| l.len() as u16);
+    let [main, perm, queue, doing, planned, input, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(permission_height),
         Constraint::Length(waiting.len() as u16),
         Constraint::Length(u16::from(app.busy())),
+        Constraint::Length(plan_height),
         Constraint::Length(input_lines + 2),
         Constraint::Length(2),
     ])
@@ -1383,6 +1397,10 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.busy() {
         f.render_widget(Paragraph::new(activity_line(app, doing.width)), doing);
     }
+    app.plan_bar.set(plan.is_some().then_some(planned));
+    if let Some(lines) = plan {
+        f.render_widget(Paragraph::new(lines), planned);
+    }
     let menu = app.menu();
     let search_hint = app
         .search
@@ -1409,8 +1427,6 @@ pub fn draw(f: &mut Frame, app: &App) {
         " ↑↓ choose · Tab or Enter put it in · Esc close "
     } else if !menu.is_empty() {
         " ↑↓ choose · Tab complete · Enter run · Esc close "
-    } else if app.busy() {
-        working.as_str()
     } else if app.composer.pastes.shown_in(&app.composer.input) {
         " message · paste again to expand "
     } else {
@@ -1420,8 +1436,12 @@ pub fn draw(f: &mut Frame, app: &App) {
         .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(dim)
         .title(Span::styled(hint, dim));
+    // During a turn what the keys do sits at the right end, apart from the line over the input that says what the
+    // turn does; a note shown for a moment takes its place.
     if let Some((note, _)) = &app.flash {
         block = block.title(Line::styled(format!(" {note} "), fg(theme().success)).right_aligned());
+    } else if app.busy() && hint.starts_with(" message") {
+        block = block.title(Line::styled(working, dim).right_aligned());
     }
     let inner = block.inner(input);
     // The rows around the cursor, when there are more than fit.
