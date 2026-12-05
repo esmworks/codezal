@@ -203,7 +203,7 @@ the same in short. `match` names tools with `|` between them and `*` for any tex
 is the hook speaking, with what it wrote as its words: before a prompt it refuses the prompt; before a tool it
 refuses the call, and the model is told why; after a tool what it wrote is added to the result; after a turn it is
 given to the model as a new message and the turn goes on (three times in a turn at most). What a `beforePrompt` hook
-writes with exit 0 is added to the prompt; other output of exit 0 is ignored. Any other exit, or a hook that runs
+writes with exit 0 is added to the prompt, as it is to a message sent while the model works; other output of exit 0 is ignored. Any other exit, or a hook that runs
 past its `timeout` (60 seconds by default), is logged and passed over, so a broken hook does not stop work. Hooks
 run one after another, in the order given; the first to exit 2 ends the rest. Hooks do not run in subagents'
 prompts or turns, nor for the subagent call itself; the tools a subagent calls do have them.

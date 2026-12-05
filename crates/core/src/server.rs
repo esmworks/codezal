@@ -491,7 +491,7 @@ async fn handle(
         method::SESSION_STEERING => {
             let req: SteeringRequest = parse(params)?;
             let s = session(engine, &req.session_id)?;
-            s.steer(req.prompt, engine.config.image_input).await?;
+            s.steer(engine, req.prompt).await?;
             Ok(json!({ "outcome": "injected" }))
         }
         method::SESSION_SET_MODE => {

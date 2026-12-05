@@ -874,15 +874,14 @@ impl Session {
     }
 
     /// Queues a steering message for the running turn and waits until it is in the history.
-    pub async fn steer(
-        &self,
-        blocks: Vec<ContentBlock>,
-        image_input: bool,
-    ) -> Result<(), RpcError> {
-        let parts = crate::pictures::prompt_parts(&blocks, image_input)?;
+    pub async fn steer(&self, eng: &Engine, blocks: Vec<ContentBlock>) -> Result<(), RpcError> {
+        let mut parts = crate::pictures::prompt_parts(&blocks, eng.config.image_input)?;
         if parts.is_empty() {
             return Err(RpcError::invalid_params("the steering prompt is empty"));
         }
+        // A message sent while the model works is a prompt too, and the same hooks have their say.
+        self.before_prompt(eng, &mut parts, &CancellationToken::new())
+            .await?;
         let (ack, done) = oneshot::channel();
         {
             let guard = self
