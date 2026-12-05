@@ -1,0 +1,325 @@
+//! Running the tool calls of a response: announcing them, preparing each (its arguments, the permission question,
+//! hooks), running the ones that only read alongside each other, and reporting what each gave.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use codezal_protocol::{
+    ContentBlock, SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
+};
+use codezal_providers::Item;
+use codezal_tools::{parse_args, Registry, Tool, ToolContext, ToolOutput};
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::convert::clip;
+use crate::{Client, Engine};
+
+use super::{Session, ToolCallItem, CANCELLED_RESULT};
+
+/// How many calls that only read run at once; more wait for one of them to finish.
+const MAX_ALONGSIDE: usize = 8;
+
+/// A call that has been allowed and runs once awaited.
+pub(super) struct Ready {
+    pub(super) tool: Arc<dyn Tool>,
+    pub(super) args: Value,
+    pub(super) ctx: ToolContext,
+}
+
+/// Runs a call that [`Session::prepare`] allowed, or gives back why it does not run; true when it ran. A turn
+/// stopped while the call waited for others to be allowed does not start it.
+async fn run_ready(ready: Result<Ready, Box<ToolOutput>>) -> (ToolOutput, bool) {
+    match ready {
+        Ok(r) if r.ctx.cancel.is_cancelled() => (ToolOutput::error(CANCELLED_RESULT), false),
+        Ok(r) => (r.tool.run(r.args, &r.ctx).await, true),
+        Err(out) => (*out, false),
+    }
+}
+
+impl Session {
+    pub(super) fn announce_call(
+        &self,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        call_id: &str,
+        name: &str,
+        arguments: &str,
+    ) {
+        let args = parse_args(arguments).unwrap_or_default();
+        let tool = registry.get(name);
+        self.notify(
+            client,
+            SessionUpdate::ToolCall(ToolCall {
+                tool_call_id: call_id.into(),
+                title: tool
+                    .as_ref()
+                    .map(|t| t.title(&args))
+                    .unwrap_or_else(|| name.into()),
+                kind: tool.as_ref().map(|t| t.kind()),
+                status: Some(ToolCallStatus::Pending),
+                content: vec![],
+                locations: tool
+                    .as_ref()
+                    .map(|t| t.locations(&args, &self.cwd))
+                    .unwrap_or_default(),
+                meta: crate::subagent::call_meta(name, None)
+                    .or_else(|| crate::convert::looking_meta(tool.as_deref(), &args)),
+                raw_input: Some(args),
+                raw_output: None,
+            }),
+        );
+    }
+
+    /// Tells the client that announced calls will not run. They are not in the history, so they need no result.
+    pub(super) fn drop_calls(&self, client: &Arc<dyn Client>, calls: &[ToolCallItem], why: &str) {
+        for c in calls {
+            self.notify(
+                client,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                    tool_call_id: c.call_id.clone(),
+                    status: Some(ToolCallStatus::Failed),
+                    content: Some(vec![ToolCallContent::Content {
+                        content: ContentBlock::text(why),
+                    }]),
+                    ..Default::default()
+                }),
+            );
+        }
+    }
+
+    fn finish_call(&self, client: &Arc<dyn Client>, call_id: &str, out: &ToolOutput) {
+        let mut content = Vec::new();
+        if let Some(d) = &out.diff {
+            content.push(ToolCallContent::Diff {
+                path: d.path.clone(),
+                old_text: d.old_text.clone(),
+                new_text: d.new_text.clone(),
+            });
+        }
+        content.push(ToolCallContent::Content {
+            content: ContentBlock::text(clip(&out.text)),
+        });
+        self.notify(
+            client,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: call_id.into(),
+                status: Some(if out.is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                }),
+                content: Some(content),
+                locations: (!out.locations.is_empty()).then(|| out.locations.clone()),
+                raw_output: Some(json!({ "output": clip(&out.text), "isError": out.is_error })),
+                ..Default::default()
+            }),
+        );
+        if let Some(entries) = &out.plan {
+            self.notify(
+                client,
+                SessionUpdate::Plan {
+                    entries: entries.clone(),
+                },
+            );
+        }
+    }
+
+    /// Runs the calls and returns one result item per call, in order. Calls run one after another, except that
+    /// subagent calls next to each other run together: that is how the model asks for independent tasks to be
+    /// done at once, and each works in its own session. Calls next to each other that only read, search or fetch
+    /// also run together (see [`Session::run_alongside`]).
+    pub(super) async fn run_tools(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        calls: &[ToolCallItem],
+        cancel: &CancellationToken,
+    ) -> Vec<Item> {
+        let mut outs: Vec<ToolOutput> = Vec::with_capacity(calls.len());
+        let mut i = 0;
+        while i < calls.len() {
+            let alongside = calls[i..]
+                .iter()
+                .take_while(|c| registry.get(&c.name).is_some_and(|t| t.parallel()))
+                .count();
+            if alongside > 1 {
+                let group = &calls[i..i + alongside];
+                outs.extend(
+                    self.run_alongside(eng, client, registry, group, cancel)
+                        .await,
+                );
+                i += alongside;
+                continue;
+            }
+            let together = calls[i..]
+                .iter()
+                .take_while(|c| c.name == crate::subagent::NAME)
+                .count()
+                .max(1);
+            let group = &calls[i..i + together];
+            // Each subagent can be stopped alone, from before it starts: those beyond the first few wait.
+            let stops: Vec<CancellationToken> = group
+                .iter()
+                .map(|c| {
+                    if c.name != crate::subagent::NAME {
+                        return cancel.clone();
+                    }
+                    let t = cancel.child_token();
+                    if let Ok(mut all) = self.subagent_stops.lock() {
+                        all.insert(c.call_id.clone(), t.clone());
+                    }
+                    t
+                })
+                .collect();
+            if together == 1 {
+                outs.push(
+                    self.run_and_finish(eng, client, registry, &group[0], &stops[0])
+                        .await,
+                );
+            } else {
+                // Made into a list first: a stream that maps with a closure here trips the compiler's check
+                // that the turn's future can move between threads.
+                let mut runs = Vec::with_capacity(group.len());
+                for (c, stop) in group.iter().zip(&stops) {
+                    runs.push(self.run_and_finish(eng, client, registry, c, stop));
+                }
+                let done: Vec<ToolOutput> = futures::stream::iter(runs)
+                    .buffered(crate::subagent::MAX_TOGETHER)
+                    .collect()
+                    .await;
+                outs.extend(done);
+            }
+            if let Ok(mut all) = self.subagent_stops.lock() {
+                for c in group {
+                    all.remove(&c.call_id);
+                }
+            }
+            i += together;
+        }
+        calls
+            .iter()
+            .zip(outs)
+            .map(|(c, out)| Item::ToolResult {
+                call_id: c.call_id.clone(),
+                output: out.text,
+                is_error: out.is_error,
+                images: out.images,
+            })
+            .collect()
+    }
+
+    /// Stops the subagent that `call_id` runs, or keeps it from starting; false when no such call is running.
+    pub fn stop_subagent(&self, call_id: &str) -> bool {
+        let stop = self
+            .subagent_stops
+            .lock()
+            .ok()
+            .and_then(|all| all.get(call_id).cloned());
+        stop.map(|t| t.cancel()).is_some()
+    }
+
+    /// Runs one call and tells the client its result.
+    async fn run_and_finish(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let out = if cancel.is_cancelled() {
+            ToolOutput::error(CANCELLED_RESULT)
+        } else {
+            self.run_one(eng, client, registry, c, cancel).await
+        };
+        self.finish_call(client, &c.call_id, &out);
+        out
+    }
+
+    /// Calls that only read run together, so that a model that reads many files at once waits for the slowest
+    /// one rather than for their sum. Each is allowed first, one after another and before any of them runs, so
+    /// that questions come one at a time as they do for a lone call; then those allowed run, at most
+    /// [`MAX_ALONGSIDE`] at once, and each is finished in the order the model gave them.
+    async fn run_alongside(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        group: &[ToolCallItem],
+        cancel: &CancellationToken,
+    ) -> Vec<ToolOutput> {
+        let mut runs = Vec::with_capacity(group.len());
+        for c in group {
+            let ready = if cancel.is_cancelled() {
+                Err(Box::new(ToolOutput::error(CANCELLED_RESULT)))
+            } else {
+                self.prepare(eng, client, registry, c, cancel).await
+            };
+            runs.push(run_ready(ready));
+        }
+        let mut done = futures::stream::iter(runs).buffered(MAX_ALONGSIDE);
+        let mut outs = Vec::with_capacity(group.len());
+        for c in group {
+            let out = match done.next().await {
+                Some((out, true)) => {
+                    let out = self.after_tool(eng, c, out, cancel).await;
+                    self.add_nested_instructions(c, out).await
+                }
+                Some((out, false)) => out,
+                None => ToolOutput::error(CANCELLED_RESULT),
+            };
+            self.finish_call(client, &c.call_id, &out);
+            outs.push(out);
+        }
+        outs
+    }
+
+    async fn run_one(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        registry: &Registry,
+        c: &ToolCallItem,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
+            return self.run_subagent(eng, client, c, cancel).await;
+        }
+        // Asking needs the client, which a tool does not get; the checks before it (rules, hooks) still apply.
+        if c.name == crate::question::NAME && registry.get(&c.name).is_some() {
+            let ready = match self.prepare(eng, client, registry, c, cancel).await {
+                Ok(r) => r,
+                Err(out) => return *out,
+            };
+            let out = self.run_question(client, c, &ready.args, cancel).await;
+            return self.after_tool(eng, c, out, cancel).await;
+        }
+        let (out, ran) = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
+        if !ran {
+            return out;
+        }
+        let out = self.after_tool(eng, c, out, cancel).await;
+        self.add_nested_instructions(c, out).await
+    }
+
+    /// A file read brings the instructions of the folders between it and the working folder that the session
+    /// has not seen yet. Done in the order the calls were given, so which read carries them does not depend on
+    /// which finished first.
+    async fn add_nested_instructions(&self, c: &ToolCallItem, mut out: ToolOutput) -> ToolOutput {
+        if c.name == "read" && !out.is_error {
+            if let Some(loc) = out.locations.first() {
+                let mut st = self.state.lock().await;
+                let extra = crate::prompt::nested_instructions(
+                    &self.cwd,
+                    Path::new(&loc.path),
+                    &mut st.nested_instructions,
+                );
+                out.text.push_str(&extra);
+            }
+        }
+        out
+    }
+}
