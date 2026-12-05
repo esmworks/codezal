@@ -298,9 +298,11 @@ async fn handle(
                 engine.config.default_mode.clone(),
             );
             s.instructions = instructions;
+            let project_problems = apply_project(engine, &mut s);
             let s = Arc::new(s);
             s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
             let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
+            problems.extend(project_problems);
             problems.extend(connect_mcp(engine, &s, &servers).await);
             engine.insert_session(s.clone());
             let mut v = session_state(engine, &s).await;
@@ -698,12 +700,14 @@ async fn open_session(
     s.agent = agent;
     s.instructions = instructions;
     s.state.get_mut().spent = spent;
+    let project_problems = apply_project(engine, &mut s);
     let s = Arc::new(s);
     // Subagents do not start subagents, even when opened on their own.
     if s.parent.is_none() {
         s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
     }
     let (servers, mut problems) = session_servers(engine, &s.cwd, &req.mcp_servers);
+    problems.extend(project_problems);
     problems.extend(connect_mcp(engine, &s, &servers).await);
     crate::subagent::narrow(&s);
     engine.insert_session(s.clone());
@@ -730,6 +734,30 @@ fn client_instructions(meta: Option<&Value>) -> Result<Option<String>, RpcError>
 /// Puts the MCP servers left out (from the config file, or that did not connect) and the other settings of the
 /// config file left out in the response's `_meta`, where codezal's terminal UI shows them; other clients ignore
 /// it, and the log has them too. They share the one list the terminal UI already reads.
+/// Puts a session opened in a project in the project's mode, model and thinking level
+/// ([`crate::config::project_settings`]), and says what of its settings was left out. A model no connected provider
+/// has is left out, since every turn would fail with it.
+fn apply_project(engine: &Engine, s: &mut Session) -> Vec<String> {
+    let (project, mut problems) = crate::config::project_settings(&engine.config, &s.cwd);
+    let st = s.state.get_mut();
+    if let Some(mode) = project.default_mode {
+        st.mode = mode;
+    }
+    if let Some(model) = project.model {
+        if engine.resolve(Some(&model)).is_ok() {
+            st.model = Some(engine.qualify_model(&model));
+        } else {
+            problems.push(format!(
+                "the project's model `{model}` was left out: no connected provider offers it"
+            ));
+        }
+    }
+    if project.thinking.is_some() {
+        st.thinking = project.thinking;
+    }
+    problems
+}
+
 fn add_problems(v: &mut Value, engine: &Engine, connect: Vec<String>) {
     let problems: Vec<String> = engine
         .config

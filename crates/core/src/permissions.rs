@@ -2,8 +2,9 @@
 //!
 //! They come from the config file's `permissions`, which hold everywhere, and from the answers "always" and "never"
 //! given in a project, kept in `<home>/permissions.json` under the project's folder (its repository, or the folder
-//! itself outside one). A project's own `.codezal/config.json` may add refusals, never permissions: a repository
-//! should not be able to make codezal run something unasked by being opened.
+//! itself outside one), and from the project's settings ([`crate::config::project_settings`]): a project's own
+//! `.codezal/config.json` may add refusals, never permissions, since a repository should not be able to make
+//! codezal run something unasked by being opened; the config file's `projects` entries may add both.
 //!
 //! A rule is a tool's name (`edit`), a shell command's first words (`bash(git push *)`, `bash(git status)` for
 //! that command alone), a site `web_fetch` reads (`web_fetch(docs.rs)`) or a folder outside the working one
@@ -217,9 +218,9 @@ pub fn load(config: &crate::config::Config, cwd: &Path) -> (Rules, Vec<String>) 
         }
         Err(e) => problems.push(format!("{e:#}; its rules were left out")),
     }
-    let (project, project_problems) = crate::config::ProjectConfig::load(cwd);
+    let (project, project_problems) = crate::config::project_settings(config, cwd);
     problems.extend(project_problems);
-    rules.deny.extend(project.deny);
+    rules.extend(project.permissions);
     (rules, problems)
 }
 

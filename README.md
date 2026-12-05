@@ -152,6 +152,21 @@ the bare model id; the cache rates are the input rate when left out:
 { "prices": { "work::claude-sonnet-5-5": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite": 2.5 } } }
 ```
 
+**Project settings.** A session opened in a project takes the project's mode, model and thinking level. A
+repository's own `.codezal/config.json` (at its root) is shared with everyone who works on it, and since a
+repository is opened rather than trusted it sets only what cannot make codezal do more unasked: `model`,
+`thinking`, a `defaultMode` of `ask` or `plan`, and refusals under `permissions.deny` (see Permission rules below).
+Your own settings for a folder go under `projects` in `~/.codezal/config.json`, which may set all of these,
+permissions to allow included, and wins over the repository's:
+
+```json
+{ "projects": { "~/work/api": { "model": "work::claude-sonnet-5-5", "defaultMode": "ask",
+                                "permissions": { "allow": ["bash(cargo test *)"] } } } }
+```
+
+A session takes the entry of the folder nearest above it. A model no connected provider offers is left out, and
+what a project file sets that it may not is named when the session opens.
+
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 
 ## Behaviour worth knowing
@@ -252,8 +267,9 @@ the bare model id; the cache rates are the input rate when left out:
   one whose parts cannot be told apart is asked about while any command is refused. A permission spares the
   question in `ask`. "Always allow" and "Never allow" (`d`, offered for a single tool, command or site) are kept in
   `~/.codezal/permissions.json` under the project's folder (its repository, or the folder outside one), where they
-  can be read and removed. A project's `.codezal/config.json` may add refusals under `permissions.deny`; a
-  repository is opened, not trusted, so its `allow` and every other setting there are left out.
+  can be read and removed. A project's `.codezal/config.json` may add refusals under `permissions.deny`, but a
+  repository is opened, not trusted, so its `allow` is left out; your own `projects` entry for it may set both (see
+  Project settings).
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
   headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, readable only by you; a
   tool call that reaches it is asked about each time (see Modes). A session that stopped while a tool ran gets a

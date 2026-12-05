@@ -65,6 +65,8 @@ pub struct Config {
     pub config_problems: Vec<String>,
     /// Tools, commands, sites and folders allowed or refused everywhere ([`crate::permissions`]).
     pub permissions: crate::permissions::Rules,
+    /// Settings for the sessions of a folder and the folders in it ([`project_settings`]).
+    pub projects: Vec<(PathBuf, ProjectSettings)>,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -217,6 +219,9 @@ pub(crate) struct FileConfig {
     prices: BTreeMap<String, crate::prices::Price>,
     /// Read on its own, so that a mistake in it leaves out only these rules.
     permissions: Option<Value>,
+    /// Settings by folder, each read on its own.
+    #[serde(default)]
+    projects: BTreeMap<String, Value>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -300,71 +305,152 @@ struct FileProvider {
 /// Where a project keeps its own settings, under its repository (or its folder outside one).
 pub const PROJECT_FILE: &str = ".codezal/config.json";
 
-/// What a project's `.codezal/config.json` adds. A repository is opened, not trusted: its file may refuse tools but
-/// never allow them, nor start programs or change how much is asked.
+/// Settings for the sessions of one project, from the project's own `.codezal/config.json` and from the
+/// `projects` of the config file. A repository is opened, not trusted: its file may refuse tools, pick a model or a
+/// thinking level and ask more, but never allow tools or ask less. The config file's entry, being the user's own,
+/// may set all of it, and wins.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProjectConfig {
-    pub deny: Vec<crate::permissions::Rule>,
+pub struct ProjectSettings {
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+    pub default_mode: Option<String>,
+    pub permissions: crate::permissions::Rules,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FileProjectConfig {
+struct FileProjectSettings {
+    model: Option<String>,
+    thinking: Option<String>,
+    default_mode: Option<String>,
     permissions: Option<Value>,
+    /// Anything else, which is named as left out rather than failing the whole file.
     #[serde(flatten)]
     rest: BTreeMap<String, Value>,
 }
 
-impl ProjectConfig {
-    /// The project file of the repository holding `cwd`, with what was left out of it and why.
-    pub fn load(cwd: &Path) -> (ProjectConfig, Vec<String>) {
-        let mut problems = Vec::new();
-        let root = crate::prompt::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-        let path = root.join(PROJECT_FILE);
-        let shown = path.display().to_string();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return (ProjectConfig::default(), problems)
-            }
-            Err(e) => {
-                problems.push(format!("{shown} could not be read ({e})"));
-                return (ProjectConfig::default(), problems);
-            }
+impl FileProjectSettings {
+    /// The settings `from` gives, `trusted` when they are the user's own; what is left out is said in `problems`.
+    fn read(self, from: &str, trusted: bool, problems: &mut Vec<String>) -> ProjectSettings {
+        let mut out = ProjectSettings {
+            model: self.model.filter(|m| !m.trim().is_empty()),
+            ..Default::default()
         };
-        let file: FileProjectConfig = match serde_json::from_str(&text) {
-            Ok(f) => f,
-            Err(e) => {
-                problems.push(format!("{shown} was left out ({e})"));
-                return (ProjectConfig::default(), problems);
+        match self.thinking {
+            Some(level) if THINKING_LEVELS.contains(&level.as_str()) => out.thinking = Some(level),
+            Some(other) => problems.push(format!(
+                "{from}: unknown thinking level `{other}` was left out; use {}",
+                THINKING_LEVELS.join(", ")
+            )),
+            None => {}
+        }
+        match self.default_mode.as_deref() {
+            None => {}
+            Some(MODE_FULL_ACCESS) if !trusted => problems.push(format!(
+                "{from}: `defaultMode` `{MODE_FULL_ACCESS}` was left out; a project may ask more, not less"
+            )),
+            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_FULL_ACCESS)) => {
+                out.default_mode = Some(mode.to_string())
             }
-        };
-        let mut config = ProjectConfig::default();
-        if let Some(v) = file.permissions {
+            Some(other) => problems.push(format!(
+                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+            )),
+        }
+        if let Some(v) = self.permissions {
             match serde_json::from_value::<crate::permissions::Lists>(v) {
-                Ok(lists) => {
-                    if !lists.allow.is_empty() {
+                Ok(mut lists) => {
+                    if !trusted && !lists.allow.is_empty() {
                         problems.push(format!(
-                            "{shown}: `permissions.allow` was left out; a project may refuse tools, not allow them"
+                            "{from}: `permissions.allow` was left out; a project may refuse tools, not allow them"
                         ));
+                        lists.allow.clear();
                     }
-                    let lists = crate::permissions::Lists {
-                        allow: Vec::new(),
-                        deny: lists.deny,
-                    };
-                    config.deny =
-                        crate::permissions::Rules::read(&lists, &shown, &mut problems).deny;
+                    out.permissions = crate::permissions::Rules::read(&lists, from, problems);
                 }
-                Err(e) => problems.push(format!("{shown}: `permissions` was left out ({e})")),
+                Err(e) => problems.push(format!("{from}: `permissions` was left out ({e})")),
             }
         }
-        for key in file.rest.keys() {
+        for key in self.rest.keys() {
             problems.push(format!(
-                "{shown}: `{key}` was left out; a project file does not set it"
+                "{from}: `{key}` was left out; it is not a project setting"
             ));
         }
-        (config, problems)
+        out
     }
+}
+
+impl ProjectSettings {
+    /// `over`'s settings in place of these where it has them; the rules of both hold.
+    fn and(mut self, over: ProjectSettings) -> ProjectSettings {
+        self.model = over.model.or(self.model);
+        self.thinking = over.thinking.or(self.thinking);
+        self.default_mode = over.default_mode.or(self.default_mode);
+        self.permissions.extend(over.permissions);
+        self
+    }
+}
+
+/// The settings for sessions in `cwd`: its repository's `.codezal/config.json`, then the `projects` entry of the
+/// config file whose folder holds `cwd` most closely. What was left out is said in the second value.
+pub fn project_settings(config: &Config, cwd: &Path) -> (ProjectSettings, Vec<String>) {
+    let mut problems = Vec::new();
+    let root = crate::prompt::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let path = root.join(PROJECT_FILE);
+    let shown = path.display().to_string();
+    let from_repo = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<FileProjectSettings>(&text) {
+            Ok(f) => f.read(&shown, false, &mut problems),
+            Err(e) => {
+                problems.push(format!("{shown} was left out ({e})"));
+                ProjectSettings::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectSettings::default(),
+        Err(e) => {
+            problems.push(format!("{shown} could not be read ({e})"));
+            ProjectSettings::default()
+        }
+    };
+    let here = crate::folders::real(cwd);
+    let own = config
+        .projects
+        .iter()
+        .filter(|(folder, _)| here.starts_with(folder))
+        .max_by_key(|(folder, _)| folder.components().count())
+        .map(|(_, settings)| settings.clone())
+        .unwrap_or_default();
+    (from_repo.and(own), problems)
+}
+
+/// The `projects` of the config file by their folders, as written (`~` for the home folder).
+fn projects(
+    entries: &BTreeMap<String, Value>,
+    problems: &mut Vec<String>,
+) -> Vec<(PathBuf, ProjectSettings)> {
+    let home = crate::prompt::user_home();
+    entries
+        .iter()
+        .filter_map(|(folder, v)| {
+            let from = format!("`projects` entry `{folder}` in the config file");
+            let path = match (folder.strip_prefix("~/"), &home) {
+                (Some(rest), Some(home)) => home.join(rest),
+                _ => PathBuf::from(folder),
+            };
+            if !path.is_absolute() {
+                problems.push(format!(
+                    "{from} was left out: name the folder by its full path"
+                ));
+                return None;
+            }
+            match serde_json::from_value::<FileProjectSettings>(v.clone()) {
+                Ok(f) => Some((crate::folders::real(&path), f.read(&from, true, problems))),
+                Err(e) => {
+                    problems.push(format!("{from} was left out ({e})"));
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
@@ -521,11 +607,13 @@ impl Config {
                 }
             },
         };
+        let projects = projects(&file.projects, &mut config_problems);
         for p in &config_problems {
             tracing::warn!("{p}");
         }
         Ok(Config {
             permissions,
+            projects,
             home: home.into(),
             model,
             provider,
