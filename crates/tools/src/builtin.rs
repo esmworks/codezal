@@ -148,6 +148,11 @@ impl Tool for BashTool {
             .map(crate::removal::removals)
             .unwrap_or_default()
     }
+    fn command_words(&self, args: &Value) -> Vec<Vec<String>> {
+        str_arg(args, "command")
+            .map(crate::removal::words)
+            .unwrap_or_default()
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");

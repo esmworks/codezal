@@ -2123,6 +2123,7 @@ impl Session {
         let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
             let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
             folders::touches_keys(&paths, eng.home())
+                || folders::command_touches_keys(&tool.command_words(&args), &self.cwd, eng.home())
         };
         let mut req = if mode == MODE_FULL_ACCESS {
             Request::default()
