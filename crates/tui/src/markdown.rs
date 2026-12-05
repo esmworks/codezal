@@ -105,6 +105,8 @@ struct Renderer {
     /// The last block was a paragraph, so a list that follows belongs under it.
     after_paragraph: bool,
     table: Option<Table>,
+    /// The marker of the item just begun, while nothing else is on its line yet.
+    marker: Option<String>,
 }
 
 /// A fenced code block being read: its language as the fence names it, whether its closing fence has come, and
@@ -191,6 +193,11 @@ impl Renderer {
         }
     }
 
+    /// Whether the line holds only the marker of the item just begun.
+    fn bare_marker(&self) -> bool {
+        matches!((self.spans.as_slice(), &self.marker), ([only], Some(m)) if only.content == m.as_str())
+    }
+
     fn flush(&mut self) {
         if self.spans.is_empty() {
             return;
@@ -258,6 +265,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         link: None,
         after_paragraph: false,
         table: None,
+        marker: None,
     };
     let theme = crate::theme::current();
     let code = crate::theme::fg(theme.code);
@@ -294,7 +302,10 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                     }
                 }
                 Tag::List(start) => {
-                    r.flush();
+                    // A list that starts an item ("- 6. step") goes on the item's line, not under an empty bullet.
+                    if !r.bare_marker() {
+                        r.flush();
+                    }
                     // "Steps:" and the list under it read as one block, as the model wrote them.
                     if after_paragraph
                         && r.lists.is_empty()
@@ -305,7 +316,10 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                     r.lists.push(start);
                 }
                 Tag::Item => {
-                    r.flush();
+                    let shared = r.bare_marker();
+                    if !shared {
+                        r.flush();
+                    }
                     let depth = r.lists.len().saturating_sub(1);
                     let marker = match r.lists.last_mut() {
                         Some(Some(n)) => {
@@ -314,7 +328,13 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
                         }
                         _ => "• ".to_string(),
                     };
-                    r.text(&format!("{}{marker}", "  ".repeat(depth)), dim);
+                    let marker = if shared {
+                        marker
+                    } else {
+                        format!("{}{marker}", "  ".repeat(depth))
+                    };
+                    r.text(&marker, dim);
+                    r.marker = Some(marker);
                 }
                 Tag::BlockQuote(_) => {
                     r.flush();
@@ -656,6 +676,27 @@ mod tests {
         assert_eq!(clean("\u{1b}[31mred\u{1b}[0m ok\r"), "red ok");
         assert_eq!(clean("\u{1b}]0;title\u{7}x"), "x");
         assert_eq!(clean("\u{1b}]8;;http://x\u{1b}\\link"), "link");
+    }
+
+    #[test]
+    fn a_list_that_starts_an_item_shares_the_items_line() {
+        let lines = render("Kalanlar:\n- 6. `sandbox` kipi\n- 5. Biçimlendirici\n- README\n\nson");
+        assert_eq!(
+            texts(&lines),
+            [
+                "Kalanlar:",
+                "• 6. sandbox kipi",
+                "• 5. Biçimlendirici",
+                "• README",
+                "",
+                "son"
+            ]
+        );
+        // A list under an item's own text goes on a line of its own, indented.
+        assert_eq!(
+            texts(&render("- one\n  - two\n  - three")),
+            ["• one", "  • two", "  • three"]
+        );
     }
 
     #[test]
