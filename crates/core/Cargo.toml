@@ -25,6 +25,7 @@ codezal-exec.workspace = true
 codezal-store.workspace = true
 codezal-providers.workspace = true
 codezal-tools.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

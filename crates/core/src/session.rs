@@ -360,6 +360,11 @@ fn turn_spans(
 
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
 /// What a call refused by a kept rule gets, followed by the rule.
+/// The start of a call's result when a `beforeTool` hook refused it; what the hook said follows.
+pub const REFUSED_BY_HOOK: &str = "A hook refused this call:";
+/// How often `afterTurn` hooks may send the model back to work in one turn, so two that disagree cannot keep it
+/// going for ever.
+const HOOK_CONTINUES: u32 = 3;
 pub const REFUSED_BY_RULE: &str =
     "The user's permission rules refuse this call; do not try to get around them. The rule:";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
@@ -375,13 +380,13 @@ struct Ready {
     ctx: ToolContext,
 }
 
-/// Runs a call that [`Session::prepare`] allowed, or gives back why it does not run. A turn stopped while the
-/// call waited for others to be allowed does not start it.
-async fn run_ready(ready: Result<Ready, Box<ToolOutput>>) -> ToolOutput {
+/// Runs a call that [`Session::prepare`] allowed, or gives back why it does not run; true when it ran. A turn
+/// stopped while the call waited for others to be allowed does not start it.
+async fn run_ready(ready: Result<Ready, Box<ToolOutput>>) -> (ToolOutput, bool) {
     match ready {
-        Ok(r) if r.ctx.cancel.is_cancelled() => ToolOutput::error(CANCELLED_RESULT),
-        Ok(r) => r.tool.run(r.args, &r.ctx).await,
-        Err(out) => *out,
+        Ok(r) if r.ctx.cancel.is_cancelled() => (ToolOutput::error(CANCELLED_RESULT), false),
+        Ok(r) => (r.tool.run(r.args, &r.ctx).await, true),
+        Err(out) => (*out, false),
     }
 }
 /// Said to a subagent before its last model call.
@@ -1026,7 +1031,10 @@ impl Session {
             Ok(mut parts) => match self.expand_skill_command(eng, &mut parts) {
                 Err(e) => Err(e),
                 Ok(()) if parts.is_empty() => Err(RpcError::invalid_params("the prompt is empty")),
-                Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+                Ok(()) => match self.before_prompt(eng, &mut parts, &cancel).await {
+                    Err(e) => Err(e),
+                    Ok(()) => self.run_turn(eng, client, parts, &cancel, &mut rx).await,
+                },
             },
         };
         drop(turn);
@@ -1034,6 +1042,117 @@ impl Session {
         rx.close();
         while rx.try_recv().is_ok() {}
         result
+    }
+
+    /// Runs the `beforePrompt` hooks on a message from the person: one may refuse it, and what the others write is
+    /// added to it. A subagent's task comes from a model and is left alone.
+    async fn before_prompt(
+        &self,
+        eng: &Engine,
+        parts: &mut Vec<Part>,
+        cancel: &CancellationToken,
+    ) -> Result<(), RpcError> {
+        if self.parent.is_some() {
+            return Ok(());
+        }
+        let hooks = crate::hooks::for_folder(&eng.config, &self.cwd);
+        if hooks.before_prompt.is_empty() {
+            return Ok(());
+        }
+        let prompt: Vec<&str> = parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text { text } => Some(text.as_str()),
+                Part::Image { .. } => None,
+            })
+            .collect();
+        let said = crate::hooks::run(
+            &hooks.before_prompt,
+            crate::hooks::Event::BeforePrompt,
+            None,
+            json!({ "prompt": prompt.join("\n") }),
+            &self.hook_place(eng),
+            cancel,
+        )
+        .await;
+        if let Some(why) = said.blocked {
+            return Err(RpcError::invalid_params(format!(
+                "A hook refused this prompt: {why}"
+            )));
+        }
+        for text in said.output {
+            parts.push(Part::Text {
+                text: format!("[Added by a beforePrompt hook]\n{text}"),
+            });
+        }
+        Ok(())
+    }
+
+    fn hook_place<'a>(&'a self, eng: &'a Engine) -> crate::hooks::Place<'a> {
+        crate::hooks::Place {
+            cwd: &self.cwd,
+            env: &eng.env,
+            reaper: eng.reaper.as_deref(),
+            session_id: &self.id,
+        }
+    }
+
+    /// Runs the `afterTurn` hooks once the model has ended its turn with `answer`; what one that exits with status
+    /// 2 wrote, which the model is given to go on with.
+    async fn after_turn(
+        &self,
+        eng: &Engine,
+        answer: &str,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let hooks = crate::hooks::for_folder(&eng.config, &self.cwd);
+        if hooks.after_turn.is_empty() {
+            return None;
+        }
+        crate::hooks::run(
+            &hooks.after_turn,
+            crate::hooks::Event::AfterTurn,
+            None,
+            json!({ "answer": crate::hooks::clipped(answer, crate::hooks::RESULT_CHARS) }),
+            &self.hook_place(eng),
+            cancel,
+        )
+        .await
+        .blocked
+    }
+
+    /// Runs the `afterTool` hooks on a call that ran; one that exits with status 2 adds what it wrote to the
+    /// result, for the model to act on.
+    async fn after_tool(
+        &self,
+        eng: &Engine,
+        c: &ToolCallItem,
+        mut out: ToolOutput,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let hooks = crate::hooks::for_folder(&eng.config, &self.cwd);
+        if hooks.after_tool.is_empty() || cancel.is_cancelled() {
+            return out;
+        }
+        let data = json!({
+            "tool": c.name,
+            "input": parse_args(&c.arguments).unwrap_or(Value::Null),
+            "output": crate::hooks::clipped(&out.text, crate::hooks::RESULT_CHARS),
+            "isError": out.is_error,
+        });
+        let said = crate::hooks::run(
+            &hooks.after_tool,
+            crate::hooks::Event::AfterTool,
+            Some(&c.name),
+            data,
+            &self.hook_place(eng),
+            cancel,
+        )
+        .await;
+        if let Some(why) = said.blocked {
+            out.text = format!("{}\n\n[A hook said about this call]\n{why}", out.text);
+        }
+        out
     }
 
     /// The focus of a `/compact [focus]` message, `Some(None)` for a bare `/compact`; `None` for any other
@@ -1226,6 +1345,8 @@ impl Session {
         let mut compacted_for_overflow = false;
         // Likewise for reasoning blocks the provider refused, which are dropped from the history once.
         let mut stripped_reasoning = false;
+        // Times an `afterTurn` hook sent the model back to work.
+        let mut hook_continues = 0u32;
         loop {
             if cancel.is_cancelled() {
                 return Ok(done(StopReason::Cancelled, &usage));
@@ -1446,6 +1567,22 @@ impl Session {
                             Some(FinishReason::Refusal) => StopReason::Refusal,
                             _ => StopReason::EndTurn,
                         };
+                        if reason == StopReason::EndTurn
+                            && self.parent.is_none()
+                            && hook_continues < HOOK_CONTINUES
+                        {
+                            if let Some(why) = self.after_turn(eng, &text, cancel).await {
+                                hook_continues += 1;
+                                self.push(
+                                    eng,
+                                    vec![Item::user_text(format!(
+                                        "[A hook did not let the turn end yet. It said:]\n{why}"
+                                    ))],
+                                )
+                                .await;
+                                continue;
+                            }
+                        }
                         return Ok(done(reason, &usage));
                     }
                 }
@@ -1706,7 +1843,11 @@ impl Session {
         let mut outs = Vec::with_capacity(group.len());
         for c in group {
             let out = match done.next().await {
-                Some(out) => self.add_nested_instructions(c, out).await,
+                Some((out, true)) => {
+                    let out = self.after_tool(eng, c, out, cancel).await;
+                    self.add_nested_instructions(c, out).await
+                }
+                Some((out, false)) => out,
                 None => ToolOutput::error(CANCELLED_RESULT),
             };
             self.finish_call(client, &c.call_id, &out);
@@ -1726,7 +1867,11 @@ impl Session {
         if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
             return self.run_subagent(eng, client, c, cancel).await;
         }
-        let out = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
+        let (out, ran) = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
+        if !ran {
+            return out;
+        }
+        let out = self.after_tool(eng, c, out, cancel).await;
         self.add_nested_instructions(c, out).await
     }
 
@@ -1784,6 +1929,24 @@ impl Session {
         if mode == MODE_PLAN {
             if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
                 return Err(Box::new(ToolOutput::error(why)));
+            }
+        }
+        // Before the person is asked, so that a call a hook refuses is not put to them.
+        let hooks = crate::hooks::for_folder(&eng.config, &self.cwd);
+        if !hooks.before_tool.is_empty() {
+            let said = crate::hooks::run(
+                &hooks.before_tool,
+                crate::hooks::Event::BeforeTool,
+                Some(&c.name),
+                json!({ "tool": c.name, "input": args }),
+                &self.hook_place(eng),
+                cancel,
+            )
+            .await;
+            if let Some(why) = said.blocked {
+                return Err(Box::new(ToolOutput::error(format!(
+                    "{REFUSED_BY_HOOK} {why}"
+                ))));
             }
         }
         // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are

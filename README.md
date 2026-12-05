@@ -184,6 +184,30 @@ permissions to allow included, and wins over the repository's:
 A session takes the entry of the folder nearest above it. A model no connected provider offers is left out, and
 what a project file sets that it may not is named when the session opens.
 
+**Hooks** run your commands at points of a turn, to check, format or log what happens. They go under `hooks` in
+`~/.codezal/config.json`, or in a `projects` entry for that folder's sessions; a repository's `.codezal/config.json`
+cannot set them, since they run programs:
+
+```json
+{ "hooks": {
+    "beforePrompt": [{ "command": "git status --short" }],
+    "beforeTool":   [{ "match": "bash", "command": "~/bin/check-command" }],
+    "afterTool":    [{ "match": "edit|write", "command": "~/bin/format-changed", "timeout": 30 }],
+    "afterTurn":    [{ "command": "cargo test -q >/dev/null 2>&1 || { echo 'the tests fail'; exit 2; }" }] } }
+```
+
+A hook runs in the session's folder through the shell, with the environment commands get. `CODEZAL_HOOK_INPUT`
+names a JSON file with the event, the session id, the folder, and for tool events the tool's name and input (and
+after it, its output and whether it failed); `CODEZAL_HOOK_EVENT`, `CODEZAL_TOOL_NAME` and `CODEZAL_SESSION_ID` say
+the same in short. `match` names tools with `|` between them and `*` for any text, all tools when left out. Exit 2
+is the hook speaking, with what it wrote as its words: before a prompt it refuses the prompt; before a tool it
+refuses the call, and the model is told why; after a tool what it wrote is added to the result; after a turn it is
+given to the model as a new message and the turn goes on (three times in a turn at most). What a `beforePrompt` hook
+writes with exit 0 is added to the prompt; other output of exit 0 is ignored. Any other exit, or a hook that runs
+past its `timeout` (60 seconds by default), is logged and passed over, so a broken hook does not stop work. Hooks
+run one after another, in the order given; the first to exit 2 ends the rest. Hooks do not run in subagents'
+prompts or turns, nor for the subagent call itself; the tools a subagent calls do have them.
+
 `CODEZAL_HOME` moves the whole home folder (default `~/.codezal`).
 
 ## Behaviour worth knowing

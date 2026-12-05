@@ -67,6 +67,8 @@ pub struct Config {
     pub permissions: crate::permissions::Rules,
     /// Settings for the sessions of a folder and the folders in it ([`project_settings`]).
     pub projects: Vec<(PathBuf, ProjectSettings)>,
+    /// Commands run at points of every session's turns ([`crate::hooks`]).
+    pub hooks: crate::hooks::Hooks,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -222,6 +224,8 @@ pub(crate) struct FileConfig {
     /// Settings by folder, each read on its own.
     #[serde(default)]
     projects: BTreeMap<String, Value>,
+    /// Read on its own, so that a mistake in it leaves out only the hooks.
+    hooks: Option<Value>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -315,6 +319,8 @@ pub struct ProjectSettings {
     pub thinking: Option<String>,
     pub default_mode: Option<String>,
     pub permissions: crate::permissions::Rules,
+    /// Only from the user's own `projects` entries.
+    pub hooks: crate::hooks::Hooks,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -324,6 +330,7 @@ struct FileProjectSettings {
     thinking: Option<String>,
     default_mode: Option<String>,
     permissions: Option<Value>,
+    hooks: Option<Value>,
     /// Anything else, which is named as left out rather than failing the whole file.
     #[serde(flatten)]
     rest: BTreeMap<String, Value>,
@@ -370,6 +377,15 @@ impl FileProjectSettings {
                 Err(e) => problems.push(format!("{from}: `permissions` was left out ({e})")),
             }
         }
+        match self.hooks {
+            None => {}
+            Some(_) if !trusted => problems.push(format!(
+                "{from}: `hooks` was left out; hooks run programs, so only your own config file can set them"
+            )),
+            Some(v) => {
+                out.hooks = crate::hooks::Hooks::read(v, &format!("{from}: `hooks`"), problems)
+            }
+        }
         for key in self.rest.keys() {
             problems.push(format!(
                 "{from}: `{key}` was left out; it is not a project setting"
@@ -386,6 +402,7 @@ impl ProjectSettings {
         self.thinking = over.thinking.or(self.thinking);
         self.default_mode = over.default_mode.or(self.default_mode);
         self.permissions.extend(over.permissions);
+        self.hooks.extend(over.hooks);
         self
     }
 }
@@ -608,12 +625,19 @@ impl Config {
             },
         };
         let projects = projects(&file.projects, &mut config_problems);
+        let hooks = match file.hooks {
+            None => crate::hooks::Hooks::default(),
+            Some(v) => {
+                crate::hooks::Hooks::read(v, "`hooks` in the config file", &mut config_problems)
+            }
+        };
         for p in &config_problems {
             tracing::warn!("{p}");
         }
         Ok(Config {
             permissions,
             projects,
+            hooks,
             home: home.into(),
             model,
             provider,
