@@ -265,6 +265,7 @@ impl App {
         let mode = self.mode.clone();
         let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
         self.forget_turns();
+        self.forget_shell();
         let title = self.title.take();
         // What to show again if `id` does not open: the session left stays open in the agent until then.
         let back =

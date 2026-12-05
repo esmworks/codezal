@@ -104,6 +104,15 @@ impl App {
         }
     }
 
+    /// Leaving a session for another: what your commands printed was for the one left, so none of it goes with
+    /// the first message of the next, and a command still running is stopped (its report is dropped).
+    pub(super) fn forget_shell(&mut self) {
+        if let Some(run) = self.shell.take() {
+            run.cancel.cancel();
+        }
+        self.shell_context.clear();
+    }
+
     /// Esc while a command of yours runs: it is stopped, and nothing of it goes to the model.
     pub(super) fn stop_shell(&mut self) -> bool {
         let Some(run) = self.shell.take() else {
