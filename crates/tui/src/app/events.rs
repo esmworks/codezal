@@ -102,6 +102,7 @@ impl App {
                 self.turn_ended();
                 self.agent_gone = true;
             }
+            Event::Wakeup { session_id } => self.on_wakeup(session_id),
             Event::Permission { request, reply } => {
                 if Some(&request.session_id) == self.session.as_ref() {
                     // The change it asks to make is shown on the call, above the question.

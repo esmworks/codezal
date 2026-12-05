@@ -41,6 +41,7 @@ mod compaction;
 mod hooks;
 mod mcp_prompts;
 mod permission;
+pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
 use compaction::{context_estimate, Why};
 pub use mcp_prompts::{McpPrompt, McpServerState};
@@ -169,6 +170,14 @@ pub struct Session {
     /// Commands running in the background. A subagent shares its parent's, so they outlive it and the parent can
     /// read and stop them; they stop when the session is closed.
     pub(crate) jobs: Arc<codezal_exec::Jobs>,
+    /// The alarm the model set and what wakes the session when it is idle; see [`wake`].
+    pub(crate) wake: wake::Wake,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.wake.close();
+    }
 }
 
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
@@ -187,14 +196,6 @@ pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 const LAST_STEP: &str = "You have reached the last of the model calls you get for this task. Tools are off: do not \
 call any, since a call now is not run and ends your work without an answer. Answer in text only, with what you \
 found or did so far and what is left undone, so the agent that gave you the task can carry on from it.";
-/// What the model is told when background commands ended, one line each.
-fn ended_note(lines: &[String]) -> String {
-    format!(
-        "[Background commands ended: {}. Read what they wrote last with bash_output.]",
-        lines.join("; ")
-    )
-}
-
 /// The result of a tool a subagent called on its last model call, which does not run.
 const STEP_LIMIT_RESULT: &str = "not run: the subagent had used all its model calls";
 
@@ -238,6 +239,7 @@ impl Session {
             snapshots: OnceLock::new(),
             snapshots_off: AtomicBool::new(false),
             jobs: Default::default(),
+            wake: Default::default(),
         }
     }
 
@@ -301,6 +303,8 @@ impl Session {
         if let Ok(mut t) = self.turn.lock() {
             *t = None;
         }
+        // News that came after the turn's last model call is for a turn of its own.
+        self.wake.poke();
     }
 
     pub fn is_running(&self) -> bool {
@@ -704,13 +708,12 @@ impl Session {
                 told_to_answer = true;
                 self.push(eng, vec![Item::user_text(LAST_STEP)]).await;
             }
-            // Background commands that ended since the model last heard: it may be waiting on one. A subagent's
-            // end too, as they are shared; the session the person talks to is told, not a subagent at work.
+            // Background commands that ended since the model last heard, and the alarm if it went off: it may be
+            // waiting on one. A subagent's commands too, as they are shared; the session the person talks to is
+            // told, not a subagent at work.
             if self.parent.is_none() {
-                let ended = self.jobs.take_ended();
-                if !ended.is_empty() {
-                    self.push(eng, vec![Item::user_text(ended_note(&ended))])
-                        .await;
+                if let Some(news) = self.take_news() {
+                    self.push(eng, vec![Item::user_text(news)]).await;
                 }
             }
             let model_override = self.state.lock().await.model.clone();
@@ -990,10 +993,12 @@ fn offered(
         .collect()
 }
 
-/// The tools every session starts with: the built-in ones and `question`, which the session runs itself.
+/// The tools every session starts with: the built-in ones, and `question` and `schedule_wakeup`, which the session
+/// runs itself.
 pub(crate) fn base_tools() -> Registry {
     let mut r = Registry::builtin();
     r.add(Arc::new(crate::question::QuestionTool));
+    r.add(Arc::new(wake::ScheduleWakeupTool));
     r
 }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
+    method, Alarm, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
     McpServer, Message, NewSessionRequest, PromptRequest, QuestionRequest, QuestionResponse,
     RenameParams, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
     SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
@@ -158,6 +158,19 @@ impl Client for Peer {
     async fn question(&self, req: QuestionRequest) -> Result<QuestionResponse, RpcError> {
         self.ask(method::SESSION_QUESTION, &req).await
     }
+
+    fn wakes(&self) -> bool {
+        self.capabilities
+            .lock()
+            .is_ok_and(|c| c.pointer("/_meta/codezal/wake").and_then(Value::as_bool) == Some(true))
+    }
+
+    fn wakeup(&self, session_id: &str) {
+        self.send(Message::Notification {
+            method: method::SESSION_WAKEUP.into(),
+            params: json!({ "sessionId": session_id }),
+        });
+    }
 }
 
 /// Serves one client until its input ends.
@@ -207,12 +220,20 @@ where
             Ok(Message::Notification { method, params }) => {
                 handle_notification(&engine, &method, params)
             }
-            Ok(Message::Request { id, method, params }) if method == method::SESSION_PROMPT => {
+            Ok(Message::Request { id, method, params })
+                if method == method::SESSION_PROMPT || method == method::SESSION_WAKE =>
+            {
                 // The turn is reserved here, in message order, so a cancel sent right after the prompt finds it.
-                let started = parse::<PromptRequest>(params).and_then(|req| {
-                    let s = session(&engine, &req.session_id)?;
+                // A wake has no prompt: the session's news is its message.
+                let started = if method == method::SESSION_PROMPT {
+                    parse::<PromptRequest>(params).map(|req| (req.session_id, Some(req.prompt)))
+                } else {
+                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None))
+                }
+                .and_then(|(sid, prompt)| {
+                    let s = session(&engine, &sid)?;
                     let start = s.begin_turn()?;
-                    Ok((s, start, req.prompt))
+                    Ok((s, start, prompt))
                 });
                 match started {
                     Err(e) => peer.send(Message::Response { id, result: Err(e) }),
@@ -220,9 +241,11 @@ where
                         let (engine, peer) = (engine.clone(), peer.clone());
                         tasks.spawn(async move {
                             let client: Arc<dyn Client> = peer.clone();
-                            let result = answered(s.run_prompt(&engine, &client, start, prompt))
-                                .await
-                                .and_then(to_value);
+                            let result = match prompt {
+                                Some(p) => answered(s.run_prompt(&engine, &client, start, p)).await,
+                                None => answered(s.run_wake(&engine, &client, start)).await,
+                            }
+                            .and_then(to_value);
                             peer.send(Message::Response { id, result });
                         });
                     }
@@ -248,6 +271,7 @@ where
                     // After the response, so the client knows the session the update is for.
                     if let Some(s) = opened.and_then(|id| engine.session(&id)) {
                         announce_commands(&engine, &peer, &s);
+                        s.watch(peer.clone());
                     }
                 });
             }
@@ -261,6 +285,8 @@ where
     })
     .await;
     for s in engine.all_sessions() {
+        // A waiter holds the client, which would keep the writer below waiting for more.
+        s.wake.close();
         close_mcp(&s).await;
     }
     drop(peer);
@@ -429,6 +455,7 @@ async fn handle(
             let p: SessionIdParams = parse(params)?;
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
+                s.wake.close();
                 close_mcp(&s).await;
                 if s.parent.is_none() {
                     s.jobs.stop_all();
@@ -440,6 +467,7 @@ async fn handle(
             let p: SessionIdParams = parse(params)?;
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
+                s.wake.close();
                 close_mcp(&s).await;
                 if s.parent.is_none() {
                     s.jobs.stop_all();
@@ -489,7 +517,16 @@ async fn handle(
                     ended: j.ended.map(|e| e.to_string()),
                 })
                 .collect();
-            Ok(serde_json::to_value(JobsResult { jobs }).unwrap_or_default())
+            let alarm = s.wake.waiting().map(|(left, note)| Alarm {
+                seconds: left.as_secs_f64(),
+                note,
+            });
+            Ok(serde_json::to_value(JobsResult { jobs, alarm }).unwrap_or_default())
+        }
+        method::SESSION_CANCEL_ALARM => {
+            let p: SessionIdParams = parse(params)?;
+            session(engine, &p.session_id)?.wake.cancel();
+            Ok(json!({}))
         }
         method::SESSION_STOP_JOB => {
             let p: StopJobParams = parse(params)?;
@@ -674,7 +711,7 @@ fn initialize() -> Value {
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
             "providers": {},
-            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true, "question": true}}
+            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true, "question": true, "wake": true}}
         },
         "agentInfo": {"name": "codezal", "title": "Codezal", "version": env!("CARGO_PKG_VERSION")},
         "authMethods": []

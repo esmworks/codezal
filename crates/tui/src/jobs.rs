@@ -1,4 +1,5 @@
-//! The commands the agent runs in the background: their list, the count under the input, and one's output.
+//! The commands the agent runs in the background: their list, the count under the input, and one's output; and the
+//! alarm the model set, listed with them since it too wakes the agent later.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -17,6 +18,33 @@ pub struct JobView {
     pub lines: Vec<String>,
     /// Shown while there is nothing to show: that nothing came yet, or why it could not be read.
     pub note: Option<String>,
+}
+
+/// The id of the alarm's row in the list, which no command has.
+pub const ALARM_ROW: &str = "alarm";
+
+/// The alarm the model set, with the time it goes off by this machine's clock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alarm {
+    pub at: chrono::DateTime<chrono::Local>,
+    pub note: String,
+}
+
+impl Alarm {
+    /// The alarm as the agent listed it just now.
+    pub fn from_listed(a: codezal_protocol::Alarm) -> Alarm {
+        let ms = (a.seconds.max(0.0) * 1000.0) as i64;
+        Alarm {
+            at: chrono::Local::now() + chrono::Duration::milliseconds(ms),
+            note: a.note,
+        }
+    }
+
+    /// What the status line says of it, by the clock rather than a countdown, which would go stale between frames;
+    /// none once the time has passed.
+    pub fn label(&self) -> Option<String> {
+        (self.at > chrono::Local::now()).then(|| format!("alarm {}", self.at.format("%H:%M")))
+    }
 }
 
 pub fn running(jobs: &[Job]) -> usize {
@@ -40,24 +68,37 @@ pub fn state(j: &Job) -> String {
     }
 }
 
-/// The rows of the list: each command, running ones first, the latest first among them.
-pub fn rows(jobs: &[Job]) -> Vec<crate::picker::Row> {
+/// The rows of the list: the alarm, then each command, running ones first, the latest first among them.
+pub fn rows(jobs: &[Job], alarm: Option<&Alarm>) -> Vec<crate::picker::Row> {
     let mut list: Vec<&Job> = jobs.iter().collect();
     list.sort_by_key(|j| (j.ended.is_some(), std::cmp::Reverse(number(&j.id))));
-    list.into_iter()
-        .map(|j| crate::picker::Row {
-            id: j.id.clone(),
-            title: format!("{} {}", j.id, first_line(&j.command)),
-            detail: state(j),
-            group: if j.ended.is_some() {
-                "Ended"
-            } else {
-                "Running"
-            }
-            .into(),
+    let alarm = alarm.and_then(|a| {
+        Some(crate::picker::Row {
+            id: ALARM_ROW.into(),
+            title: a.label()?,
+            detail: first_line(&a.note),
+            group: "Alarm".into(),
             current: false,
-            deletable: j.ended.is_none(),
+            deletable: true,
         })
+    });
+    alarm
+        .into_iter()
+        .chain(list.into_iter().map(|j| {
+            crate::picker::Row {
+                id: j.id.clone(),
+                title: format!("{} {}", j.id, first_line(&j.command)),
+                detail: state(j),
+                group: if j.ended.is_some() {
+                    "Ended"
+                } else {
+                    "Running"
+                }
+                .into(),
+                current: false,
+                deletable: j.ended.is_none(),
+            }
+        }))
         .collect()
 }
 
@@ -136,7 +177,7 @@ mod tests {
             job("bg2", Some("exited with code 0")),
             job("bg10", None),
         ];
-        let rows = rows(&jobs);
+        let rows = rows(&jobs, None);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["bg10", "bg1", "bg2"]);
         assert_eq!(rows[0].title, "bg10 npm run dev …");
@@ -149,6 +190,27 @@ mod tests {
             Some("2 background commands")
         );
         assert_eq!(status_label(&jobs[1..2]), None);
+    }
+
+    #[test]
+    fn the_alarm_is_listed_first_until_its_time_passes() {
+        let jobs = [job("bg1", None)];
+        let alarm = Alarm::from_listed(codezal_protocol::Alarm {
+            seconds: 600.0,
+            note: "check the deploy\nand the logs".into(),
+        });
+        let rows = rows(&jobs, Some(&alarm));
+        assert_eq!(rows[0].id, ALARM_ROW);
+        assert!(rows[0].title.starts_with("alarm "), "{}", rows[0].title);
+        assert_eq!(rows[0].detail, "check the deploy …");
+        assert!(rows[0].deletable);
+        assert_eq!(rows[1].id, "bg1");
+        let gone = Alarm {
+            at: chrono::Local::now() - chrono::Duration::seconds(1),
+            note: "n".into(),
+        };
+        assert_eq!(gone.label(), None);
+        assert_eq!(super::rows(&jobs, Some(&gone)).len(), 1);
     }
 
     #[test]

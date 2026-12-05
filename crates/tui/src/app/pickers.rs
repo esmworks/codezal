@@ -594,6 +594,8 @@ impl App {
                     self.picker.clear();
                     self.open_subagent(id);
                 }
+                // The alarm has no output to see; Ctrl+D takes it back.
+                Kind::Jobs if id == crate::jobs::ALARM_ROW => {}
                 Kind::Jobs => {
                     self.picker.clear();
                     self.open_job(id);

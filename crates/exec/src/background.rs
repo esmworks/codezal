@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::{ProcessGroup, Reaper};
@@ -59,6 +59,8 @@ struct Job {
     read_to: Mutex<u64>,
     /// Whether the model knows the command ended: it was told, or it read the output after the end.
     told: AtomicBool,
+    /// The [`Jobs::news`] of the session that started it.
+    news: Arc<Notify>,
 }
 
 /// A background command as listed for a person.
@@ -91,6 +93,8 @@ pub struct JobRead {
 pub struct Jobs {
     jobs: Mutex<Vec<Arc<Job>>>,
     next: AtomicU32,
+    /// Signalled when a command ends on its own; see [`Jobs::news`].
+    news: Arc<Notify>,
 }
 
 impl Jobs {
@@ -123,6 +127,7 @@ impl Jobs {
             stop: CancellationToken::new(),
             read_to: Mutex::new(0),
             told: AtomicBool::new(false),
+            news: self.news.clone(),
         });
         tokio::spawn(watch_job(job.clone(), child, rx, file, reaper));
         if let Ok(mut jobs) = self.jobs.lock() {
@@ -273,6 +278,25 @@ impl Jobs {
             .collect()
     }
 
+    /// Whether a command ended on its own, not stopped, and the model was not told yet: news worth waking an idle
+    /// session for. A stopped command was stopped by the model or the person, who know.
+    pub fn has_news(&self) -> bool {
+        self.jobs.lock().is_ok_and(|jobs| {
+            jobs.iter().any(|j| {
+                matches!(
+                    j.progress.borrow().ended,
+                    Some(Ended::Exited(_) | Ended::Signalled(_))
+                ) && !j.told.load(Ordering::Relaxed)
+            })
+        })
+    }
+
+    /// Signalled with `notify_one` each time a command ends on its own: one waiter is meant, and an end while it
+    /// does not wait is kept for its next wait. A handle of its own, so waiting does not keep the commands alive.
+    pub fn news(&self) -> Arc<Notify> {
+        self.news.clone()
+    }
+
     /// Every command kept, oldest first.
     pub fn list(&self) -> Vec<JobInfo> {
         let Ok(jobs) = self.jobs.lock() else {
@@ -377,10 +401,14 @@ async fn watch_job(
         }
     };
     let lasted = job.started.elapsed();
+    let on_its_own = ended != Ended::Stopped;
     job.progress.send_modify(|p| {
         p.ended = Some(ended);
         p.lasted = Some(lasted);
     });
+    if on_its_own {
+        job.news.notify_one();
+    }
 }
 
 #[cfg(test)]
@@ -423,8 +451,27 @@ mod tests {
         let (id, _) = jobs.start("exit 3", dir.path(), &env(), None).unwrap();
         let mut rx = jobs.get(&id).unwrap().progress.subscribe();
         rx.wait_for(|p| p.ended.is_some()).await.unwrap();
+        assert!(jobs.has_news());
         assert_eq!(jobs.take_ended(), vec!["bg1 `exit 3` exited with code 3"]);
         assert!(jobs.take_ended().is_empty());
+        assert!(!jobs.has_news(), "told, so no longer news");
+    }
+
+    #[tokio::test]
+    async fn an_end_on_its_own_is_news_and_a_stop_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::default();
+        let (id, _) = jobs.start("sleep 30", dir.path(), &env(), None).unwrap();
+        jobs.stop(&id).await.unwrap();
+        assert!(!jobs.has_news());
+        let news = jobs.news();
+        let quiet = tokio::time::timeout(Duration::from_millis(200), news.notified()).await;
+        assert!(quiet.is_err(), "a stop does not wake");
+        jobs.start("exit 0", dir.path(), &env(), None).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), news.notified())
+            .await
+            .expect("an end on its own wakes");
+        assert!(jobs.has_news());
     }
 
     #[tokio::test]

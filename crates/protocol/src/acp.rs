@@ -62,6 +62,18 @@ pub mod method {
     /// Stops a background command and what it started, Codezal's own: `{sessionId, id}` gives `{ended}`, how it
     /// ended.
     pub const SESSION_STOP_JOB: &str = "_codezal/session/stop_job";
+    /// Tells the client that a session with no turn running has news for the model, Codezal's own and sent by the
+    /// agent as a notification: `{sessionId}`. The news is a background command that ended on its own or the
+    /// alarm the model set with `schedule_wakeup`. Sent only to a client that says
+    /// `clientCapabilities._meta.codezal.wake: true` in `initialize`, which answers with [`SESSION_WAKE`] when it
+    /// can start a turn; the next turn gets the news anyway, so a client may also leave it for that.
+    pub const SESSION_WAKEUP: &str = "_codezal/session/wakeup";
+    /// Runs a turn for the news of an idle session, Codezal's own: `{sessionId}` gives what `session/prompt`
+    /// gives. The news goes to the model as a message, which the client is shown as a `user_message_chunk`; with
+    /// no news left, the turn ends at once and adds nothing.
+    pub const SESSION_WAKE: &str = "_codezal/session/wake";
+    /// Takes back the alarm the model set, Codezal's own: `{sessionId}` gives `{}`.
+    pub const SESSION_CANCEL_ALARM: &str = "_codezal/session/cancel_alarm";
     /// Questions from the model to the person, Codezal's own and sent by the agent: [`QuestionRequest`] gives
     /// [`QuestionResponse`]. Sent only to a client that says `clientCapabilities._meta.codezal.question: true` in
     /// `initialize`; any other is asked each question with `session/request_permission`, one option per choice.
@@ -413,6 +425,19 @@ pub struct StopJobParams {
 #[serde(rename_all = "camelCase")]
 pub struct JobsResult {
     pub jobs: Vec<Job>,
+    /// The alarm the model set with `schedule_wakeup`, while it has not gone off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alarm: Option<Alarm>,
+}
+
+/// The alarm of a session, as [`method::SESSION_JOBS`] gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alarm {
+    /// Seconds until it goes off.
+    pub seconds: f64,
+    /// What the model wrote to be told when it goes off.
+    pub note: String,
 }
 
 /// A background command, as [`method::SESSION_JOBS`] lists it.

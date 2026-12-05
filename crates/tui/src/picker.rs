@@ -290,7 +290,11 @@ impl Screen {
                 }
             }
             KeyCode::Char('d')
-                if ctrl && matches!(self.kind, Kind::Sessions { .. } | Kind::Providers) =>
+                if ctrl
+                    && matches!(
+                        self.kind,
+                        Kind::Sessions { .. } | Kind::Providers | Kind::Jobs
+                    ) =>
             {
                 let Some(r) = self.selected_row() else {
                     return Action::None;

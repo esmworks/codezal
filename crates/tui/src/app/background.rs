@@ -96,19 +96,21 @@ impl App {
             return;
         }
         // An agent without background commands, or one that failed to list them, shows none.
-        self.jobs = r
+        let listed = r
             .ok()
-            .and_then(|v| serde_json::from_value::<codezal_protocol::JobsResult>(v).ok())
-            .map(|r| r.jobs)
-            .unwrap_or_default();
+            .and_then(|v| serde_json::from_value::<codezal_protocol::JobsResult>(v).ok());
+        let (jobs, alarm) = listed.map_or((Vec::new(), None), |r| (r.jobs, r.alarm));
+        self.jobs = jobs;
+        self.alarm = alarm.map(crate::jobs::Alarm::from_listed);
         self.read_job();
+        let rows = crate::jobs::rows(&self.jobs, self.alarm.as_ref());
         if let Some(top) = self
             .picker
             .last_mut()
             .filter(|p| p.kind == crate::picker::Kind::Jobs)
         {
-            top.update_rows(crate::jobs::rows(&self.jobs));
-            top.info = self.jobs.is_empty().then(|| NO_JOBS.into());
+            top.info = rows.is_empty().then(|| NO_JOBS.into());
+            top.update_rows(rows);
         }
     }
 
@@ -120,8 +122,9 @@ impl App {
         }
         let mut screen =
             crate::picker::Screen::new(crate::picker::Kind::Jobs, "Background commands");
-        screen.set_rows(crate::jobs::rows(&self.jobs));
-        screen.info = self.jobs.is_empty().then(|| NO_JOBS.into());
+        let rows = crate::jobs::rows(&self.jobs, self.alarm.as_ref());
+        screen.info = rows.is_empty().then(|| NO_JOBS.into());
+        screen.set_rows(rows);
         self.picker.push(screen);
         self.fetch_jobs();
     }
@@ -161,8 +164,12 @@ impl App {
         }
     }
 
-    /// Asks the agent to stop background command `id` and what it started.
+    /// Asks the agent to stop background command `id` and what it started, or to take back the alarm.
     pub(super) fn stop_job(&mut self, id: String) {
+        if id == crate::jobs::ALARM_ROW {
+            self.cancel_alarm();
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };

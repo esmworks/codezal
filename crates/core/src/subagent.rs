@@ -221,11 +221,12 @@ impl Client for ChildClient {
     }
 }
 
-/// The parent's tools a subagent gets: all of them or those its definition names, never `subagent`.
+/// The parent's tools a subagent gets: all of them or those its definition names, never `subagent`, and never
+/// `schedule_wakeup`: a subagent's work ends with its answer, and nothing wakes it after.
 fn child_registry(parent: &Registry, agent: &Agent) -> Registry {
     let mut r = Registry::default();
     for name in parent.names() {
-        if name == NAME {
+        if name == NAME || name == crate::session::wake::NAME {
             continue;
         }
         if agent.tools.as_ref().is_some_and(|t| !t.contains(&name)) {
@@ -239,7 +240,9 @@ fn child_registry(parent: &Registry, agent: &Agent) -> Registry {
         let have = r.names();
         let missing: Vec<&str> = wanted
             .iter()
-            .filter(|w| !have.contains(w) && w.as_str() != NAME)
+            .filter(|w| {
+                !have.contains(w) && w.as_str() != NAME && w.as_str() != crate::session::wake::NAME
+            })
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
@@ -652,15 +655,16 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_gets_the_tools_its_agent_names_but_never_subagent() {
+    fn a_subagent_gets_the_tools_its_agent_names_but_never_subagent_or_an_alarm() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut parent = Registry::builtin();
+        let mut parent = crate::session::base_tools();
         parent.add(Arc::new(SubagentTool::new(tmp.path(), tmp.path())));
         let all = agents::agents(tmp.path(), tmp.path());
         let general = all.iter().find(|a| a.name == "general").unwrap();
         let names = child_registry(&parent, general).names();
         assert!(names.contains(&"bash".to_string()));
         assert!(!names.contains(&NAME.to_string()));
+        assert!(!names.contains(&crate::session::wake::NAME.to_string()));
         let explore = all.iter().find(|a| a.name == "explore").unwrap();
         assert_eq!(
             child_registry(&parent, explore).names(),

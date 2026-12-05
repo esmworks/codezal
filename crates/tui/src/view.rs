@@ -486,8 +486,11 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(c) = &app.cost {
         left.push(cost_label(c));
     }
-    if let Some(jobs) = crate::jobs::status_label(&app.jobs) {
-        left.push(format!("{jobs} · /jobs"));
+    let alarm = app.alarm.as_ref().and_then(crate::jobs::Alarm::label);
+    match (crate::jobs::status_label(&app.jobs), alarm) {
+        (Some(jobs), Some(alarm)) => left.push(format!("{jobs} · {alarm} · /jobs")),
+        (Some(one), None) | (None, Some(one)) => left.push(format!("{one} · /jobs")),
+        (None, None) => {}
     }
     // The thinking level is shown once it is set, next to the model it applies to.
     let thinking = match app.thinking.as_str() {

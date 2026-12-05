@@ -64,6 +64,14 @@ pub trait Client: Send + Sync {
     fn asking(&self) -> Asking {
         Asking::Permission
     }
+    /// Whether the client starts a turn when told that an idle session has news ([`Client::wakeup`]); only then
+    /// may the model set an alarm.
+    fn wakes(&self) -> bool {
+        false
+    }
+    /// Tells the client that session `session_id`, with no turn running, has news for the model; it answers with
+    /// `_codezal/session/wake` when it can take a turn.
+    fn wakeup(&self, _session_id: &str) {}
     /// Puts the model's questions to the person; only called when [`Client::asking`] says
     /// [`Asking::Questions`].
     async fn question(
