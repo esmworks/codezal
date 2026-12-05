@@ -30,6 +30,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # A test that hangs would otherwise hold the job for GitHub's six-hour limit; a whole run takes about 20 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,6 +48,7 @@ jobs:
   # use Unix terminals and signals, so here only the crates' own tests run.
   windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       # Test fixtures are compared byte for byte; a checkout with CRLF line ends would not match them.
       - run: git config --global core.autocrlf false

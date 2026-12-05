@@ -123,6 +123,44 @@ fn agent_errors(out: &Path) -> String {
     report
 }
 
+/// The agent's output lines, read on a thread of their own so that a wait for one can end. An agent that stops
+/// writing then fails the test with what it said last, rather than holding the test, and the CI job, until the job
+/// is killed with nothing to show.
+struct Output {
+    rx: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Output {
+    fn new(from: impl std::io::Read + Send + 'static) -> Output {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(from).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Output {
+            rx,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The next line, or none once `deadline` has passed or the output ended.
+    fn next_before(&mut self, deadline: Instant) -> Option<String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = self.rx.recv_timeout(left).ok()?;
+        self.seen.push(line.chars().take(300).collect());
+        Some(line)
+    }
+
+    /// The last lines read, for a failure's message.
+    fn last(&self) -> String {
+        self.seen[self.seen.len().saturating_sub(8)..].join("\n")
+    }
+}
+
 fn processes_matching(needle: &str) -> Vec<String> {
     let out = Command::new("ps")
         .args(["-axo", "pid=,command="])
@@ -171,7 +209,7 @@ fn killing_codezal_kills_its_running_command() {
         .spawn()
         .unwrap();
     let mut stdin = agent.stdin.take().unwrap();
-    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+    let mut out = Output::new(agent.stdout.take().unwrap());
     let mut send = |v: serde_json::Value| {
         stdin.write_all(format!("{v}\n").as_bytes()).unwrap();
         stdin.flush().unwrap();
@@ -190,8 +228,7 @@ fn killing_codezal_kills_its_running_command() {
     let mut session = None;
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut running = false;
-    while Instant::now() < deadline {
-        let Some(Ok(line)) = lines.next() else { break };
+    while let Some(line) = out.next_before(deadline) {
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         if v["id"] == 3 {
             let sid = v["result"]["sessionId"].as_str().unwrap().to_string();
@@ -206,7 +243,14 @@ fn killing_codezal_kills_its_running_command() {
             break;
         }
     }
-    assert!(session.is_some() && running, "the command never started");
+    if !(session.is_some() && running) {
+        let _ = agent.kill();
+        let _ = fake.kill();
+        panic!(
+            "the command never started; the agent said last:\n{}",
+            out.last()
+        );
+    }
     // Give the shell a moment to start sleep.
     std::thread::sleep(Duration::from_millis(500));
     assert!(
@@ -262,13 +306,19 @@ fn cancel_sent_with_the_prompt_stops_the_turn() {
         .spawn()
         .unwrap();
     let mut stdin = agent.stdin.take().unwrap();
-    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
-    let mut read_response = |id: i64| -> serde_json::Value {
+    let mut out = Output::new(agent.stdout.take().unwrap());
+    let mut read_response = |id: i64| -> Result<serde_json::Value, String> {
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let line = lines.next().expect("agent output ended").unwrap();
+            let Some(line) = out.next_before(deadline) else {
+                return Err(format!(
+                    "no answer to request {id}; the agent said last:\n{}",
+                    out.last()
+                ));
+            };
             let v: serde_json::Value = serde_json::from_str(&line).unwrap();
             if v["id"] == id && v.get("method").is_none() {
-                return v;
+                return Ok(v);
             }
         }
     };
@@ -282,7 +332,7 @@ fn cancel_sent_with_the_prompt_stops_the_turn() {
     );
     stdin.write_all(init.as_bytes()).unwrap();
     stdin.flush().unwrap();
-    let sid = read_response(3)["result"]["sessionId"]
+    let sid = read_response(3).unwrap()["result"]["sessionId"]
         .as_str()
         .unwrap()
         .to_string();
@@ -296,13 +346,17 @@ fn cancel_sent_with_the_prompt_stops_the_turn() {
     stdin.flush().unwrap();
     let started = Instant::now();
     let resp = read_response(4);
+    let took = started.elapsed();
     drop(stdin);
+    // Killed rather than waited for: an agent that does not end would hold the test.
+    let _ = agent.kill();
     let _ = agent.wait();
     let _ = fake.kill();
     let _ = fake.wait();
+    let resp = resp.unwrap();
     assert_eq!(resp["result"]["stopReason"], "cancelled", "{resp}");
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the turn was not stopped promptly"
+        took < Duration::from_secs(5),
+        "the turn was not stopped promptly: {took:?}"
     );
 }
