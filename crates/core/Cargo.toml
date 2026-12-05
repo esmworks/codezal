@@ -26,6 +26,8 @@ codezal-store.workspace = true
 codezal-providers.workspace = true
 codezal-tools.workspace = true
 tempfile.workspace = true
+# Already in the build through rustls; SHA-256 and a secure random source for the sign-in to MCP servers.
+ring = "0.17"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -100,6 +100,16 @@ fn decision(home: &Path, p: &ProjectMcp) -> Option<bool> {
         .map(|d| d.trusted)
 }
 
+/// The project's `.mcp.json`, its servers and what was decided about it, for `codezal mcp list`.
+pub fn listing(
+    cwd: &Path,
+    home: &Path,
+) -> Option<(PathBuf, BTreeMap<String, Value>, Option<bool>)> {
+    let p = find(cwd)?;
+    let decided = decision(home, &p);
+    Some((p.path, p.servers, decided))
+}
+
 /// The project's `.mcp.json` when nobody has decided about it as it is now: the question to ask.
 pub fn pending(cwd: &Path, home: &Path) -> Option<ProjectMcp> {
     find(cwd).filter(|p| decision(home, p).is_none())

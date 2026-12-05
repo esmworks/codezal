@@ -839,7 +839,24 @@ async fn connect_mcp(
     servers: &[ConfiguredMcp],
 ) -> Vec<String> {
     let connects = servers.iter().map(|c| async move {
-        let server = &c.server;
+        // A kept sign-in goes with the requests, renewed first when it has run out.
+        let mut server = c.server.clone();
+        match crate::mcp_auth::header(engine.home(), &engine.http, &server).await {
+            Ok(Some(value)) => {
+                if let McpServer::Http { headers, .. } = &mut server {
+                    headers.push(codezal_protocol::HttpHeader {
+                        name: "Authorization".into(),
+                        value,
+                    });
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let p = format!("MCP server `{}` is not available: {e:#}", server.name());
+                return (c, Err(p), Ok(Vec::new()));
+            }
+        }
+        let server = &server;
         let connect = async {
             let conn = Connection::connect(
                 server,

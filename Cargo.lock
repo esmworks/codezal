@@ -338,6 +338,7 @@ dependencies = [
  "futures",
  "image",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "serde_yaml",

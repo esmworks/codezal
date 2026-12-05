@@ -404,6 +404,20 @@ prompts or turns, nor for the subagent call itself; the tools a subagent calls d
   servers offer resources, the model gets `list_mcp_resources` and `read_mcp_resource`, asked about as MCP tools are;
   binary contents are named, not given, and a read gives at most 100,000 characters.
 
+  `codezal mcp add <name> -- <command> [args]` (with `--env NAME=VALUE` and `--cwd`) or `codezal mcp add <name>
+  --url <url>` (with `--header "Name: value"`) adds a server to every session; `--force` replaces one added before.
+  These are kept in `~/.codezal/mcp.json`, owner-only, so `config.json` stays as you wrote it, and a name there wins
+  over the same name in `mcp.json`. `codezal mcp list` shows the servers a session in the current folder could use,
+  where each is named and why one is not used, with the names of its variables and headers but not their values;
+  `codezal mcp remove <name>` removes one added with `add`.
+
+  An HTTP server that wants a sign-in answers 401, and the session says so. `codezal mcp login <name>` signs in as
+  MCP's authorization asks: it finds the authorization server from the server's metadata, registers codezal there,
+  opens the browser (and prints the address) for you to sign in, and takes the token through a page on
+  `127.0.0.1`. The token is kept in `~/.codezal/mcp-auth.json`, owner-only and for that URL alone; sessions send it
+  and renew it when it runs out. `codezal mcp logout <name>` forgets it. An authorization server that does not let
+  clients register themselves is not supported yet, and a server's own `Authorization` header wins over a sign-in.
+
   A repository can list servers in a `.mcp.json` at its root, in the same format. They are not started until you
   allow them: when the TUI opens in that repository it lists them, with the command each runs, and asks once. The
   answer is kept in `~/.codezal/trusted-mcp.json` with the file's exact contents, so any change to `.mcp.json`

@@ -226,6 +226,9 @@ pub(crate) struct FileConfig {
     projects: BTreeMap<String, Value>,
     /// Read on its own, so that a mistake in it leaves out only the hooks.
     hooks: Option<Value>,
+    /// What was left out while the file was put together with others, such as `mcp.json`.
+    #[serde(skip)]
+    problems: Vec<String>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -536,6 +539,19 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileConfig::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        let mut file = file;
+        // Servers added with `codezal mcp add`; config.json's own win, being the person's own writing.
+        match crate::mcp_file::read(home) {
+            Ok(added) => {
+                for (name, v) in added {
+                    file.mcp_servers.entry(name).or_insert(v);
+                }
+            }
+            Err(e) => file.problems.push(format!(
+                "{} was left out: {e:#}",
+                crate::mcp_file::path(home).display()
+            )),
+        }
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         Self::from_parts_with(home, file, &env, &Stored::load(home))
             .with_context(|| format!("in {}", path.display()))
@@ -560,7 +576,7 @@ impl Config {
     /// server does not understand, and a misspelt `ask` would otherwise run commands without asking.
     pub(crate) fn from_parts_with(
         home: &Path,
-        file: FileConfig,
+        mut file: FileConfig,
         env: &dyn Fn(&str) -> Option<String>,
         stored: &Stored,
     ) -> Result<Config> {
@@ -643,7 +659,7 @@ impl Config {
             tracing::warn!("{p}");
         }
         let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
-        let mut config_problems = Vec::new();
+        let mut config_problems = std::mem::take(&mut file.problems);
         let file_compaction = match file.compaction {
             None => FileCompaction::default(),
             Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {

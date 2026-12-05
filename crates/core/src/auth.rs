@@ -63,8 +63,10 @@ fn take_turn(home: &Path, name: &str) -> std::io::Result<Turn> {
     })
 }
 
+const FILE: &str = "auth.json";
+
 pub fn path(home: &Path) -> PathBuf {
-    home.join("auth.json")
+    home.join(FILE)
 }
 
 /// The saved keys by provider id. An unreadable file counts as empty, with a warning: a broken key file should
@@ -124,20 +126,25 @@ fn read(home: &Path) -> std::io::Result<Map<String, Value>> {
 }
 
 fn write(home: &Path, all: &Map<String, Value>) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(all).map_err(std::io::Error::other)?;
+    write_private(home, FILE, &text)
+}
+
+/// Writes `text` to `name` in `home`, readable by its owner alone, whole or not at all.
+pub(crate) fn write_private(home: &Path, name: &str, text: &str) -> std::io::Result<()> {
     if !home.exists() {
         create_private_dir(home)?;
     }
-    let text = serde_json::to_string_pretty(all).map_err(std::io::Error::other)?;
     // A name of its own for every write, so that no write removes or renames another's file.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let tmp = home.join(format!(".auth.json.{}.{n}.tmp", std::process::id()));
+    let tmp = home.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let result = (|| {
         let mut f = private_file(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.write_all(b"\n")?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path(home))
+        std::fs::rename(&tmp, home.join(name))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

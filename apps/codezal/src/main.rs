@@ -7,6 +7,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 mod exec;
+mod mcp;
 
 /// Hidden subcommand that runs the process reaper (see codezal-exec).
 const REAPER_COMMAND: &str = "__reaper";
@@ -57,6 +58,11 @@ enum Command {
         #[arg(long, short = 'o', value_name = "FILE")]
         output_last_message: Option<PathBuf>,
         prompt: Vec<String>,
+    },
+    /// Add, list and remove MCP servers, and sign in to those that ask for it.
+    Mcp {
+        #[command(subcommand)]
+        command: mcp::McpCommand,
     },
     /// What models cost, which codezal uses to tell what a session has cost.
     Prices {
@@ -195,6 +201,7 @@ fn main() -> Result<()> {
                 })
                 .await
             }
+            Some(Command::Mcp { command }) => mcp::run(command).await,
             Some(Command::Prices {
                 command: PricesCommand::Update { from, out },
             }) => {
