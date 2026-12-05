@@ -502,6 +502,17 @@ const GIT_READS: &[&str] = &[
     "status",
 ];
 
+/// Whether simple commands, as [`split`] gives them, only look around, a `cd` among them aside: a client shows
+/// such a command with the reads. This decides nothing about permission; [`read_only`] does, and `cd` stays out
+/// of it.
+pub fn only_looks(commands: &[Vec<String>]) -> bool {
+    let rest: Vec<&Vec<String>> = commands
+        .iter()
+        .filter(|c| c.first().is_none_or(|p| p != "cd"))
+        .collect();
+    !rest.is_empty() && rest.iter().all(|c| read_only(c))
+}
+
 /// Whether a simple command, as [`split`] gives it, only reads: a program from a fixed list whose arguments
 /// cannot make it write a file or run another program. Anything else, a build or a test included, is not.
 pub fn read_only(command: &[String]) -> bool {
@@ -591,6 +602,22 @@ mod tests {
         for bad in ["", "*", "git push*", "a && b", "ls; rm x"] {
             assert!(Rule::parse(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_command_that_only_looks_may_change_folder_first() {
+        let looks = |c: &str| split(c).is_some_and(|c| only_looks(&c));
+        assert!(looks(
+            "cd /Users/me/code && sed -n 120,180p src/view.rs | head -40"
+        ));
+        assert!(looks("grep -rn \"Thought(\" crates/tui/src | head; ls"));
+        assert!(!looks("cd /x"), "nothing is looked at");
+        assert!(!looks("cd /x && cargo test"));
+        assert!(
+            !looks("cat a > b"),
+            "a redirect to a file is not split at all"
+        );
+        assert!(!looks("cat a | tee b"));
     }
 
     #[test]

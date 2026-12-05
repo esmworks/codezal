@@ -265,7 +265,7 @@ impl App {
         v.fetching = false;
         match r.map(|mut v| serde_json::from_value::<Vec<SessionUpdate>>(v["updates"].take())) {
             Ok(Ok(updates)) => {
-                v.entries = entries_from(updates);
+                v.entries = entries_from(updates, &self.cwd);
                 v.note = v.entries.is_empty().then(|| "nothing yet".into());
             }
             Ok(Err(e)) => v.note = Some(format!("cannot read its work: {e}")),
@@ -301,6 +301,7 @@ mod tests {
             subagent: true,
             sub_session: None,
             started: None,
+            looks: false,
             diff: None,
         }
     }

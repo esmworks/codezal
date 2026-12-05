@@ -129,6 +129,7 @@ mod tests {
             subagent: false,
             sub_session: None,
             started: None,
+            looks: false,
             diff,
         }
     }

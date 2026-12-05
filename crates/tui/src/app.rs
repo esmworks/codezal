@@ -50,7 +50,9 @@ pub use entries::{Entry, SubCall};
 pub use layers::{Page, Top};
 pub use pickers::model_label;
 
-use entries::{entries_from, parent_call, subagent_meta, update_diff, update_text};
+use entries::{
+    entries_from, looks_only, parent_call, short_title, subagent_meta, update_diff, update_text,
+};
 use events::tool_detail;
 use session::{back_to, session_left};
 

@@ -28,6 +28,8 @@ pub enum Entry {
         started: Option<Instant>,
         /// The change it makes to a file, or would make while it waits to be allowed.
         diff: Option<crate::diff::Change>,
+        /// A shell command the agent marks as only looking around (`sed -n`, `grep`, `ls`): drawn with the reads.
+        looks: bool,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript, and a newer release when one is out.
@@ -61,6 +63,13 @@ impl Entry {
     pub fn is_subagent(&self) -> bool {
         matches!(self, Entry::Tool { subagent: true, .. })
     }
+}
+
+/// Whether the agent marks a shell command as one that only looks around.
+pub(super) fn looks_only(meta: Option<&Value>) -> bool {
+    meta.and_then(|m| m.pointer("/codezal/looksOnly"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Whether the agent marks a call as one of the `subagent` tool, and the session it names for it.
@@ -103,8 +112,36 @@ pub(super) fn update_diff(u: &codezal_protocol::ToolCallUpdate) -> Option<crate:
     })
 }
 
-/// A subagent's history, from the updates that replay it, as the entries of its own transcript.
-pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
+/// A call's title without a leading `cd` into `cwd`, the folder every command of the session runs in already,
+/// which would take half of many a command's line and say nothing. A `cd` anywhere else is kept.
+pub(super) fn short_title(title: String, cwd: &str) -> String {
+    let cwd = cwd.trim_end_matches('/');
+    // The root has nothing to match a folder against: `cd /x` would read as `cd /` and `x`.
+    if cwd.is_empty() {
+        return title;
+    }
+    let rest = title
+        .strip_prefix("cd ")
+        .map(str::trim_start)
+        .and_then(|r| {
+            ["\"", "'", ""].iter().find_map(|q| {
+                let r = r.strip_prefix(q)?.strip_prefix(cwd)?;
+                r.strip_prefix('/').unwrap_or(r).strip_prefix(q)
+            })
+        })
+        .map(str::trim_start)
+        .and_then(|r| r.strip_prefix("&&").or_else(|| r.strip_prefix(';')))
+        .map(str::trim_start)
+        .filter(|r| !r.is_empty());
+    match rest {
+        Some(r) => r.to_string(),
+        None => title,
+    }
+}
+
+/// A subagent's history, from the updates that replay it, as the entries of its own transcript. Commands' titles
+/// leave out a `cd` into `cwd`.
+pub fn entries_from(updates: Vec<SessionUpdate>, cwd: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for update in updates {
         match update {
@@ -130,13 +167,14 @@ pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
                 ..
             } => match entries.last_mut() {
                 Some(Entry::Thought(s)) => s.push_str(&text),
+                _ if text.trim().is_empty() => {}
                 _ => entries.push(Entry::Thought(text)),
             },
             SessionUpdate::ToolCall(t) => entries.push(Entry::Tool {
                 id: t.tool_call_id,
                 detail: tool_detail(t.kind, t.raw_input.as_ref()),
                 kind: t.kind,
-                title: t.title,
+                title: short_title(t.title, cwd),
                 status: t.status.unwrap_or(ToolCallStatus::Pending),
                 output: String::new(),
                 took: None,
@@ -144,6 +182,7 @@ pub fn entries_from(updates: Vec<SessionUpdate>) -> Vec<Entry> {
                 subagent: false,
                 sub_session: None,
                 started: None,
+                looks: looks_only(t.meta.as_ref()),
                 diff: None,
             }),
             SessionUpdate::ToolCallUpdate(u) => {
@@ -195,7 +234,7 @@ mod tests {
             {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Found."}}
         ]))
         .unwrap();
-        let entries = entries_from(updates);
+        let entries = entries_from(updates, "/w");
         assert_eq!(entries.len(), 5, "{entries:?}");
         assert_eq!(entries[0], Entry::User("find it".into()));
         assert_eq!(entries[1], Entry::Thought("where".into()));
@@ -206,6 +245,49 @@ mod tests {
                 if title == "ls" && output == "a\nb"
         ));
         assert_eq!(entries[4], Entry::Agent("Found.".into()));
+    }
+
+    #[test]
+    fn a_cd_into_the_working_folder_is_left_out_of_a_title() {
+        let short = |t: &str| short_title(t.into(), "/Users/me/code");
+        assert_eq!(
+            short("cd /Users/me/code && sed -n 1,9p a.rs"),
+            "sed -n 1,9p a.rs"
+        );
+        assert_eq!(short("cd \"/Users/me/code/\" && ls"), "ls");
+        assert_eq!(short("cd '/Users/me/code'; ls"), "ls");
+        // Somewhere else, a folder that only starts the same, or nothing after it: kept as it is.
+        assert_eq!(
+            short("cd /Users/me/code/sub && ls"),
+            "cd /Users/me/code/sub && ls"
+        );
+        assert_eq!(
+            short("cd /Users/me/codezal && ls"),
+            "cd /Users/me/codezal && ls"
+        );
+        assert_eq!(short("cd /Users/me/code"), "cd /Users/me/code");
+        assert_eq!(short_title("cd / && ls".into(), "/"), "cd / && ls");
+    }
+
+    #[test]
+    fn thinking_with_no_words_makes_no_thought() {
+        let updates: Vec<SessionUpdate> = serde_json::from_value(json!([
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "\n "}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": ""}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Then"}},
+            {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "\n"}}
+        ]))
+        .unwrap();
+        assert_eq!(
+            entries_from(updates, "/w"),
+            [
+                Entry::User("go".into()),
+                Entry::Agent("Done.".into()),
+                Entry::Thought("Then\n".into())
+            ]
+        );
     }
 
     #[test]

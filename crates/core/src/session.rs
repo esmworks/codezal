@@ -1880,9 +1880,10 @@ impl Session {
                     .as_ref()
                     .map(|t| t.locations(&args, &self.cwd))
                     .unwrap_or_default(),
+                meta: crate::subagent::call_meta(name, None)
+                    .or_else(|| crate::convert::looking_meta(tool.as_deref(), &args)),
                 raw_input: Some(args),
                 raw_output: None,
-                meta: crate::subagent::call_meta(name, None),
             }),
         );
     }

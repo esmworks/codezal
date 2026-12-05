@@ -4,7 +4,20 @@ use codezal_protocol::{
     ContentBlock, SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
 use codezal_providers::{Item, Part};
-use codezal_tools::{parse_args, Registry};
+use codezal_tools::{command, parse_args, Approval, Registry, Tool};
+use serde_json::{json, Value};
+
+/// The mark on a shell command that only looks around (`sed -n`, `grep`, `ls`, after a `cd`), so a client can
+/// show it with the reads. One run in the background is left unmarked: what it returns is its id.
+pub(crate) fn looking_meta(tool: Option<&dyn Tool>, args: &Value) -> Option<Value> {
+    let background = args.get("run_in_background").and_then(Value::as_bool) == Some(true);
+    match tool?.approval(args) {
+        Approval::Commands(c) if !background && command::only_looks(&c) => {
+            Some(json!({ "codezal": { "looksOnly": true } }))
+        }
+        _ => None,
+    }
+}
 
 /// Prompt blocks as history parts. Resources are inlined as text, since every provider takes text.
 pub fn blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
@@ -104,6 +117,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 if meta.is_some() {
                     subagents.insert(call_id.as_str());
                 }
+                let meta = meta.or_else(|| looking_meta(tool.as_deref(), &args));
                 out.push(SessionUpdate::ToolCall(ToolCall {
                     tool_call_id: call_id.clone(),
                     title: tool
@@ -216,6 +230,31 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_only_looks_is_marked_and_one_in_the_background_is_not() {
+        let call = |id: &str, arguments: &str| Item::ToolCall {
+            call_id: id.into(),
+            name: "bash".into(),
+            arguments: arguments.into(),
+        };
+        let items = vec![
+            call("a", r#"{"command":"cd /w && sed -n 1,9p a.rs | head"}"#),
+            call("b", r#"{"command":"ls","run_in_background":true}"#),
+            call("c", r#"{"command":"cargo test"}"#),
+        ];
+        let marks: Vec<bool> = replay(&items, &Registry::builtin())
+            .iter()
+            .map(|u| match u {
+                SessionUpdate::ToolCall(t) => t
+                    .meta
+                    .as_ref()
+                    .is_some_and(|m| m["codezal"]["looksOnly"] == true),
+                _ => panic!("{u:?}"),
+            })
+            .collect();
+        assert_eq!(marks, [true, false, false]);
+    }
+
+    #[test]
     fn a_replayed_subagent_names_its_session_even_when_its_answer_is_clipped() {
         let answer = format!(
             "{}\n\nsession_id: kid-1 (pass it to continue this subagent)",
@@ -236,7 +275,7 @@ mod tests {
             Item::ToolCall {
                 call_id: "b".into(),
                 name: "bash".into(),
-                arguments: "{\"command\":\"ls\"}".into(),
+                arguments: "{\"command\":\"make\"}".into(),
             },
         ];
         let u = replay(&items, &Registry::builtin());

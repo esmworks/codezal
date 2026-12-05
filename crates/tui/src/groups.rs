@@ -208,17 +208,24 @@ pub fn work_counts(entries: &[Entry]) -> String {
         .join(", ")
 }
 
-/// A call that only looked around and did not fail: a failure stays on its own line, where its message shows.
+/// A call that only looked around and did not fail: a read, a search, a fetch, or a shell command the agent marks
+/// as only looking. A failure stays on its own line, where its message shows.
 pub fn exploring(e: &Entry) -> bool {
-    matches!(
-        e,
+    match e {
         Entry::Tool {
-            kind: Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch),
+            kind,
             status,
             subagent: false,
+            looks,
             ..
-        } if *status != ToolCallStatus::Failed
-    )
+        } if *status != ToolCallStatus::Failed => {
+            matches!(
+                kind,
+                Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch)
+            ) || (*looks && *kind == Some(ToolKind::Execute))
+        }
+        _ => false,
+    }
 }
 
 /// Where a run of two or more looking calls starting at `i` ends, the thoughts between them included; `i` when
@@ -243,9 +250,9 @@ fn exploring_run(entries: &[Entry], i: usize) -> usize {
     }
 }
 
-/// What looking calls did, counted: "3 files, 2 searches".
+/// What looking calls did, counted: "3 files, 2 searches, 1 command".
 pub fn exploring_counts(entries: &[Entry]) -> String {
-    let (mut files, mut searches, mut lists, mut fetches) = (0, 0, 0, 0);
+    let (mut files, mut searches, mut lists, mut commands, mut fetches) = (0, 0, 0, 0, 0);
     for e in entries {
         if let Entry::Tool {
             kind: Some(kind),
@@ -258,6 +265,7 @@ pub fn exploring_counts(entries: &[Entry]) -> String {
                 ToolKind::Search if title.starts_with("List") => lists += 1,
                 ToolKind::Search => searches += 1,
                 ToolKind::Fetch => fetches += 1,
+                ToolKind::Execute => commands += 1,
                 _ => {}
             }
         }
@@ -266,6 +274,7 @@ pub fn exploring_counts(entries: &[Entry]) -> String {
         (files, "file", "files"),
         (searches, "search", "searches"),
         (lists, "list", "lists"),
+        (commands, "command", "commands"),
         (fetches, "fetch", "fetches"),
     ]
     .into_iter()
@@ -292,6 +301,7 @@ pub(crate) mod tests {
             subagent: false,
             sub_session: None,
             started: None,
+            looks: false,
             diff: None,
         }
     }
@@ -303,6 +313,47 @@ pub(crate) mod tests {
             &format!("Read {id}.rs"),
             ToolCallStatus::Completed,
         )
+    }
+
+    #[test]
+    fn commands_that_only_look_fold_with_the_reads_and_others_do_not() {
+        let looking = |id: &str| {
+            let mut e = call(
+                id,
+                ToolKind::Execute,
+                "sed -n 1,9p a.rs",
+                ToolCallStatus::Completed,
+            );
+            if let Entry::Tool { looks, .. } = &mut e {
+                *looks = true;
+            }
+            e
+        };
+        let entries = vec![
+            Entry::User("look".into()),
+            looking("a"),
+            read("b"),
+            looking("c"),
+            call(
+                "d",
+                ToolKind::Execute,
+                "cargo test",
+                ToolCallStatus::Completed,
+            ),
+        ];
+        let items = items(&entries, &HashSet::new(), false, None);
+        assert_eq!(
+            items,
+            [
+                Item::One(0),
+                Item::Explored {
+                    range: 1..4,
+                    open: false
+                },
+                Item::One(4)
+            ]
+        );
+        assert_eq!(exploring_counts(&entries[1..4]), "1 file, 2 commands");
     }
 
     #[test]

@@ -124,7 +124,9 @@ none of it goes to the model. Both work while a turn runs. `/init` and `/review`
 clients offer them too (see Behaviour worth knowing below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it; an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
-its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
+its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them,
+and so do shell commands that only look (`sed -n`, `grep`, `ls`, `git log`), which the agent marks as such; a `cd` into
+the working folder is left out of a command's title, since every command runs there already.
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
 window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
 subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in
@@ -575,7 +577,9 @@ the one taken from its first message, and says so in a `session_info_update`. A 
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one
-call of the running turn, one still waiting for a place included, and leaves the turn going.
+call of the running turn, one still waiting for a place included, and leaves the turn going. A `bash` call whose
+commands only look around, a `cd` among them aside, carries `_meta.codezal.looksOnly: true`, for a client to show it
+with the reads; it changes nothing about when the call is asked about.
 `_codezal/session/jobs` (`{sessionId}` → `{jobs}`, each with `id`, `command`, `path`, `seconds`, `bytes`, and
 `ended` once it has) lists the session's background commands, and `_codezal/session/stop_job` (`{sessionId, id}` →
 `{ended}`) stops one. Mid-turn messages use `_session/steering`

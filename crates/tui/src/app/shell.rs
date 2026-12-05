@@ -51,6 +51,7 @@ impl App {
             subagent: false,
             sub_session: None,
             started: None,
+            looks: false,
             diff: None,
         });
         self.scroll_up.set(0);

@@ -148,10 +148,11 @@ impl App {
                         ..
                     } => {
                         self.turn_out += text.chars().count();
-                        if let Some(Entry::Thought(s)) = self.entries.last_mut() {
-                            s.push_str(&text);
-                        } else {
-                            self.entries.push(Entry::Thought(text));
+                        match self.entries.last_mut() {
+                            Some(Entry::Thought(s)) => s.push_str(&text),
+                            // A model may send thinking with no words in it, which would draw as an empty line.
+                            _ if text.trim().is_empty() => {}
+                            _ => self.entries.push(Entry::Thought(text)),
                         }
                     }
                     SessionUpdate::UserMessageChunk {
@@ -162,10 +163,11 @@ impl App {
                     }
                     SessionUpdate::ToolCall(t) if parent_call(t.meta.as_ref()).is_some() => {
                         let parent = parent_call(t.meta.as_ref()).unwrap_or_default();
+                        let title = short_title(t.title, &self.cwd);
                         if let Some(Entry::Tool { children, .. }) = self.tool_mut(&parent) {
                             children.push(SubCall {
                                 id: t.tool_call_id,
-                                title: t.title,
+                                title,
                                 status: t.status.unwrap_or(ToolCallStatus::Pending),
                             });
                         }
@@ -173,12 +175,13 @@ impl App {
                     }
                     SessionUpdate::ToolCallUpdate(u) if parent_call(u.meta.as_ref()).is_some() => {
                         let parent = parent_call(u.meta.as_ref()).unwrap_or_default();
+                        let renamed = u.title.map(|t| short_title(t, &self.cwd));
                         if let Some(Entry::Tool { children, .. }) = self.tool_mut(&parent) {
                             if let Some(c) = children.iter_mut().find(|c| c.id == u.tool_call_id) {
                                 if let Some(s) = u.status {
                                     c.status = s;
                                 }
-                                if let Some(t) = u.title {
+                                if let Some(t) = renamed {
                                     c.title = t;
                                 }
                             }
@@ -186,16 +189,23 @@ impl App {
                         self.subagent_went_on(&parent);
                     }
                     SessionUpdate::ToolCall(t) => {
+                        // The model wrote the call's arguments too, often more than its text: a long command,
+                        // a file's new content.
+                        self.turn_out += t
+                            .raw_input
+                            .as_ref()
+                            .map_or(0, |v| v.to_string().chars().count());
                         if self.busy() {
                             self.tool_started
                                 .insert(t.tool_call_id.clone(), Instant::now());
                         }
                         let (subagent, sub_session) = subagent_meta(t.meta.as_ref());
+                        let title = short_title(t.title, &self.cwd);
                         self.entries.push(Entry::Tool {
                             id: t.tool_call_id,
                             detail: tool_detail(t.kind, t.raw_input.as_ref()),
                             kind: t.kind,
-                            title: t.title,
+                            title,
                             status: t.status.unwrap_or(ToolCallStatus::Pending),
                             output: String::new(),
                             took: None,
@@ -203,12 +213,14 @@ impl App {
                             subagent,
                             sub_session,
                             started: None,
+                            looks: looks_only(t.meta.as_ref()),
                             diff: None,
                         })
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
                         let text = update_text(&u);
                         let change = update_diff(&u);
+                        let renamed = u.title.map(|t| short_title(t, &self.cwd));
                         let (_, named) = subagent_meta(u.meta.as_ref());
                         let finished = matches!(
                             u.status,
@@ -250,7 +262,7 @@ impl App {
                             if let Some(t) = began.filter(|_| finished).or(started) {
                                 *took = Some(t.elapsed());
                             }
-                            if let Some(t) = u.title {
+                            if let Some(t) = renamed {
                                 *title = t;
                             }
                             if let Some(t) = text {

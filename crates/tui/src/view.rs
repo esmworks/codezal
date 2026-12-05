@@ -48,8 +48,10 @@ struct Drawn {
     toggle: Option<String>,
     /// How long the turn ran, on a turn's folded work.
     took: Option<Duration>,
-    /// On a thought: whether it was drawn whole, and the heading it showed while being written.
+    /// On a thought: whether it was drawn whole, whether it was still being written, and the heading it showed
+    /// then. A thought that ends before it finishes a sentence changes neither its text nor its heading.
     whole: bool,
+    live: bool,
     head: Option<String>,
     /// Whether thoughts were drawn whole everywhere, as Ctrl+T sets: an opened "Explored" group draws them too.
     thoughts: bool,
@@ -197,6 +199,7 @@ impl DrawCache {
                     && d.place == place
                     && d.took == turn_took
                     && d.whole == whole
+                    && d.live == live
                     && d.head == head
                     && d.thoughts == self.thoughts
                 {
@@ -245,6 +248,7 @@ impl DrawCache {
                 toggle,
                 took: turn_took,
                 whole,
+                live,
                 head,
                 thoughts: self.thoughts,
             };
@@ -567,6 +571,7 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         took,
         children,
         diff,
+        looks,
         ..
     } = e
     else {
@@ -590,7 +595,8 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     let output = clean(output);
     let out: Vec<&str> = output.lines().collect();
     let failed = *status == ToolCallStatus::Failed;
-    let quiet = !failed && is_exploring(*kind);
+    // A command that only looked around is shown as a read is: the model read its output, not you.
+    let quiet = !failed && (is_exploring(*kind) || *looks);
 
     let mut head = tool_head(title, *kind, *status);
     if !detail.is_empty() {
@@ -2747,6 +2753,7 @@ mod tests {
             subagent: false,
             sub_session: None,
             started: None,
+            looks: false,
             diff: None,
         }
     }
@@ -2775,6 +2782,7 @@ mod tests {
             subagent: true,
             sub_session: Some(format!("kid-{id}")),
             started: None,
+            looks: false,
             diff: None,
         }
     }
@@ -3264,6 +3272,22 @@ mod tests {
             cache.targets(1, 0, 1)[0],
             Some(Target::Toggle("thought:@1".into()))
         );
+    }
+
+    #[test]
+    fn a_thought_that_ends_before_a_sentence_does_not_stay_thinking() {
+        let none = HashSet::new();
+        let mut cache = DrawCache {
+            live: true,
+            ..Default::default()
+        };
+        let mut entries = vec![Entry::User("go".into()), Entry::Thought("Looking".into())];
+        cache.update(&entries, 40, false, &none, None, &HashMap::new());
+        assert_eq!(texts(&cache.drawn[1].lines), ["◐ Thinking…"]);
+        // A call comes after it: the thought is done, though its text and its (missing) heading are the same.
+        entries.push(Entry::Agent("Done".into()));
+        cache.update(&entries, 40, false, &none, None, &HashMap::new());
+        assert_eq!(texts(&cache.drawn[1].lines), ["▸ Thought: Looking"]);
     }
 
     #[test]
