@@ -1771,11 +1771,12 @@ fn draw_menu(
         Some(a) => format!("{}{} {a}", i.sigil, i.name),
         None => format!("{}{}", i.sigil, i.name),
     };
-    // A path is shown as long as the row allows; a command's name leaves room for what it does.
+    // A path is shown as long as the row allows; a command's name and what it takes leave room for what it does,
+    // up to half a wide row so a long MCP prompt's arguments are not cut where there is room for them.
     let widest = if items.iter().any(|i| i.sigil == '@') {
         (input.width as usize).saturating_sub(6).max(12)
     } else {
-        32
+        (input.width as usize / 2).clamp(32, 48)
     };
     let column = items
         .iter()
@@ -2424,6 +2425,36 @@ mod tests {
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, theme().user);
         assert_eq!(buf[(59, 13)].bg, theme().panel);
+    }
+
+    #[test]
+    fn a_long_command_and_what_it_takes_are_cut_only_when_the_row_is_narrow() {
+        let prompt = crate::slash::AgentCommand::from_announced(&serde_json::json!({
+            "name": "mcp:weather:forecast", "description": "the forecast",
+            "input": {"hint": "<city> [unit] [days]"},
+        }))
+        .unwrap();
+        let items = crate::slash::matches("/mcp:weather", &[prompt]);
+        let row = |width: u16| -> String {
+            let mut buf = Buffer::empty(Rect::new(0, 0, width, 6));
+            let main = Rect::new(0, 0, width, 3);
+            let input = Rect::new(0, 3, width, 3);
+            draw_menu(&mut buf, main, input, &items, 0, 0);
+            (0..width)
+                .map(|x| buf[(x, 2)].symbol().to_string())
+                .collect::<String>()
+        };
+        let label = "/mcp:weather:forecast <city> [unit] [days]";
+        assert!(
+            row(120).contains(&format!("{label}  the forecast")),
+            "{}",
+            row(120)
+        );
+        assert!(
+            row(60).contains("/mcp:weather:forecast <city> [u…  the forecast"),
+            "{}",
+            row(60)
+        );
     }
 
     #[test]

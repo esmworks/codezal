@@ -547,7 +547,7 @@ async fn handle(
         method::SESSION_STATUS => {
             let p: SessionIdParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
-            Ok(status_meta(engine, &s))
+            Ok(status_meta(engine, &s).await)
         }
         method::SESSION_RENAME => {
             let p: RenameParams = parse(params)?;
@@ -1141,12 +1141,17 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
 const THINKING_DEFAULT: &str = "default";
 
 /// What a client's status view shows of a session: the instruction files its system prompt holds, read anew so
-/// one written since the session opened is listed, and how its MCP servers came up.
-fn status_meta(engine: &Engine, s: &Session) -> Value {
-    let instruction_files: Vec<String> = crate::prompt::instruction_files(&s.cwd, engine.home())
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect();
+/// one written since the session opened is listed, and how its MCP servers came up. The files are looked for and
+/// read off the async threads, so a slow disk holds up only this answer.
+async fn status_meta(engine: &Engine, s: &Session) -> Value {
+    let (cwd, home) = (s.cwd.clone(), engine.home().to_path_buf());
+    let instruction_files: Vec<String> =
+        tokio::task::spawn_blocking(move || crate::prompt::instruction_files(&cwd, &home))
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
     let mcp_servers = s
         .mcp_servers
         .lock()
@@ -1160,7 +1165,7 @@ fn status_meta(engine: &Engine, s: &Session) -> Value {
 async fn session_state(engine: &Engine, s: &Session) -> Value {
     let mode = s.state.lock().await.mode.clone();
     json!({
-        "_meta": {"codezal": status_meta(engine, s)},
+        "_meta": {"codezal": status_meta(engine, s).await},
         "modes": {
             "currentModeId": mode,
             "availableModes": [
@@ -1183,6 +1188,41 @@ mod tests {
         assert_eq!(ok.unwrap(), 1);
         let failed: Result<u8, RpcError> = answered(async { panic!("a bug") }).await;
         assert_eq!(failed.unwrap_err().code, -32603);
+    }
+
+    #[tokio::test]
+    async fn status_lists_an_instruction_file_written_after_the_session_opened() {
+        let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let engine = Engine::new(crate::Config::for_tests(home.path()), None).unwrap();
+        let s = Session::new(
+            "s".into(),
+            dir.path().to_path_buf(),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        );
+        *s.mcp_servers.lock().unwrap() = vec![McpServerState {
+            name: "docs".into(),
+            state: "connected",
+            tools: 2,
+            error: None,
+        }];
+        let agents = dir.path().join("AGENTS.md").display().to_string();
+        let listed = |v: &Value| {
+            v["instructionFiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f.as_str() == Some(agents.as_str()))
+        };
+        let before = status_meta(&engine, &s).await;
+        assert!(!listed(&before), "{before}");
+        assert_eq!(before["mcpServers"][0]["name"], "docs");
+        assert_eq!(before["mcpServers"][0]["tools"], 2);
+        // As /init would write it, after the session opened.
+        std::fs::write(&agents, "# Notes\n\nRun the tests with make test.\n").unwrap();
+        let after = status_meta(&engine, &s).await;
+        assert!(listed(&after), "{after}");
     }
 
     #[test]

@@ -144,10 +144,39 @@ pub(super) fn status_text(s: &Status) -> String {
     text
 }
 
+/// How long `/status` waits for the agent before it shows what the session's opening said.
+const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The agent's answer to `/status` when it is for `open`, the session open now, and it answered; an answer for a
+/// session left meanwhile would put that session's lists on this one.
+fn status_answer(open: Option<&str>, asked: &str, r: Result<Value, RpcError>) -> Option<Value> {
+    (open == Some(asked)).then_some(r.ok()).flatten()
+}
+
+/// The instruction files and MCP servers in `v`, the agent's `{instructionFiles, mcpServers}`; `None` for a list
+/// it does not give.
+fn status_lists(v: &Value) -> (Option<Vec<String>>, Option<Vec<McpServer>>) {
+    let files = v
+        .get("instructionFiles")
+        .and_then(Value::as_array)
+        .map(|f| {
+            f.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    let servers = v
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .map(|s| s.iter().filter_map(McpServer::from_value).collect());
+    (files, servers)
+}
+
 impl App {
     /// `/status`: asks the agent for the session's instruction files and MCP servers as they are now, so an
     /// `AGENTS.md` written since the session opened is listed, then shows the block. An agent without the request,
-    /// or one that fails it, leaves them as the session's opening said.
+    /// one that fails it or one that does not answer within [`STATUS_WAIT`] leaves them as the session's opening
+    /// said, so `/status` always shows.
     pub(super) fn show_status(&mut self) {
         let Some(session) = self.session.clone() else {
             self.show_status_now();
@@ -155,34 +184,29 @@ impl App {
         };
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let r = client
-                .request(method::SESSION_STATUS, json!({"sessionId": session}))
-                .await;
+            let asked = client.request(method::SESSION_STATUS, json!({"sessionId": session}));
+            let r = tokio::time::timeout(STATUS_WAIT, asked)
+                .await
+                .unwrap_or_else(|_| Err(RpcError::internal("the agent did not answer")));
             let _ = tx.send(Done::Status(session, r));
         });
     }
 
     pub(super) fn status_answered(&mut self, session: String, r: Result<Value, RpcError>) {
-        if self.session.as_deref() == Some(session.as_str()) {
-            if let Ok(v) = r {
-                self.take_status(&v);
-            }
+        if let Some(v) = status_answer(self.session.as_deref(), &session, r) {
+            self.take_status(&v);
         }
         self.show_status_now();
     }
 
-    /// What `/status` shows of the session from `v`, the agent's `{instructionFiles, mcpServers}`; a list the
-    /// agent does not give is left as it was.
+    /// What `/status` shows of the session from `v`; a list the agent does not give is left as it was.
     pub(super) fn take_status(&mut self, v: &Value) {
-        if let Some(files) = v.get("instructionFiles").and_then(Value::as_array) {
-            self.instruction_files = files
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
+        let (files, servers) = status_lists(v);
+        if let Some(files) = files {
+            self.instruction_files = files;
         }
-        if let Some(servers) = v.get("mcpServers").and_then(Value::as_array) {
-            self.mcp_servers = servers.iter().filter_map(McpServer::from_value).collect();
+        if let Some(servers) = servers {
+            self.mcp_servers = servers;
         }
     }
 
@@ -244,6 +268,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_answer_counts_only_for_the_session_it_was_asked_for() {
+        let v = json!({"instructionFiles": ["/p/AGENTS.md"]});
+        assert_eq!(
+            status_answer(Some("a"), "a", Ok(v.clone())),
+            Some(v.clone())
+        );
+        // The session was left, or closed, while the agent answered.
+        assert_eq!(status_answer(Some("b"), "a", Ok(v.clone())), None);
+        assert_eq!(status_answer(None, "a", Ok(v)), None);
+        // An agent without the request, or one that did not answer in time.
+        let failed = Err(RpcError::internal("the agent did not answer"));
+        assert_eq!(status_answer(Some("a"), "a", failed), None);
+    }
+
+    #[test]
+    fn a_status_answer_replaces_only_the_lists_it_gives() {
+        let (files, servers) = status_lists(&json!({
+            "instructionFiles": ["/p/AGENTS.md", 3],
+            "mcpServers": [{"name": "docs", "state": "connected", "tools": 2}, {"state": "failed"}],
+        }));
+        assert_eq!(files, Some(vec!["/p/AGENTS.md".to_string()]));
+        let servers = servers.unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            (
+                servers[0].name.as_str(),
+                servers[0].connected,
+                servers[0].tools
+            ),
+            ("docs", true, 2)
+        );
+        assert_eq!(status_lists(&json!({})), (None, None));
+        assert_eq!(
+            status_lists(&json!({"instructionFiles": []})).0,
+            Some(vec![])
+        );
+    }
 
     #[test]
     fn status_lists_each_value_in_one_column() {

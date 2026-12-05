@@ -35,8 +35,9 @@ impl AgentCommand {
     }
 
     /// The command from one entry of `available_commands`; `None` without a name. The input hint becomes what
-    /// the list shows after the name: one already written as `<required> [optional]` is kept, "no arguments" is
-    /// dropped, a hint ending in "(optional)" goes in square brackets and any other in angle ones.
+    /// the list shows after the name: one already written as `<required> [optional]` is kept and "no arguments" is
+    /// dropped. Any other is free text, which ACP does not mark as needed or not, so it goes in square brackets,
+    /// "(optional)" taken off: a command the agent runs without it is not held back for words it does not need.
     pub fn from_announced(c: &serde_json::Value) -> Option<Self> {
         let name = c.get("name")?.as_str()?.to_string();
         let description = c
@@ -52,10 +53,8 @@ impl AgentCommand {
         let args = hint.map(|h| {
             if h.starts_with('<') || h.starts_with('[') {
                 h.to_string()
-            } else if let Some(h) = h.strip_suffix("(optional)") {
-                format!("[{}]", h.trim_end())
             } else {
-                format!("<{h}>")
+                format!("[{}]", h.strip_suffix("(optional)").unwrap_or(h).trim_end())
             }
         });
         Some(AgentCommand {
@@ -65,7 +64,8 @@ impl AgentCommand {
         })
     }
 
-    /// Whether the command needs its arguments before it can run: its first one is a required `<one>`.
+    /// Whether the command needs its arguments before it can run: the hint was written out with a required `<one>`
+    /// first, as an MCP prompt's is.
     pub fn needs_args(&self) -> bool {
         self.args.as_deref().is_some_and(|a| a.starts_with('<'))
     }
@@ -265,10 +265,10 @@ mod tests {
         assert_eq!(prompt.args.as_deref(), Some("<city> [unit]"));
         assert!(prompt.needs_args());
         assert_eq!(read(serde_json::json!({"hint": "no arguments"})).args, None);
-        assert_eq!(
-            read(serde_json::json!({"hint": "a file"})).args.as_deref(),
-            Some("<a file>")
-        );
+        // Free text says nothing of whether it is needed: shown, but Enter still runs the command.
+        let free = read(serde_json::json!({"hint": "additional instructions"}));
+        assert_eq!(free.args.as_deref(), Some("[additional instructions]"));
+        assert!(!free.needs_args());
         assert_eq!(read(serde_json::Value::Null).args, None);
     }
 
