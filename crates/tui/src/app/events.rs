@@ -97,10 +97,18 @@ impl App {
                             *diff = Some(change);
                         }
                     }
-                    let permission = Permission { request, reply };
-                    let title = permission.title();
-                    self.permission = Some(permission);
-                    self.notify(crate::notify::Reason::Permission(title));
+                    // The notice names the kind of call, not its title: a command's title is the command,
+                    // which may hold a token, and notification centres keep what they are shown.
+                    let what = match request.tool_call.kind {
+                        Some(ToolKind::Execute) => "a command",
+                        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => {
+                            "a change to files"
+                        }
+                        Some(ToolKind::Fetch) => "a fetch",
+                        _ => "a tool",
+                    };
+                    self.permission = Some(Permission { request, reply });
+                    self.notify(crate::notify::Reason::Permission(what.to_string()));
                 } else {
                     drop(reply);
                 }

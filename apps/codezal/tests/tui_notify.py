@@ -83,7 +83,7 @@ try:
     tui.type("run it\r")
     tui.send("\x1b[O")
     tui.wait(lambda s: len(notices()) == 2, "a permission request while away sends a notice", timeout=15)
-    check(notices()[1].startswith("codezal: waiting for permission in project: "), f"it says so: {notices()}", s)
+    check(notices()[1] == "codezal: waiting for permission in project: a command", f"it says so, without the command: {notices()}", s)
     tui.send("\x1b[I")
     tui.send("y")
     tui.wait_text("Ran it.")
