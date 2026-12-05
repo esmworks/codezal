@@ -130,8 +130,10 @@ edit or write shows the lines it changes, numbered, added in green and removed i
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" group from the first of them on: in the
 turn still running it lists each call and the thought between them on a line of its own and only grows, so nothing
 leaves the screen while the model looks around (a click closes it); in a finished turn it is one line a click opens,
-and so do shell commands that only look (`sed -n`, `grep`, `ls`, `git log`), which the agent marks as such; a `cd` into
-the working folder is left out of a command's title, since every command runs there already.
+and so do shell commands that only look (`sed -n`, `grep`, `ls`, `git log`, `gh run view`), which the agent marks as
+such; a `cd` into the working folder is left out of a command's title, since every command runs there already. A
+command the model said what it does for (the `description` it gives `bash`) is headed by those words, with the command
+itself dim under them; a question to allow a command always shows the command.
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
 window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
 subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in

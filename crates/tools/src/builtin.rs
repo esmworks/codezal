@@ -118,6 +118,7 @@ impl Tool for BashTool {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Bash command to execute"},
+                    "description": {"type": "string", "description": "What the command does, in a few words in the active voice and in the language you answer the user in, such as \"Showing the failed CI job's log\"; the user sees it above the command"},
                     "timeout": {"type": "number", "description": "Timeout in seconds (optional; not for a background command)"},
                     "run_in_background": {"type": "boolean", "description": "Run it in the background and return its id at once (optional)"}
                 },

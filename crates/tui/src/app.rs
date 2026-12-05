@@ -53,7 +53,7 @@ pub use pickers::model_label;
 use entries::{
     entries_from, looks_only, parent_call, short_title, subagent_meta, update_diff, update_text,
 };
-use events::tool_detail;
+use events::{tool_about, tool_detail};
 use session::{back_to, session_left};
 
 /// A subagent's work as its own transcript. It is read again from the agent as the subagent goes on, since only

@@ -58,6 +58,7 @@ impl App {
             sub_session: None,
             started: None,
             looks: false,
+            about: String::new(),
             diff: None,
         });
         self.scroll_up.set(0);

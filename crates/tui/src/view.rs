@@ -92,9 +92,10 @@ fn doing(entries: &[Entry], asking: bool) -> String {
         Entry::Tool {
             title,
             kind,
+            about,
             subagent: false,
             ..
-        } => Some((title, *kind)),
+        } => Some((title, *kind, about)),
         _ => None,
     });
     let subagents = turn
@@ -103,7 +104,9 @@ fn doing(entries: &[Entry], asking: bool) -> String {
         .filter(|e| e.is_subagent())
         .count();
     match (call, turn.last()) {
-        (Some((title, kind)), _) => {
+        // A command the model said what it does for reads as that.
+        (Some((_, _, about)), _) if !about.is_empty() => clean(about),
+        (Some((title, kind, _)), _) => {
             let title = clean(title);
             let title = title.lines().next().unwrap_or_default().trim();
             match kind {
@@ -979,6 +982,7 @@ mod tests {
             sub_session: None,
             started: None,
             looks: false,
+            about: String::new(),
             diff: None,
         }
     }
@@ -1008,6 +1012,7 @@ mod tests {
             sub_session: Some(format!("kid-{id}")),
             started: None,
             looks: false,
+            about: String::new(),
             diff: None,
         }
     }
@@ -1243,6 +1248,39 @@ mod tests {
         );
         // Ctrl+O shows the output as it came, blank lines too.
         assert_eq!(tool_lines(&e, true).len(), 1 + 8);
+    }
+
+    #[test]
+    fn a_command_said_in_words_is_headed_by_them_with_the_command_under_it() {
+        let mut e = tool(
+            ToolKind::Execute,
+            "gh run view 4757 --log-failed | tail -30",
+            "a\nb\nc\nd",
+            ToolCallStatus::Completed,
+        );
+        if let Entry::Tool { about, .. } = &mut e {
+            *about = "Showing the failed job's log".into();
+        }
+        assert_eq!(
+            texts(&tool_lines(&e, false)),
+            [
+                "• Showing the failed job's log · 1.2s",
+                "  $ gh run view 4757 --log-failed | tail -30",
+                "  └ … 1 earlier lines",
+                "    b",
+                "    c",
+                "    d",
+            ]
+        );
+        // In a group of looking calls, the words stand for the command.
+        if let Entry::Tool { looks, .. } = &mut e {
+            *looks = true;
+        }
+        let shown = texts(&explored_lines(&[e], true, false));
+        assert_eq!(
+            shown[1],
+            "  └ Showing the failed job's log · 4 lines · 1.2s"
+        );
     }
 
     #[test]
@@ -1559,6 +1597,11 @@ mod tests {
         assert_eq!(doing(&entries, false), "Running cargo test");
         entries.push(Entry::Thought("while it runs".into()));
         assert_eq!(doing(&entries, false), "Running cargo test");
+        // A command the model said what it does for reads as that.
+        if let Entry::Tool { about, .. } = &mut entries[5] {
+            *about = "Running the tests".into();
+        }
+        assert_eq!(doing(&entries, false), "Running the tests");
         entries[5] = call("c", ToolKind::Read, "Read b.rs", ToolCallStatus::Pending);
         assert_eq!(doing(&entries, false), "Read b.rs");
         assert_eq!(doing(&entries, true), "Waiting for your answer");

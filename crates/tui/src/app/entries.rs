@@ -2,6 +2,9 @@
 
 use super::*;
 
+// Most entries are tool calls: boxing the call would cost each of them an allocation to save a few hundred bytes on
+// the few messages.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     User(String),
@@ -30,6 +33,9 @@ pub enum Entry {
         diff: Option<crate::diff::Change>,
         /// A shell command the agent marks as only looking around (`sed -n`, `grep`, `ls`): drawn with the reads.
         looks: bool,
+        /// What a shell command does in the model's words, shown in place of the command's title; empty when it
+        /// gave none.
+        about: String,
     },
     Plan(Vec<PlanEntry>),
     /// The logo, the version and the help at the top of the transcript, and a newer release when one is out.
@@ -173,6 +179,7 @@ pub fn entries_from(updates: Vec<SessionUpdate>, cwd: &str) -> Vec<Entry> {
             SessionUpdate::ToolCall(t) => entries.push(Entry::Tool {
                 id: t.tool_call_id,
                 detail: tool_detail(t.kind, t.raw_input.as_ref()),
+                about: tool_about(t.kind, t.raw_input.as_ref()),
                 kind: t.kind,
                 title: short_title(t.title, cwd),
                 status: t.status.unwrap_or(ToolCallStatus::Pending),
@@ -288,6 +295,26 @@ mod tests {
                 Entry::Thought("Then\n".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_command_keeps_what_the_model_said_it_does() {
+        let updates: Vec<SessionUpdate> = serde_json::from_value(json!([
+            {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "git status", "kind": "execute",
+             "status": "pending", "rawInput": {"command": "git status", "description": "Showing\n  the status"}},
+            {"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "Read a", "kind": "read",
+             "status": "pending", "rawInput": {"path": "a", "description": "not a command's"}}
+        ]))
+        .unwrap();
+        let entries = entries_from(updates, "/w");
+        let abouts: Vec<&str> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool { about, .. } => Some(about.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(abouts, ["Showing the status", ""]);
     }
 
     #[test]

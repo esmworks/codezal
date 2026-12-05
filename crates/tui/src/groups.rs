@@ -325,6 +325,7 @@ pub(crate) mod tests {
             sub_session: None,
             started: None,
             looks: false,
+            about: String::new(),
             diff: None,
         }
     }

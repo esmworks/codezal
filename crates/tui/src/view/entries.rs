@@ -180,6 +180,7 @@ pub(super) fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         children,
         diff,
         looks,
+        about,
         ..
     } = e
     else {
@@ -207,6 +208,14 @@ pub(super) fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     let quiet = !failed && (is_exploring(*kind) || *looks);
 
     let mut head = tool_head(title, *kind, *status);
+    // A command the model said what it does for is headed by that, with the command itself under it.
+    if !about.is_empty() {
+        head.truncate(1);
+        head.push(Span::styled(
+            clean(about),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
     if !detail.is_empty() {
         head.push(Span::styled(detail.clone(), dim));
     }
@@ -222,6 +231,12 @@ pub(super) fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         head.push(Span::styled(format!(" · {}", note.join(" · ")), dim));
     }
     let mut lines = vec![Line::from(head)];
+    if !about.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("  ", dim),
+            Span::styled(format!("$ {}", clean(title)), dim),
+        ]));
+    }
     lines.extend(subagent_lines(children, *status, expanded));
 
     if out.is_empty() || (quiet && !expanded) {
@@ -419,10 +434,16 @@ pub(super) fn explored_lines(entries: &[Entry], open: bool, thoughts: bool) -> V
                 status,
                 output,
                 took,
+                about,
                 ..
             } => {
                 let mut spans = vec![prefix()];
-                let head = tool_head(title, *kind, *status);
+                let mut head = tool_head(title, *kind, *status);
+                // A command the model said what it does for is listed as that.
+                if !about.is_empty() {
+                    head.truncate(1);
+                    head.push(Span::raw(clean(about)));
+                }
                 // A finished call needs no mark of its own: the group's says how it went.
                 let skip = usize::from(*status == ToolCallStatus::Completed);
                 spans.extend(head.into_iter().skip(skip));

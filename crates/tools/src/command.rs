@@ -651,9 +651,34 @@ pub fn read_only(command: &[String]) -> bool {
                 _ => false,
             }
         }
+        // GitHub's CLI listing and showing runs, pull requests, issues and the like. `--web` opens a browser,
+        // `gh api` can change anything, and the other subcommands create, edit, close or download something.
+        "gh" => {
+            let reads = match (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            ) {
+                (Some("status"), _) | (Some("search"), Some(_)) => true,
+                (Some(group), Some(verb)) => GH_READS
+                    .iter()
+                    .any(|(g, verbs)| *g == group && verbs.contains(&verb)),
+                _ => false,
+            };
+            reads && !has(&["--web", "-w"])
+        }
         _ => false,
     }
 }
+
+/// The `gh` subcommands that only list or show, by the group they belong to.
+const GH_READS: &[(&str, &[&str])] = &[
+    ("run", &["list", "view"]),
+    ("pr", &["list", "view", "diff", "checks", "status"]),
+    ("issue", &["list", "view", "status"]),
+    ("repo", &["list", "view"]),
+    ("release", &["list", "view"]),
+    ("workflow", &["list", "view"]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -717,6 +742,12 @@ mod tests {
             "sed -n 10,20p file.rs",
             "sort names.txt",
             "/usr/bin/LS",
+            "gh run list --workflow ci.yml -L 4",
+            "gh run view 4757 --log-failed | tail -30 | cut -c1-300",
+            "gh pr view 12 --json title -q .title",
+            "gh pr checks 12",
+            "gh status",
+            "gh search issues crash",
         ] {
             assert!(ro(c), "{c}");
         }
@@ -747,6 +778,14 @@ mod tests {
             "sort -o out in",
             "rg --pre ./x pattern",
             "npm install",
+            "gh api -X DELETE repos/a/b",
+            "gh pr merge 12",
+            "gh pr checkout 12",
+            "gh run download 4757",
+            "gh run rerun 4757",
+            "gh issue view 3 --web",
+            "gh pr view -w",
+            "gh run",
         ] {
             assert!(!ro(c), "{c}");
         }

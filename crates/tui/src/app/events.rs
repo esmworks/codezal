@@ -22,6 +22,20 @@ pub(super) fn tool_detail(kind: Option<ToolKind>, input: Option<&Value>) -> Stri
     }
 }
 
+/// What a shell command does, as the model put it in the call's `description`, on one line; empty for any other
+/// call or when it gave none.
+pub(super) fn tool_about(kind: Option<ToolKind>, input: Option<&Value>) -> String {
+    match (
+        kind,
+        input
+            .and_then(|i| i.get("description"))
+            .and_then(Value::as_str),
+    ) {
+        (Some(ToolKind::Execute), Some(d)) => d.split_whitespace().collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
+}
+
 impl App {
     pub(super) fn tool_mut(&mut self, id: &str) -> Option<&mut Entry> {
         self.entries
@@ -204,6 +218,7 @@ impl App {
                         self.entries.push(Entry::Tool {
                             id: t.tool_call_id,
                             detail: tool_detail(t.kind, t.raw_input.as_ref()),
+                            about: tool_about(t.kind, t.raw_input.as_ref()),
                             kind: t.kind,
                             title,
                             status: t.status.unwrap_or(ToolCallStatus::Pending),
