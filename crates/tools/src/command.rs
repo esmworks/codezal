@@ -502,6 +502,28 @@ const GIT_READS: &[&str] = &[
     "status",
 ];
 
+/// Flags with which `git branch` only shows the branches.
+const BRANCH_SHOWS: &[&str] = &[
+    "-a",
+    "-r",
+    "-v",
+    "-vv",
+    "--all",
+    "--remotes",
+    "--show-current",
+    "--verbose",
+];
+
+/// Flags that put `git branch` in its listing mode, where the words after them are patterns.
+const BRANCH_LISTING: &[&str] = &[
+    "--list",
+    "-l",
+    "--merged",
+    "--no-merged",
+    "--contains",
+    "--no-contains",
+];
+
 /// Whether simple commands, as [`split`] gives them, only look around, a `cd` among them aside: a client shows
 /// such a command with the reads. This decides nothing about permission; [`read_only`] does, and `cd` stays out
 /// of it.
@@ -563,22 +585,35 @@ pub fn read_only(command: &[String]) -> bool {
                 // `--output` writes a diff or log to a file; an external diff tool runs a program.
                 return !has(&["--output", "--ext-diff"]);
             }
-            // `git branch` alone, or with flags that only list.
-            sub == "branch"
-                && args[1..].iter().all(|a| {
-                    [
-                        "-a",
-                        "-r",
-                        "-v",
-                        "-vv",
-                        "--all",
-                        "--list",
-                        "--remotes",
-                        "--show-current",
-                        "--verbose",
-                    ]
-                    .contains(&a.as_str())
-                })
+            let rest = &args[1..];
+            match sub.as_str() {
+                // `git branch` alone, or with flags that only list. Asking which branches are merged or hold a
+                // commit lists them too, and the words after such a flag are patterns to match, not branches to
+                // make.
+                "branch" => {
+                    let flag = |a: &str, f: &str| a == f || a.starts_with(&format!("{f}="));
+                    let lists = |a: &str| BRANCH_LISTING.iter().any(|f| flag(a, f));
+                    let listing = rest.iter().any(|a| lists(a));
+                    rest.iter().all(|a| {
+                        BRANCH_SHOWS.contains(&a.as_str())
+                            || lists(a)
+                            || (listing && !a.starts_with('-'))
+                    })
+                }
+                // Listing worktrees and showing stashes change nothing; their other subcommands add, move or drop
+                // something.
+                "worktree" => {
+                    rest.first().is_some_and(|s| s == "list")
+                        && rest[1..]
+                            .iter()
+                            .all(|a| ["--porcelain", "--verbose", "-v", "-z"].contains(&a.as_str()))
+                }
+                "stash" => {
+                    rest.first().is_some_and(|s| s == "list" || s == "show")
+                        && !has(&["--output", "--ext-diff"])
+                }
+                _ => false,
+            }
         }
         _ => false,
     }
@@ -630,6 +665,12 @@ mod tests {
             "git log --oneline -5",
             "git diff HEAD~1 -- src",
             "git branch -a",
+            "git branch --no-merged",
+            "git branch --merged main -v",
+            "git branch --list 'fix-*'",
+            "git worktree list --porcelain",
+            "git stash list",
+            "git stash show -p stash@{0}",
             "find . -name '*.rs'",
             "sed -n 10,20p file.rs",
             "sort names.txt",
@@ -643,6 +684,12 @@ mod tests {
             "cargo test",
             "git commit -m x",
             "git branch new-one",
+            "git branch -d --merged old",
+            "git worktree add ../x",
+            "git worktree remove ../x",
+            "git stash",
+            "git stash drop",
+            "git stash show --output=x",
             "git diff --output=patch.txt",
             "git -C other status",
             "find . -name x -delete",
