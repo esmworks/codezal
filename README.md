@@ -316,6 +316,12 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
 - **Tools.** The model gets four tools and a plan: `read` (a file, 2000 lines or 50 KB at a time, or a PNG, JPEG,
   GIF or WebP picture, which goes to the model as an image), `bash` (a command, with a timeout in seconds), `edit`
   (exact replacements, each unique in the file) and `write` (a new file or a whole rewrite), plus `update_plan`.
+  `question` lets the model ask you what only you can decide (an unclear requirement, a choice between
+  approaches): up to four questions, each with two to six choices, and you may answer in your own words instead.
+  It never needs permission and works in every mode, plan mode included. In the terminal UI the questions come one
+  after another: a number or ↑↓ and Enter takes a choice, Space marks several where the model allows it, the last
+  row takes typed text, and Esc dismisses them, which the model is told. `codezal exec` has no one to answer, so
+  the model is told at once to decide itself and say what it assumed.
   Three read-only tools search without asking in either mode: `grep` (contents, by regex or literal text), `find`
   (paths, by glob) and `ls`. The first two skip what `.gitignore` ignores and binary files, and all three cap
   their output.
@@ -584,6 +590,14 @@ list in `_meta.codezal.instructionFiles` the instruction files the system prompt
 `_meta.codezal.mcpServers` each MCP server with its `name`, `state` (`connected` or `failed`), `tools` and an
 `error` when there is one. `available_commands_update` announces `compact`, `init`, `review`, the skills and the
 MCP servers' prompts, each with a description and an input hint.
+The `question` tool asks a client that says `_meta.codezal.question: true` in `initialize`'s `clientCapabilities`
+with the agent-to-client request `_codezal/session/question` (`{sessionId, toolCallId, questions}`, each question
+with `question`, an optional `header`, `options` of `{label, description?}` and `multiple` → `{outcome:
+"answered", answers}`, an answer per question with the `selected` labels and the person's own `text`, or `{outcome:
+"cancelled"}`); the agent advertises it in `agentCapabilities._meta.codezal.question`. Any other client, or one that
+answers that request with an error, is asked each question with `session/request_permission`: one `allow_once`
+option per choice and a `reject_once` one to skip it, so only one choice and no typed answer can be given there. A
+client that says `_meta.codezal.interactive: false` runs unattended and is not asked at all.
 
 ## Development
 

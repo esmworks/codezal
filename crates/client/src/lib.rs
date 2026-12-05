@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use codezal_protocol::{
-    method, Message, RequestPermissionRequest, RequestPermissionResponse, RpcError,
-    SessionNotification,
+    method, Message, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+    RequestPermissionResponse, RpcError, SessionNotification,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -26,6 +26,12 @@ pub enum Event {
     Permission {
         request: RequestPermissionRequest,
         reply: oneshot::Sender<RequestPermissionResponse>,
+    },
+    /// The model's questions (`_codezal/session/question`). Answer through `reply`; dropping it answers
+    /// "cancelled".
+    Question {
+        request: QuestionRequest,
+        reply: oneshot::Sender<QuestionResponse>,
     },
     /// The agent's output ended.
     Closed,
@@ -130,7 +136,7 @@ impl AcpClient {
                     Ok(Message::Request { id, method, params }) => {
                         if method == method::SESSION_REQUEST_PERMISSION {
                             if let Ok(request) =
-                                serde_json::from_value::<RequestPermissionRequest>(params)
+                                serde_json::from_value::<RequestPermissionRequest>(params.clone())
                             {
                                 let (reply, answer) = oneshot::channel();
                                 let _ = ev_tx.send(Event::Permission { request, reply });
@@ -141,6 +147,21 @@ impl AcpClient {
                                             .map_err(|e| RpcError::internal(e.to_string())),
                                         Err(_) => Ok(json!({"outcome": {"outcome": "cancelled"}})),
                                     };
+                                    let _ = out.send(Message::Response { id, result }.to_line());
+                                });
+                                continue;
+                            }
+                        }
+                        if method == method::SESSION_QUESTION {
+                            if let Ok(request) = serde_json::from_value::<QuestionRequest>(params) {
+                                let (reply, answer) = oneshot::channel();
+                                let _ = ev_tx.send(Event::Question { request, reply });
+                                let out = out.clone();
+                                tokio::spawn(async move {
+                                    let answer =
+                                        answer.await.unwrap_or(QuestionResponse::Cancelled);
+                                    let result = serde_json::to_value(answer)
+                                        .map_err(|e| RpcError::internal(e.to_string()));
                                     let _ = out.send(Message::Response { id, result }.to_line());
                                 });
                                 continue;
@@ -199,12 +220,23 @@ impl AcpClient {
         );
     }
 
-    pub async fn initialize(&self) -> Result<Value, RpcError> {
+    /// Starts the connection. An `interactive` client has a person in front of it and takes the model's
+    /// questions whole; one that is not (`codezal exec`) says so, and the model is told to decide itself.
+    pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
+        let codezal = if interactive {
+            json!({"question": true})
+        } else {
+            json!({"interactive": false})
+        };
         self.request(
             method::INITIALIZE,
             json!({
                 "protocolVersion": codezal_protocol::PROTOCOL_VERSION,
-                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false,
+                    "_meta": {"codezal": codezal},
+                },
                 "clientInfo": {"name": "codezal", "version": env!("CARGO_PKG_VERSION")}
             }),
         )

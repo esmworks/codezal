@@ -188,6 +188,11 @@ impl App {
         if let TermEvent::Paste(text) = &ev {
             match self.top() {
                 Top::Permission => {}
+                Top::Question => {
+                    if let Some(q) = &mut self.question {
+                        q.form.paste(text);
+                    }
+                }
                 Top::Picker => {
                     if let Some(top) = self.picker.last_mut() {
                         top.paste(text);
@@ -222,6 +227,7 @@ impl App {
                 }
                 _ => {}
             },
+            Top::Question => self.on_question_key(key),
             Top::Picker => self.on_picker_key(key).await,
             Top::Subagent => self.on_view_key(key),
             Top::Job => self.on_job_key(key),

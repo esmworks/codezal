@@ -21,6 +21,7 @@ mod notify;
 mod paste;
 mod picker;
 mod prefs;
+mod question;
 mod slash;
 mod stream;
 mod term;

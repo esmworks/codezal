@@ -1522,6 +1522,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.top() == Top::Picker {
         draw_picker(f, area, &app.picker, &app.picker_rows);
     }
+    if let (Top::Question, Some(q)) = (app.top(), &app.question) {
+        draw_question(f, area, q);
+    }
 
     let [first_line, second_line] =
         Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(status);
@@ -1980,6 +1983,154 @@ fn draw_picker(
 }
 
 /// The key field: the key as dots, never as itself, so neither the screen nor a drag-copy of it holds the key.
+/// `text` in lines of at most `width` characters, broken between words where it can be.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for para in text.lines() {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let mut word = word.to_string();
+            loop {
+                let have = line.chars().count();
+                let need = word.chars().count() + usize::from(have > 0);
+                if have + need <= width {
+                    if have > 0 {
+                        line.push(' ');
+                    }
+                    line.push_str(&word);
+                    break;
+                }
+                if have > 0 {
+                    lines.push(std::mem::take(&mut line));
+                    continue;
+                }
+                // A word longer than a line is cut where the line ends.
+                let head: String = word.chars().take(width).collect();
+                word = word.chars().skip(width).collect();
+                lines.push(head);
+                if word.is_empty() {
+                    break;
+                }
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// The model's question on screen: a window in the middle with the question, its numbered choices and what each
+/// means, and the row for the person's own answer, which becomes a field to type in.
+fn draw_question(f: &mut Frame, area: Rect, asked: &crate::app::Asked) {
+    let form = &asked.form;
+    let Some(q) = form.question() else {
+        return;
+    };
+    let dim = fg(theme().dim);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let width = area.width.saturating_sub(4).min(84);
+    let text_width = width.saturating_sub(4) as usize;
+    let mut question = wrap_words(&q.question, text_width);
+    question.truncate(6);
+    let rows = q.options.len() + 1;
+    // Borders, the question, a gap, the rows, a gap and the keys.
+    let height = ((question.len() + rows + 5) as u16).min(area.height);
+    let x = area.x + (area.width - width) / 2;
+    let y = area.y + (area.height / 4).min(area.height - height);
+    let rect = Rect::new(x, y, width, height);
+
+    let mut title = q.header.clone().unwrap_or_else(|| "Question".into());
+    if form.questions.len() > 1 {
+        title = format!("{title} · {} of {}", form.at + 1, form.questions.len());
+    }
+    if asked.asked_by_subagent() {
+        title.push_str(" · subagent");
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(fg(theme().permission))
+        .title(Span::styled(format!(" {title} "), bold))
+        .title(Line::styled(" esc ", dim).right_aligned());
+    let inner = block.inner(rect);
+    Clear.render(rect, f.buffer_mut());
+    block.render(rect, f.buffer_mut());
+    if inner.height < 3 || inner.width < 8 {
+        return;
+    }
+    let body = Rect::new(inner.x + 1, inner.y, inner.width - 2, inner.height);
+    let mut lines: Vec<Line> = question
+        .into_iter()
+        .map(|l| Line::styled(l, bold))
+        .collect();
+    lines.push(Line::raw(""));
+    let first_row = lines.len();
+    let row_width = body.width as usize;
+    let mut cursor = None;
+    for i in 0..rows {
+        let selected = form.selected == i;
+        let pointer = if selected { "› " } else { "  " };
+        let mark = match (q.multiple, i < q.options.len()) {
+            (true, true) if form.chosen.get(i) == Some(&true) => "[x] ",
+            (true, true) => "[ ] ",
+            _ => "",
+        };
+        let number = format!("{}. ", i + 1);
+        let lead = format!("{pointer}{mark}{number}");
+        let label_style = if selected { bold } else { Style::default() };
+        let line = match q.options.get(i) {
+            Some(o) => {
+                let mut spans = vec![
+                    Span::styled(lead, fg(theme().accent)),
+                    Span::styled(o.label.clone(), label_style),
+                ];
+                if let Some(d) = &o.description {
+                    spans.push(Span::styled(format!("  {d}"), dim));
+                }
+                cut_line(spans, row_width)
+            }
+            None if form.typing || !form.text.is_empty() => {
+                let room = row_width.saturating_sub(lead.chars().count() + 1);
+                // The end of what is typed, when it is longer than the row.
+                let skip = form.text.chars().count().saturating_sub(room);
+                let shown: String = form.text.chars().skip(skip).collect();
+                if form.typing {
+                    cursor = Some((lead.chars().count() + shown.chars().count()) as u16);
+                }
+                Line::from(vec![
+                    Span::styled(lead, fg(theme().accent)),
+                    Span::raw(shown),
+                ])
+            }
+            None => Line::from(vec![
+                Span::styled(lead, fg(theme().accent)),
+                Span::styled("Type your own answer…", dim),
+            ]),
+        };
+        lines.push(line);
+    }
+    let selected_row = body.y + (first_row + form.selected) as u16;
+    if selected_row < body.y + body.height {
+        f.buffer_mut().set_style(
+            Rect::new(inner.x, selected_row, inner.width, 1),
+            Style::default().bg(theme().user),
+        );
+    }
+    Paragraph::new(lines).render(body, f.buffer_mut());
+    let hints = Rect::new(body.x, inner.y + inner.height - 1, body.width, 1);
+    Paragraph::new(Line::styled(cut(&form.hints(), row_width), dim)).render(hints, f.buffer_mut());
+    if let Some(col) = cursor {
+        if selected_row < body.y + body.height {
+            f.set_cursor_position(Position::new(
+                body.x + col.min(body.width.saturating_sub(1)),
+                selected_row,
+            ));
+        }
+    }
+}
+
 fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
     let dim = fg(theme().dim);
     let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
@@ -2273,6 +2424,16 @@ mod tests {
         // The selected row's colour reaches the panel's right edge.
         assert_eq!(buf[(59, 14)].bg, theme().user);
         assert_eq!(buf[(59, 13)].bg, theme().panel);
+    }
+
+    #[test]
+    fn a_question_is_wrapped_between_words_and_a_long_word_is_cut() {
+        assert_eq!(
+            wrap_words("Which database should it use?", 12),
+            ["Which", "database", "should it", "use?"]
+        );
+        assert_eq!(wrap_words("abcdefghij x", 4), ["abcd", "efgh", "ij x"]);
+        assert_eq!(wrap_words("", 10), [""]);
     }
 
     #[test]

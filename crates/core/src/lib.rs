@@ -21,6 +21,7 @@ pub mod pictures;
 pub mod prices;
 pub mod project_mcp;
 pub mod prompt;
+pub mod question;
 pub mod server;
 pub mod session;
 pub mod snapshot;
@@ -40,7 +41,18 @@ use codezal_store::Store;
 pub use config::Config;
 pub use session::Session;
 
-/// What the engine needs from the client: notifications and permission questions.
+/// How the model's questions reach the person, as the client said in `initialize`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asking {
+    /// With `_codezal/session/question`: choices with descriptions, several at once, the person's own words.
+    Questions,
+    /// One choice per question, as the options of `session/request_permission`, which every client shows.
+    Permission,
+    /// No one: the client runs unattended (`_meta.codezal.interactive: false`), so the model decides itself.
+    Nobody,
+}
+
+/// What the engine needs from the client: notifications, permission questions and the model's questions.
 #[async_trait::async_trait]
 pub trait Client: Send + Sync {
     fn notify(&self, n: codezal_protocol::SessionNotification);
@@ -48,6 +60,20 @@ pub trait Client: Send + Sync {
         &self,
         req: codezal_protocol::RequestPermissionRequest,
     ) -> Result<codezal_protocol::RequestPermissionResponse, RpcError>;
+    /// How the model's questions can be put to the person.
+    fn asking(&self) -> Asking {
+        Asking::Permission
+    }
+    /// Puts the model's questions to the person; only called when [`Client::asking`] says
+    /// [`Asking::Questions`].
+    async fn question(
+        &self,
+        _req: codezal_protocol::QuestionRequest,
+    ) -> Result<codezal_protocol::QuestionResponse, RpcError> {
+        Err(RpcError::method_not_found(
+            codezal_protocol::method::SESSION_QUESTION,
+        ))
+    }
 }
 
 #[derive(Default)]

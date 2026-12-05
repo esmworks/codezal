@@ -118,6 +118,22 @@ impl App {
                     drop(reply);
                 }
             }
+            Event::Question { request, reply } => {
+                if Some(&request.session_id) != self.session.as_ref()
+                    || request.questions.is_empty()
+                {
+                    drop(reply);
+                    return;
+                }
+                let first = request.questions[0].question.clone();
+                let form = crate::question::Form::new(request.questions.clone());
+                self.question = Some(Asked {
+                    request,
+                    form,
+                    reply,
+                });
+                self.notify(crate::notify::Reason::Question(first));
+            }
             Event::Update(n) => {
                 if Some(&n.session_id) != self.session.as_ref() {
                     return;

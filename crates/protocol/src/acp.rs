@@ -58,6 +58,10 @@ pub mod method {
     /// Stops a background command and what it started, Codezal's own: `{sessionId, id}` gives `{ended}`, how it
     /// ended.
     pub const SESSION_STOP_JOB: &str = "_codezal/session/stop_job";
+    /// Questions from the model to the person, Codezal's own and sent by the agent: [`QuestionRequest`] gives
+    /// [`QuestionResponse`]. Sent only to a client that says `clientCapabilities._meta.codezal.question: true` in
+    /// `initialize`; any other is asked each question with `session/request_permission`, one option per choice.
+    pub const SESSION_QUESTION: &str = "_codezal/session/question";
     /// Provider configuration (unstable in ACP). Secrets travel in `headers` and stay in memory.
     pub const PROVIDERS_SET: &str = "providers/set";
     pub const PROVIDERS_LIST: &str = "providers/list";
@@ -576,6 +580,66 @@ pub struct RequestPermissionResponse {
     pub outcome: PermissionOutcome,
 }
 
+/// A choice offered with a [`Question`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    /// What choosing it means, shown under or beside the label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// One question of a [`QuestionRequest`]. The person may answer with their own words instead of a choice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    /// A short label for the question, such as "Database".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<QuestionOption>,
+    /// Whether more than one choice may be taken.
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+/// Parameters of [`method::SESSION_QUESTION`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionRequest {
+    pub session_id: String,
+    /// The `question` call asking, shown in the session as a tool call.
+    pub tool_call_id: String,
+    pub questions: Vec<Question>,
+    /// `codezal.parentToolCallId` when a subagent asks.
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// The answer to one question: the labels of the choices taken, and the person's own words if they typed any.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswer {
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// What [`method::SESSION_QUESTION`] gives: an answer for each question, in order, or `cancelled` when the person
+/// dismissed them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum QuestionResponse {
+    Answered { answers: Vec<QuestionAnswer> },
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetProviderRequest {
@@ -627,6 +691,39 @@ mod tests {
         let s: Vec<McpServer> = serde_json::from_value(v).unwrap();
         assert!(matches!(&s[0], McpServer::Http { headers, .. } if headers.len() == 1));
         assert!(matches!(&s[1], McpServer::Stdio { command, .. } if command == "/bin/echo"));
+    }
+
+    #[test]
+    fn question_shapes_match_the_wire() {
+        let r: QuestionResponse = serde_json::from_value(json!({
+            "outcome": "answered",
+            "answers": [{"selected": ["A"]}, {"selected": [], "text": "mine"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            r,
+            QuestionResponse::Answered {
+                answers: vec![
+                    QuestionAnswer {
+                        selected: vec!["A".into()],
+                        text: None
+                    },
+                    QuestionAnswer {
+                        selected: vec![],
+                        text: Some("mine".into())
+                    },
+                ]
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(QuestionResponse::Cancelled).unwrap(),
+            json!({"outcome": "cancelled"})
+        );
+        let q: Question = serde_json::from_value(
+            json!({"question": "Which?", "options": [{"label": "a"}, {"label": "b"}]}),
+        )
+        .unwrap();
+        assert!(!q.multiple && q.header.is_none());
     }
 
     #[test]

@@ -14,10 +14,11 @@ use std::time::Duration;
 
 use codezal_protocol::{
     method, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
-    McpServer, Message, NewSessionRequest, PromptRequest, RenameParams, RequestPermissionRequest,
-    RequestPermissionResponse, RewindParams, RpcError, SessionIdParams, SessionInfo,
-    SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest, SetProviderRequest,
-    SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
+    McpServer, Message, NewSessionRequest, PromptRequest, QuestionRequest, QuestionResponse,
+    RenameParams, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
+    SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
+    SetModeRequest, SetProviderRequest, SteeringRequest, StopJobParams, StopSubagentParams,
+    PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, ListResources, McpTool, ReadResource};
@@ -36,13 +37,15 @@ const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 use crate::convert::replay;
 use crate::session::McpServerState;
 use crate::subagent::SubagentTool;
-use crate::{Client, Engine, Session};
+use crate::{Asking, Client, Engine, Session};
 
 /// The client end of the connection, as the engine sees it.
 pub struct Peer {
     out: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
     pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>,
+    /// `clientCapabilities` from the client's `initialize`, which say how the model's questions reach it.
+    capabilities: Mutex<Value>,
 }
 
 impl Peer {
@@ -82,6 +85,48 @@ impl Peer {
             p.remove(&id);
         }
     }
+
+    /// Sends a request to the client and waits for its answer, read as `T`.
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl serde::Serialize,
+    ) -> Result<T, RpcError> {
+        let params = serde_json::to_value(params).map_err(|e| RpcError::internal(e.to_string()))?;
+        // If the turn is cancelled while this waits, the future is dropped and the guard forgets the request.
+        struct Forget<'a>(&'a Peer, i64);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                self.0.forget(self.1);
+            }
+        }
+        let (id, rx) = self.start_request(method, params);
+        let _guard = Forget(self, id);
+        let v = rx
+            .await
+            .unwrap_or_else(|_| Err(RpcError::internal("the client went away")));
+        serde_json::from_value(v?)
+            .map_err(|e| RpcError::invalid_params(format!("bad answer to {method}: {e}")))
+    }
+
+    fn set_capabilities(&self, capabilities: Value) {
+        if let Ok(mut c) = self.capabilities.lock() {
+            *c = capabilities;
+        }
+    }
+}
+
+/// How a client with these `clientCapabilities` is asked the model's questions.
+fn asking(capabilities: &Value) -> Asking {
+    let codezal = capabilities.pointer("/_meta/codezal");
+    let flag = |name: &str| codezal.and_then(|c| c.get(name)).and_then(Value::as_bool);
+    if flag("interactive") == Some(false) {
+        Asking::Nobody
+    } else if flag("question") == Some(true) {
+        Asking::Questions
+    } else {
+        Asking::Permission
+    }
 }
 
 #[async_trait::async_trait]
@@ -100,21 +145,18 @@ impl Client for Peer {
         &self,
         req: RequestPermissionRequest,
     ) -> Result<RequestPermissionResponse, RpcError> {
-        let params = serde_json::to_value(&req).map_err(|e| RpcError::internal(e.to_string()))?;
-        // If the turn is cancelled while this waits, the future is dropped and the guard forgets the request.
-        struct Forget<'a>(&'a Peer, i64);
-        impl Drop for Forget<'_> {
-            fn drop(&mut self) {
-                self.0.forget(self.1);
-            }
-        }
-        let (id, rx) = self.start_request(method::SESSION_REQUEST_PERMISSION, params);
-        let _guard = Forget(self, id);
-        let v = rx
-            .await
-            .unwrap_or_else(|_| Err(RpcError::internal("the client went away")));
-        serde_json::from_value(v?)
-            .map_err(|e| RpcError::invalid_params(format!("bad permission response: {e}")))
+        self.ask(method::SESSION_REQUEST_PERMISSION, &req).await
+    }
+
+    fn asking(&self) -> Asking {
+        self.capabilities
+            .lock()
+            .map(|c| asking(&c))
+            .unwrap_or(Asking::Permission)
+    }
+
+    async fn question(&self, req: QuestionRequest) -> Result<QuestionResponse, RpcError> {
+        self.ask(method::SESSION_QUESTION, &req).await
     }
 }
 
@@ -140,6 +182,7 @@ where
         out: tx,
         next_id: AtomicI64::new(0),
         pending: Mutex::new(HashMap::new()),
+        capabilities: Mutex::new(Value::Null),
     });
     let mut lines = BufReader::new(input).lines();
     let mut tasks = tokio::task::JoinSet::new();
@@ -296,7 +339,16 @@ async fn handle(
 ) -> Result<Value, RpcError> {
     let client: Arc<dyn Client> = peer.clone();
     match method {
-        method::INITIALIZE => Ok(initialize()),
+        method::INITIALIZE => {
+            // Kept for the connection: they say how the model's questions reach this client.
+            peer.set_capabilities(
+                params
+                    .get("clientCapabilities")
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            Ok(initialize())
+        }
         method::AUTHENTICATE => Ok(json!({})),
         method::SESSION_NEW => {
             let req: NewSessionRequest = parse(params)?;
@@ -474,7 +526,7 @@ async fn handle(
                                 p.subagent_id
                             ))
                         })?;
-                    (data.items, codezal_tools::Registry::builtin())
+                    (data.items, crate::session::base_tools())
                 }
             };
             Ok(json!({ "updates": replay(&items, &registry) }))
@@ -617,7 +669,7 @@ fn initialize() -> Value {
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
             "providers": {},
-            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true}}
+            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true, "question": true}}
         },
         "agentInfo": {"name": "codezal", "title": "Codezal", "version": env!("CARGO_PKG_VERSION")},
         "authMethods": []
@@ -1145,6 +1197,20 @@ mod tests {
         assert_eq!(
             initialize()["agentCapabilities"]["_meta"]["codezal"]["instructions"],
             json!(true)
+        );
+    }
+
+    #[test]
+    fn the_client_says_how_questions_reach_it() {
+        assert_eq!(asking(&Value::Null), Asking::Permission);
+        assert_eq!(asking(&json!({"fs": {}})), Asking::Permission);
+        assert_eq!(
+            asking(&json!({"_meta": {"codezal": {"question": true}}})),
+            Asking::Questions
+        );
+        assert_eq!(
+            asking(&json!({"_meta": {"codezal": {"question": true, "interactive": false}}})),
+            Asking::Nobody
         );
     }
 

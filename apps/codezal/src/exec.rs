@@ -45,7 +45,8 @@ pub async fn run(o: Options) -> Result<()> {
     };
     let exe = std::env::current_exe()?;
     let (client, mut events) = AcpClient::spawn(&exe, &["acp"], None).await?;
-    client.initialize().await?;
+    // No one answers the model's questions here; the agent tells the model to decide itself.
+    client.initialize(false).await?;
     let out = Out { json: o.json };
 
     let resume = match (&o.resume, o.continue_last) {
@@ -204,6 +205,8 @@ pub async fn run(o: Options) -> Result<()> {
                     };
                     let _ = reply.send(RequestPermissionResponse { outcome });
                 }
+                // Not sent to a client that said it runs unattended; dismissed should one come anyway.
+                Some(Event::Question { reply, .. }) => drop(reply),
                 Some(Event::Closed) | None => {}
             }
         }

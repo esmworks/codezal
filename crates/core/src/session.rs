@@ -619,7 +619,7 @@ impl Session {
                 redo: None,
                 thinking: None,
             }),
-            registry: StdMutex::new(Registry::builtin()),
+            registry: StdMutex::new(base_tools()),
             turn: StdMutex::new(None),
             mcp: Mutex::new(Vec::new()),
             mcp_prompts: StdMutex::new(Vec::new()),
@@ -2103,6 +2103,15 @@ impl Session {
         if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
             return self.run_subagent(eng, client, c, cancel).await;
         }
+        // Asking needs the client, which a tool does not get; the checks before it (rules, hooks) still apply.
+        if c.name == crate::question::NAME && registry.get(&c.name).is_some() {
+            let ready = match self.prepare(eng, client, registry, c, cancel).await {
+                Ok(r) => r,
+                Err(out) => return *out,
+            };
+            let out = self.run_question(client, c, &ready.args, cancel).await;
+            return self.after_tool(eng, c, out, cancel).await;
+        }
         let (out, ran) = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
         if !ran {
             return out;
@@ -2628,6 +2637,13 @@ fn offered(
         .into_iter()
         .filter(|t| searches || t.name != codezal_tools::websearch::NAME)
         .collect()
+}
+
+/// The tools every session starts with: the built-in ones and `question`, which the session runs itself.
+pub(crate) fn base_tools() -> Registry {
+    let mut r = Registry::builtin();
+    r.add(Arc::new(crate::question::QuestionTool));
+    r
 }
 
 /// Why a call does not run at all in this turn: plan mode, or a turn that may not change files.

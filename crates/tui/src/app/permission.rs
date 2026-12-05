@@ -1,4 +1,4 @@
-//! Answering the agent's requests for permission.
+//! Answering the agent's requests for permission and the model's questions.
 
 use super::*;
 
@@ -137,6 +137,38 @@ impl App {
         };
         if let Some(p) = self.permission.take() {
             let _ = p.reply.send(RequestPermissionResponse { outcome });
+        }
+    }
+}
+
+impl Asked {
+    /// Whether a subagent asks, whose call is not on screen as a call of its own.
+    pub fn asked_by_subagent(&self) -> bool {
+        parent_call(self.request.meta.as_ref()).is_some()
+    }
+}
+
+impl App {
+    /// A key for the model's questions: the form takes it, and once it is answered or dismissed the answer goes.
+    pub(super) fn on_question_key(&mut self, key: KeyEvent) {
+        let Some(q) = &mut self.question else {
+            return;
+        };
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            // The cancel goes out before the dismissal, so the agent ends the turn rather than telling the model
+            // the person declined and going on.
+            self.stop();
+            self.answer_question(QuestionResponse::Cancelled);
+            return;
+        }
+        if let crate::question::Step::Done(answer) = q.form.key(key) {
+            self.answer_question(answer);
+        }
+    }
+
+    pub(super) fn answer_question(&mut self, answer: QuestionResponse) {
+        if let Some(q) = self.question.take() {
+            let _ = q.reply.send(answer);
         }
     }
 }

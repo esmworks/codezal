@@ -18,16 +18,21 @@ pub enum Page {
 pub enum Top {
     /// A permission request: the agent waits on it, so it comes before a picker, which waits under it.
     Permission,
+    /// The model's questions, which the agent waits on too.
+    Question,
     Picker,
     Transcript,
     Subagent,
     Job,
 }
 
-/// The layer on top, given whether a permission request and a picker are open, and the page.
-pub(super) fn top(permission: bool, picker: bool, page: &Page) -> Top {
+/// The layer on top, given whether a permission request, the model's questions and a picker are open, and the
+/// page.
+pub(super) fn top(permission: bool, question: bool, picker: bool, page: &Page) -> Top {
     if permission {
         Top::Permission
+    } else if question {
+        Top::Question
     } else if picker {
         Top::Picker
     } else {
@@ -43,6 +48,7 @@ impl App {
     pub fn top(&self) -> Top {
         top(
             self.permission.is_some(),
+            self.question.is_some(),
             !self.picker.is_empty(),
             &self.page,
         )
@@ -93,20 +99,28 @@ mod tests {
     #[test]
     fn a_permission_request_is_on_top_of_a_picker_and_any_page() {
         for page in [Page::Transcript, job()] {
-            assert_eq!(top(true, true, &page), Top::Permission);
-            assert_eq!(top(true, false, &page), Top::Permission);
+            assert_eq!(top(true, true, true, &page), Top::Permission);
+            assert_eq!(top(true, false, false, &page), Top::Permission);
+        }
+    }
+
+    #[test]
+    fn the_models_questions_are_on_top_of_a_picker_and_any_page() {
+        for page in [Page::Transcript, job()] {
+            assert_eq!(top(false, true, true, &page), Top::Question);
+            assert_eq!(top(false, true, false, &page), Top::Question);
         }
     }
 
     #[test]
     fn a_picker_is_on_top_of_the_page_it_was_opened_over() {
-        assert_eq!(top(false, true, &Page::Transcript), Top::Picker);
-        assert_eq!(top(false, true, &job()), Top::Picker);
+        assert_eq!(top(false, false, true, &Page::Transcript), Top::Picker);
+        assert_eq!(top(false, false, true, &job()), Top::Picker);
     }
 
     #[test]
     fn with_nothing_over_it_the_page_is_on_top() {
-        assert_eq!(top(false, false, &Page::Transcript), Top::Transcript);
-        assert_eq!(top(false, false, &job()), Top::Job);
+        assert_eq!(top(false, false, false, &Page::Transcript), Top::Transcript);
+        assert_eq!(top(false, false, false, &job()), Top::Job);
     }
 }

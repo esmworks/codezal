@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
-    method, ContentBlock, PermissionOption, PermissionOutcome, PlanEntry, RequestPermissionRequest,
-    RequestPermissionResponse, RpcError, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
+    method, ContentBlock, PermissionOption, PermissionOutcome, PlanEntry, QuestionRequest,
+    QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, RpcError, SessionUpdate,
+    ToolCallContent, ToolCallStatus, ToolKind,
 };
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -86,6 +87,13 @@ pub struct Permission {
     reply: oneshot::Sender<RequestPermissionResponse>,
     /// The answer ↑ and ↓ have moved to, among `choices()`; Enter gives it.
     pub selected: usize,
+}
+
+/// The model's questions waiting for the person, and what they answered so far.
+pub struct Asked {
+    pub request: QuestionRequest,
+    pub form: crate::question::Form,
+    reply: oneshot::Sender<QuestionResponse>,
 }
 
 /// Where the session's turn is. One at a time: going back is refused while a turn runs, and nothing is sent
@@ -222,6 +230,8 @@ pub struct App {
     /// Messages to send once the running turn ends, oldest first (Tab during a turn).
     pub queued: Vec<String>,
     pub permission: Option<Permission>,
+    /// The model's questions while they wait for answers.
+    pub question: Option<Asked>,
     /// Ctrl+R's search through the messages typed before, while it is open.
     pub search: Option<search::Search>,
     /// A `!command` of the user's while it runs.
@@ -289,7 +299,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let started = async {
         let (client, events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
         client
-            .initialize()
+            .initialize(true)
             .await
             .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
         anyhow::Ok((client, events))
@@ -339,6 +349,7 @@ pub async fn run(opts: Options) -> Result<()> {
         sent: None,
         turn: Turn::Idle,
         permission: None,
+        question: None,
         search: None,
         shell: None,
         shell_context: Vec::new(),
@@ -739,9 +750,11 @@ impl App {
                 }
                 // A turn may have switched branches.
                 self.branch = git_branch(std::path::Path::new(&self.cwd));
+                // A request the turn left waiting is dismissed with it.
                 if let Some(p) = self.permission.take() {
                     drop(p);
                 }
+                self.question = None;
                 let stopped = match &r {
                     Ok(v) => v["stopReason"].as_str() == Some("cancelled"),
                     Err(_) => true,

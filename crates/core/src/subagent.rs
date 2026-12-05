@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use codezal_protocol::{
-    ContentBlock, PromptResponse, RequestPermissionRequest, RequestPermissionResponse, RpcError,
-    SessionNotification, SessionUpdate, StopReason, ToolCallStatus, ToolCallUpdate, ToolKind,
+    ContentBlock, PromptResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+    RequestPermissionResponse, RpcError, SessionNotification, SessionUpdate, StopReason,
+    ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use codezal_providers::{Item, ToolSpec};
 use codezal_store::Record;
@@ -30,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agents::{self, Agent};
 use crate::session::{Session, ToolCallItem};
-use crate::{Client, Engine};
+use crate::{Asking, Client, Engine};
 
 pub const NAME: &str = "subagent";
 /// Most subagents running at once from one response; more wait for a free place.
@@ -194,6 +195,19 @@ impl Client for ChildClient {
         req.tool_call.meta = Some(self.meta());
         let _one_at_a_time = self.lock.lock().await;
         self.inner.request_permission(req).await
+    }
+
+    fn asking(&self) -> Asking {
+        self.inner.asking()
+    }
+
+    async fn question(&self, mut req: QuestionRequest) -> Result<QuestionResponse, RpcError> {
+        req.session_id = self.session_id.clone();
+        req.tool_call_id = self.id(&req.tool_call_id);
+        req.meta = Some(self.meta());
+        // One at a time with the permission questions too: the person answers one thing at once.
+        let _one_at_a_time = self.lock.lock().await;
+        self.inner.question(req).await
     }
 }
 
@@ -516,6 +530,53 @@ mod tests {
             text: "é".repeat(MAX_ANSWER_BYTES),
         }];
         assert!(final_answer(&long).contains("more bytes not shown"));
+    }
+
+    /// A client that takes questions and keeps what it was asked.
+    struct Asked(StdMutex<Vec<QuestionRequest>>);
+
+    #[async_trait::async_trait]
+    impl Client for Asked {
+        fn notify(&self, _n: SessionNotification) {}
+        async fn request_permission(
+            &self,
+            _req: RequestPermissionRequest,
+        ) -> Result<RequestPermissionResponse, RpcError> {
+            Err(RpcError::internal("not asked here"))
+        }
+        fn asking(&self) -> Asking {
+            Asking::Questions
+        }
+        async fn question(&self, req: QuestionRequest) -> Result<QuestionResponse, RpcError> {
+            self.0.lock().unwrap().push(req);
+            Ok(QuestionResponse::Cancelled)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subagents_question_reaches_the_parent_under_its_call() {
+        let parent = Arc::new(Asked(StdMutex::new(Vec::new())));
+        let child = ChildClient {
+            inner: parent.clone(),
+            session_id: "parent".into(),
+            call_id: "call".into(),
+            lock: Arc::new(Mutex::new(())),
+        };
+        assert_eq!(child.asking(), Asking::Questions);
+        let req = QuestionRequest {
+            session_id: "child".into(),
+            tool_call_id: "q1".into(),
+            questions: vec![],
+            meta: None,
+        };
+        assert_eq!(child.question(req).await, Ok(QuestionResponse::Cancelled));
+        let asked = parent.0.lock().unwrap();
+        assert_eq!(asked[0].session_id, "parent");
+        assert_eq!(asked[0].tool_call_id, "call/q1");
+        assert_eq!(
+            asked[0].meta,
+            Some(json!({"codezal": {"parentToolCallId": "call"}}))
+        );
     }
 
     #[test]
