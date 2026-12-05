@@ -8,7 +8,8 @@
 //! exported in every shell. The file is readable by its owner alone: it is created with mode 0600 and replaced
 //! whole, never edited in place, so a crash leaves either the old file or the new one. Entries of other types are
 //! kept as they are, and a file that cannot be read is never written over: it may hold keys only it has.
-//! Changes within one process take turns, so two logins at once both end up in the file.
+//! Changes take turns, within one process and across processes (a lock on a file beside it), so two logins at
+//! once, in one codezal or in two, both end up in the file.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -20,6 +21,36 @@ use serde_json::{json, Map, Value};
 
 /// Held while auth.json is read, changed and written back.
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// A change's turn: this process's lock, then the one on `.auth.json.lock` that other processes take. The file
+/// lock is let go when the file is closed, so a codezal that dies holding it does not keep others waiting.
+struct Turn {
+    _process: std::sync::MutexGuard<'static, ()>,
+    _file: std::fs::File,
+}
+
+fn turn(home: &Path) -> std::io::Result<Turn> {
+    let process = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    if !home.exists() {
+        create_private_dir(home)?;
+    }
+    let path = home.join(".auth.json.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| {
+            std::io::Error::new(e.kind(), format!("cannot open {}: {e}", path.display()))
+        })?;
+    file.lock().map_err(|e| {
+        std::io::Error::new(e.kind(), format!("cannot lock {}: {e}", path.display()))
+    })?;
+    Ok(Turn {
+        _process: process,
+        _file: file,
+    })
+}
 
 pub fn path(home: &Path) -> PathBuf {
     home.join("auth.json")
@@ -44,7 +75,7 @@ pub fn load(home: &Path) -> BTreeMap<String, String> {
 }
 
 pub fn save(home: &Path, id: &str, key: &str) -> std::io::Result<()> {
-    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn(home)?;
     let mut all = read(home)?;
     all.insert(id.into(), json!({"type": "api_key", "key": key}));
     write(home, &all)
@@ -52,7 +83,7 @@ pub fn save(home: &Path, id: &str, key: &str) -> std::io::Result<()> {
 
 /// Removes a saved key; false when there was none.
 pub fn remove(home: &Path, id: &str) -> std::io::Result<bool> {
-    let _turn = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn(home)?;
     let mut all = read(home)?;
     if all.remove(id).is_none() {
         return Ok(false);
@@ -200,5 +231,28 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(load(&home).len(), 16);
+    }
+
+    #[test]
+    fn a_login_waits_for_another_process_that_is_changing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        // Another process's turn: a handle of its own on the lock file, which this process's lock does not see.
+        let other = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(home.join(".auth.json.lock"))
+            .unwrap();
+        other.lock().unwrap();
+        let login = {
+            let home = home.clone();
+            std::thread::spawn(move || save(&home, "p", "k").unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!path(&home).exists(), "the login did not wait");
+        other.unlock().unwrap();
+        login.join().unwrap();
+        assert_eq!(load(&home).get("p").map(String::as_str), Some("k"));
     }
 }
