@@ -43,6 +43,19 @@ enum Command {
         /// Ask before running commands and editing files; with no one to answer, such calls are declined.
         #[arg(long)]
         ask: bool,
+        /// Print every event of the turn as a line of JSON on stdout (text, tool calls and their results, usage,
+        /// and a last `done` line with the answer) instead of the answer.
+        #[arg(long)]
+        json: bool,
+        /// Go on with the most recent session of the working directory.
+        #[arg(long = "continue", short = 'c', conflicts_with = "resume")]
+        continue_last: bool,
+        /// Go on with this session.
+        #[arg(long, value_name = "SESSION_ID")]
+        resume: Option<String>,
+        /// Also write the last answer to this file.
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output_last_message: Option<PathBuf>,
         prompt: Vec<String>,
     },
     /// What models cost, which codezal uses to tell what a session has cost.
@@ -164,8 +177,24 @@ fn main() -> Result<()> {
                 cwd,
                 model,
                 ask,
+                json,
+                continue_last,
+                resume,
+                output_last_message,
                 prompt,
-            }) => exec::run(cwd, model, ask, prompt).await,
+            }) => {
+                exec::run(exec::Options {
+                    cwd,
+                    model,
+                    ask,
+                    json,
+                    continue_last,
+                    resume,
+                    output_last_message,
+                    prompt,
+                })
+                .await
+            }
             Some(Command::Prices {
                 command: PricesCommand::Update { from, out },
             }) => {

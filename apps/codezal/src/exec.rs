@@ -1,4 +1,5 @@
-//! `codezal exec`: one prompt, answer on stdout, progress on stderr.
+//! `codezal exec`: one prompt, answer on stdout, progress on stderr; or, with `--json`, every event of the turn as
+//! a line of JSON on stdout, for scripts and CI.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -7,17 +8,27 @@ use anyhow::{bail, Context, Result};
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
     method, ContentBlock, PermissionOutcome, RequestPermissionResponse, SessionUpdate,
-    ToolCallStatus,
+    ToolCallContent, ToolCallStatus,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
-pub async fn run(
-    cwd: Option<PathBuf>,
-    model: Option<String>,
-    ask: bool,
-    prompt: Vec<String>,
-) -> Result<()> {
-    let mut text = prompt.join(" ");
+pub struct Options {
+    pub cwd: Option<PathBuf>,
+    pub model: Option<String>,
+    pub ask: bool,
+    /// Events as JSON Lines on stdout instead of the answer.
+    pub json: bool,
+    /// Go on with the folder's most recent session.
+    pub continue_last: bool,
+    /// Go on with this session.
+    pub resume: Option<String>,
+    /// Where to write the last answer as well.
+    pub output_last_message: Option<PathBuf>,
+    pub prompt: Vec<String>,
+}
+
+pub async fn run(o: Options) -> Result<()> {
+    let mut text = o.prompt.join(" ");
     if text.trim().is_empty() || text == "-" {
         if std::io::stdin().is_terminal() {
             bail!("give a prompt: codezal exec \"what to do\" (or pipe it on stdin)");
@@ -28,35 +39,71 @@ pub async fn run(
     if text.trim().is_empty() {
         bail!("the prompt is empty");
     }
-    let cwd = match cwd {
-        Some(c) => std::fs::canonicalize(&c).with_context(|| format!("{}", c.display()))?,
+    let cwd = match &o.cwd {
+        Some(c) => std::fs::canonicalize(c).with_context(|| format!("{}", c.display()))?,
         None => std::env::current_dir()?,
     };
     let exe = std::env::current_exe()?;
     let (client, mut events) = AcpClient::spawn(&exe, &["acp"], None).await?;
     client.initialize().await?;
-    let r = client
-        .request(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}))
-        .await?;
-    let sid = r["sessionId"]
-        .as_str()
-        .context("no session id")?
-        .to_string();
-    if ask {
+    let out = Out { json: o.json };
+
+    let resume = match (&o.resume, o.continue_last) {
+        (Some(id), _) => Some(id.clone()),
+        (None, true) => {
+            let list = client
+                .request(method::SESSION_LIST, json!({ "cwd": cwd }))
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let newest = list["sessions"]
+                .as_array()
+                .and_then(|s| s.first())
+                .and_then(|s| s["sessionId"].as_str())
+                .map(str::to_string);
+            match newest {
+                Some(id) => Some(id),
+                None => bail!("no session in {} to continue", cwd.display()),
+            }
+        }
+        (None, false) => None,
+    };
+    let sid = match &resume {
+        Some(id) => {
+            client
+                .request(
+                    method::SESSION_RESUME,
+                    json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("cannot open session {id}: {}", e.message))?;
+            id.clone()
+        }
+        None => client
+            .request(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}))
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?["sessionId"]
+            .as_str()
+            .context("no session id")?
+            .to_string(),
+    };
+    out.event(json!({"type": "session", "sessionId": sid, "resumed": resume.is_some()}));
+    if o.ask {
         client
             .request(
                 method::SESSION_SET_MODE,
                 json!({"sessionId": sid, "modeId": "ask"}),
             )
-            .await?;
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
     }
-    if let Some(m) = model {
+    if let Some(m) = &o.model {
         client
             .request(
                 method::SESSION_SET_CONFIG_OPTION,
                 json!({"sessionId": sid, "configId": "model", "value": m}),
             )
-            .await?;
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
     }
 
     let prompt_client = client.clone();
@@ -71,35 +118,86 @@ pub async fn run(
     });
     let mut stdout = std::io::stdout();
     let mut ended_with_newline = true;
+    // The answer after the last tool call: what a script wants back.
+    let mut last = String::new();
     let result = loop {
         tokio::select! {
             r = &mut turn => break r?,
             _ = tokio::signal::ctrl_c() => {
-                eprintln!("\n[cancelling]");
+                if !o.json {
+                    eprintln!("\n[cancelling]");
+                }
                 client.cancel(&sid);
             }
             ev = events.recv() => match ev {
-                Some(Event::Update(n)) => match n.update {
-                    SessionUpdate::AgentMessageChunk { content: ContentBlock::Text { text }, .. } => {
-                        print!("{text}");
-                        stdout.flush().ok();
-                        ended_with_newline = text.ends_with('\n');
-                    }
-                    SessionUpdate::ToolCall(t) => {
-                        if !ended_with_newline {
-                            println!();
-                            ended_with_newline = true;
+                Some(Event::Update(n)) => {
+                    let parent = n.update_parent();
+                    match n.update {
+                        SessionUpdate::AgentMessageChunk { content: ContentBlock::Text { text }, .. } => {
+                            last.push_str(&text);
+                            if o.json {
+                                out.event(json!({"type": "text", "text": text}));
+                            } else {
+                                print!("{text}");
+                                stdout.flush().ok();
+                                ended_with_newline = text.ends_with('\n');
+                            }
                         }
-                        eprintln!("▸ {}", t.title);
+                        SessionUpdate::AgentThoughtChunk { content: ContentBlock::Text { text }, .. } => {
+                            out.event(json!({"type": "thought", "text": text}));
+                        }
+                        SessionUpdate::ToolCall(t) => {
+                            if parent.is_none() {
+                                last.clear();
+                            }
+                            if o.json {
+                                out.event(json!({
+                                    "type": "tool_call", "id": t.tool_call_id, "title": t.title,
+                                    "kind": t.kind, "input": t.raw_input, "parent": parent,
+                                }));
+                            } else if parent.is_none() {
+                                if !ended_with_newline {
+                                    println!();
+                                    ended_with_newline = true;
+                                }
+                                eprintln!("▸ {}", t.title);
+                            }
+                        }
+                        SessionUpdate::ToolCallUpdate(u) if matches!(u.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) => {
+                            if o.json {
+                                let (output, changed) = result_of(u.content.as_deref());
+                                out.event(json!({
+                                    "type": "tool_result", "id": u.tool_call_id, "status": u.status,
+                                    "output": output, "changed": changed, "parent": parent,
+                                }));
+                            } else if u.status == Some(ToolCallStatus::Failed) && parent.is_none() {
+                                eprintln!("  ✗ {} failed", u.tool_call_id);
+                            }
+                        }
+                        SessionUpdate::Plan { entries } => {
+                            out.event(json!({"type": "plan", "entries": entries}));
+                        }
+                        SessionUpdate::UsageUpdate { used, size, cost } => {
+                            out.event(json!({"type": "usage", "used": used, "size": size, "cost": cost}));
+                        }
+                        _ => {}
                     }
-                    SessionUpdate::ToolCallUpdate(u) if u.status == Some(ToolCallStatus::Failed) => {
-                        eprintln!("  ✗ {} failed", u.tool_call_id);
-                    }
-                    _ => {}
-                },
+                }
                 Some(Event::Permission { request, reply }) => {
-                    eprintln!("▸ declined (no one to ask): {}", request.tool_call.title.unwrap_or_default());
-                    let reject = request.options.iter().find(|o| o.kind.starts_with("reject")).map(|o| o.option_id.clone());
+                    let title = request.tool_call.title.clone().unwrap_or_default();
+                    if o.json {
+                        out.event(json!({
+                            "type": "declined", "id": request.tool_call.tool_call_id, "title": title,
+                        }));
+                    } else {
+                        eprintln!("▸ declined (no one to ask): {title}");
+                    }
+                    // Declined this once: no one is there to say "never" either.
+                    let reject = request
+                        .options
+                        .iter()
+                        .find(|o| o.kind == "reject_once")
+                        .map(|o| o.option_id.clone());
                     let outcome = match reject {
                         Some(option_id) => PermissionOutcome::Selected { option_id },
                         None => PermissionOutcome::Cancelled,
@@ -114,20 +212,82 @@ pub async fn run(
         println!();
     }
     client.shutdown().await;
+    if let Some(path) = &o.output_last_message {
+        std::fs::write(path, &last).with_context(|| format!("writing {}", path.display()))?;
+    }
     match result {
-        Ok(v) => match v["stopReason"].as_str() {
-            Some("end_turn") => Ok(()),
-            Some("cancelled") => std::process::exit(130),
-            Some(other) => bail!("the turn stopped: {other}"),
-            None => bail!("unexpected response: {v}"),
-        },
-        Err(e) => bail!(
-            "{}",
-            e.data
+        Ok(v) => {
+            let stop = v["stopReason"].as_str().unwrap_or_default().to_string();
+            out.event(json!({
+                "type": "done", "sessionId": sid, "stopReason": stop, "text": last,
+                "usage": v.get("usage").cloned().unwrap_or(Value::Null),
+            }));
+            match stop.as_str() {
+                "end_turn" => Ok(()),
+                "cancelled" => std::process::exit(130),
+                "" => bail!("unexpected response: {v}"),
+                other => bail!("the turn stopped: {other}"),
+            }
+        }
+        Err(e) => {
+            let message = e
+                .data
                 .as_ref()
                 .and_then(|d| d.get("details"))
                 .and_then(|d| d.as_str())
                 .unwrap_or(&e.message)
-        ),
+                .to_string();
+            out.event(json!({"type": "error", "sessionId": sid, "message": message}));
+            bail!("{message}")
+        }
+    }
+}
+
+/// Where events go: as lines of JSON on stdout with `--json`, nowhere otherwise.
+struct Out {
+    json: bool,
+}
+
+impl Out {
+    fn event(&self, v: Value) {
+        if self.json {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{v}");
+            let _ = stdout.flush();
+        }
+    }
+}
+
+/// A finished call's text and the files it changed.
+fn result_of(content: Option<&[ToolCallContent]>) -> (String, Vec<String>) {
+    let mut text = Vec::new();
+    let mut changed = Vec::new();
+    for c in content.unwrap_or_default() {
+        match c {
+            ToolCallContent::Content {
+                content: ContentBlock::Text { text: t },
+            } => text.push(t.clone()),
+            ToolCallContent::Diff { path, .. } => changed.push(path.clone()),
+            _ => {}
+        }
+    }
+    (text.join("\n"), changed)
+}
+
+/// The subagent call an update belongs to, which the agent names in `_meta`.
+trait Parent {
+    fn update_parent(&self) -> Option<String>;
+}
+
+impl Parent for codezal_protocol::SessionNotification {
+    fn update_parent(&self) -> Option<String> {
+        let meta = match &self.update {
+            SessionUpdate::ToolCall(t) => t.meta.as_ref(),
+            SessionUpdate::ToolCallUpdate(u) => u.meta.as_ref(),
+            _ => None,
+        }?;
+        meta.pointer("/codezal/parentToolCallId")?
+            .as_str()
+            .map(str::to_string)
     }
 }

@@ -17,11 +17,20 @@ pub(super) const KEYS: &[(&str, &str)] = &[
         "new line; Alt+Enter too, and Shift+Enter where the terminal tells it from Enter",
     ),
     ("@", "name a file or folder"),
-    ("!command", "run it here; its output goes with your next message"),
+    (
+        "!command",
+        "run it here; its output goes with your next message",
+    ),
     ("Ctrl+R", "find an earlier message by its words"),
     ("Ctrl+G", "write the message in $VISUAL or $EDITOR"),
-    ("Ctrl+W, Ctrl+U, Ctrl+K", "delete a word, to the line's start, to its end"),
-    ("Ctrl+A, Ctrl+E, Alt+←→", "line start, line end, a word back or on"),
+    (
+        "Ctrl+W, Ctrl+U, Ctrl+K",
+        "delete a word, to the line's start, to its end",
+    ),
+    (
+        "Ctrl+A, Ctrl+E, Alt+←→",
+        "line start, line end, a word back or on",
+    ),
     ("Ctrl+V", "paste a picture from the clipboard"),
     ("Shift+Tab", "next mode: full access, ask, plan"),
     ("Esc", "stop the turn, or clear the input"),
