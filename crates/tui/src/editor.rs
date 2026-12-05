@@ -1,6 +1,6 @@
-//! Ctrl+G: writing the message in the user's own editor (`$VISUAL`, then `$EDITOR`), as shells and git do. The
-//! terminal is handed over while it runs and taken back after; the key reader is paused meanwhile, or it would
-//! take the editor's keys.
+//! Ctrl+G: writing the message in the user's own editor (`$VISUAL`, then `$EDITOR`), where a long message with
+//! many lines is easier to write than in the input box. The terminal is handed over while it runs and taken back
+//! after; the key reader is paused meanwhile, or it would take the editor's keys.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -68,14 +68,18 @@ fn editor() -> String {
 /// Has the user's editor change `text`, and gives what it was saved as, without the newline editors add at the
 /// end. The editor is a command line, so `code --wait` works; the file is given after it.
 pub fn edit(text: &str) -> Result<String, String> {
-    use std::sync::atomic::AtomicUsize;
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "codezal-message-{}-{}.md",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    use std::io::Write;
+    // A new file of a name no one can guess, readable by the user alone: a name known in advance in a shared temp
+    // folder could be made a link to another of the user's files first, and the message written over that file.
+    let mut file = tempfile::Builder::new()
+        .prefix("codezal-message-")
+        .suffix(".md")
+        .tempfile()
+        .map_err(|e| format!("cannot make a file for the message: {e}"))?;
+    file.write_all(text.as_bytes())
+        .and_then(|_| file.flush())
+        .map_err(|e| format!("cannot write {}: {e}", file.path().display()))?;
+    let path = file.path().to_path_buf();
     let editor = editor();
     let status = if cfg!(windows) {
         std::process::Command::new("cmd")
@@ -91,8 +95,9 @@ pub fn edit(text: &str) -> Result<String, String> {
             .arg(&path)
             .status()
     };
+    // Read by its name: an editor may save by putting a new file in its place.
     let read = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
+    drop(file);
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => return Err(format!("{editor} ended with {s}; the message is as it was")),

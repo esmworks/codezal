@@ -85,8 +85,8 @@ impl Composer {
     }
 }
 
-/// Editing by words and lines, as shells do: Ctrl+W, Ctrl+U, Ctrl+K and Alt+←→. A word is a run of characters
-/// that are not spaces; a line ends at a newline, so a message of several lines is edited one line at a time.
+/// Editing by words and lines, so a mistyped word or line goes with one key: Ctrl+W, Ctrl+U, Ctrl+K and Alt+←→. A
+/// word is a run of characters that are not spaces; a line ends at a newline, so a message of several lines is edited one line at a time.
 impl Composer {
     /// The char position where the word before the cursor starts, past any spaces before the cursor.
     fn word_start(&self) -> usize {
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn words_and_lines_are_removed_as_shells_do() {
+    fn a_word_or_a_line_goes_with_one_key() {
         let mut c = at("git push  origin", 16);
         c.delete_word_before();
         assert_eq!(shown(&c), "git push  |");

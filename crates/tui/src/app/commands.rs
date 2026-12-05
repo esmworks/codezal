@@ -19,7 +19,7 @@ pub(super) const KEYS: &[(&str, &str)] = &[
     ("@", "name a file or folder"),
     (
         "!command",
-        "run it here; its output goes with your next message",
+        "run it here; its output goes with your next message (!! sends a message starting with !)",
     ),
     ("Ctrl+R", "find an earlier message by its words"),
     ("Ctrl+G", "write the message in $VISUAL or $EDITOR"),

@@ -410,7 +410,15 @@ impl App {
                 let text = self.composer.pastes.expand(&text);
                 self.composer.clear();
                 self.composer.history.add(&text);
-                if let Some(command) = text.strip_prefix('!') {
+                if text.starts_with("!!") {
+                    // `!!` sends a message that starts with `!`, which would otherwise be run.
+                    let text = text[1..].to_string();
+                    if self.busy() {
+                        self.steer(text);
+                    } else {
+                        self.send_prompt(text);
+                    }
+                } else if let Some(command) = text.strip_prefix('!') {
                     self.run_shell(command.trim().to_string());
                 } else if text.starts_with('/') {
                     self.command(&text).await;

@@ -433,6 +433,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "codezal-client",
+ "codezal-exec",
  "codezal-protocol",
  "ignore",
  "image",
@@ -443,6 +444,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

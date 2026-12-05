@@ -1,5 +1,5 @@
-//! Ctrl+R: finding an earlier message by words in it, as shells do. The message found is shown in the input as
-//! the words are typed; Ctrl+R again goes to an older one, Enter keeps it to change or send, and Esc puts back
+//! Ctrl+R: finding an earlier message by words in it, so one sent long ago need not be typed again or reached
+//! with ↑ one message at a time. The message found is shown in the input as the words are typed; Ctrl+R again goes to an older one, Enter keeps it to change or send, and Esc puts back
 //! what was there before.
 
 use super::*;

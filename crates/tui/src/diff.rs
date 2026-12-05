@@ -1,9 +1,14 @@
 //! A file's change as a reader wants it: the lines that changed, with a few unchanged ones around each place.
 
-use similar::{ChangeTag, TextDiff};
+use std::time::Duration;
+
+use similar::{Algorithm, ChangeTag, TextDiff};
 
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 2;
+/// The longest the diff may search for the smallest change. It is worked out where the screen is drawn, and two
+/// long files that differ throughout take the search seconds; past this it settles for a larger, still correct one.
+const DEADLINE: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tag {
@@ -33,7 +38,10 @@ impl Change {
     /// The change from `old` (`None` for a new file) to `new`.
     pub fn new(old: Option<&str>, new: &str) -> Change {
         let old = old.unwrap_or("");
-        let diff = TextDiff::from_lines(old, new);
+        let diff = TextDiff::configure()
+            .algorithm(Algorithm::Myers)
+            .timeout(DEADLINE)
+            .diff_lines(old, new);
         let mut lines = Vec::new();
         let (mut added, mut removed) = (0, 0);
         for (i, group) in diff.grouped_ops(CONTEXT).iter().enumerate() {
@@ -124,5 +132,31 @@ mod tests {
         assert_eq!(shape(&c), ["1+one", "2+two"]);
         assert_eq!(c.counts(), "+2");
         assert_eq!(Change::new(Some("x\n"), "x\n").counts(), "");
+    }
+
+    #[test]
+    fn two_long_files_that_differ_throughout_are_compared_quickly() {
+        // Lines drawn from a thousand values: many lines match somewhere, but the files share no long run. Without
+        // the deadline this takes seconds in a debug build.
+        let lines = |seed: u64| -> String {
+            let mut x = seed;
+            (0..200_000)
+                .map(|_| {
+                    x = x
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    format!("{}\n", (x >> 33) % 1000)
+                })
+                .collect()
+        };
+        let (old, new) = (lines(1), lines(2));
+        let started = std::time::Instant::now();
+        let c = Change::new(Some(&old), &new);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(c.added, c.removed);
     }
 }

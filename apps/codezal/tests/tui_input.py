@@ -191,6 +191,10 @@ check("the next turn ran", wait_for("not a request to run it again", mark))
 check("its output went with the message", "from-the-shell" in last_message() and "$ echo from-the-shell" in last_message())
 
 mark = len(out)
+send("!!important: a message" + ENTER)
+check("!! sends a message that starts with !", wait_for("echo !important: a message", mark))
+
+mark = len(out)
 send("draft", 0.2)
 send(CTRL_G, 1.5)
 send(ENTER)

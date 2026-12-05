@@ -2,6 +2,11 @@
 //! of its own, and what it printed goes to the model with your next message, so you can show it something without
 //! asking it to run the command.
 
+use std::path::Path;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
 use super::*;
 
 /// How much of a command's output goes to the model: its end, where results and errors are.
@@ -11,7 +16,7 @@ const CONTEXT_CHARS: usize = 20_000;
 pub struct ShellRun {
     id: String,
     started: Instant,
-    task: tokio::task::AbortHandle,
+    cancel: CancellationToken,
 }
 
 /// What a finished command gives.
@@ -50,8 +55,10 @@ impl App {
         });
         self.scroll_up.set(0);
         let (tx, cwd, run_id) = (self.done_tx.clone(), self.cwd.clone(), id.clone());
-        let task = tokio::spawn(async move {
-            let (output, code) = run(&command, &cwd).await;
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            let (output, code) = run(&command, &cwd, stop).await;
             let _ = tx.send(Done::Shell(ShellDone {
                 id: run_id,
                 command,
@@ -62,7 +69,7 @@ impl App {
         self.shell = Some(ShellRun {
             id,
             started: Instant::now(),
-            task: task.abort_handle(),
+            cancel,
         });
     }
 
@@ -102,7 +109,8 @@ impl App {
         let Some(run) = self.shell.take() else {
             return false;
         };
-        run.task.abort();
+        // The task still ends and reports; its report is dropped, since this one is no longer running.
+        run.cancel.cancel();
         if let Some(Entry::Tool { status, output, .. }) = self.tool_mut(&run.id) {
             *status = ToolCallStatus::Failed;
             output.push_str("\nstopped");
@@ -132,36 +140,42 @@ fn context(d: &ShellDone) -> String {
     )
 }
 
-/// Runs `command` in `cwd` with the user's shell, giving what it printed (its errors after its output) and its exit
-/// code. Stopping the task stops the command.
-async fn run(command: &str, cwd: &str) -> (String, Option<i32>) {
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
-    } else {
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "/bin/sh".into());
-        let mut c = tokio::process::Command::new(shell);
-        c.arg("-c").arg(command);
-        c
+/// The longest a command of yours runs before it is stopped; Esc stops it sooner.
+const TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Runs `command` in `cwd` with the shell, giving what it printed and its exit code. It runs in a process group of
+/// its own, so stopping it (`cancel`) stops everything it started; only the end of long output is kept, so a
+/// command that never stops printing cannot fill memory; and a job it leaves in the background does not hold the
+/// command open.
+async fn run(command: &str, cwd: &str, cancel: CancellationToken) -> (String, Option<i32>) {
+    let spec = codezal_exec::CommandSpec {
+        command,
+        cwd: Path::new(cwd),
+        env: std::env::vars().collect(),
+        timeout: TIMEOUT,
+        max_output: codezal_exec::DEFAULT_MAX_OUTPUT,
     };
-    cmd.current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    match cmd.output().await {
+    match codezal_exec::run(spec, cancel, None).await {
         Ok(out) => {
-            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let err = String::from_utf8_lossy(&out.stderr);
-            if !err.trim().is_empty() {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(&err);
+            let mut text = out.output;
+            if let Some(Ok(path)) = &out.full_output {
+                text = format!(
+                    "[only the end is shown; all of it is in {}]\n{text}",
+                    path.display()
+                );
             }
-            (text, out.status.code())
+            let code = match out.outcome {
+                codezal_exec::Outcome::Exited(c) => Some(c),
+                codezal_exec::Outcome::TimedOut => {
+                    text.push_str(&format!(
+                        "\n[stopped after {} minutes]",
+                        TIMEOUT.as_secs() / 60
+                    ));
+                    None
+                }
+                _ => None,
+            };
+            (text, code)
         }
         Err(e) => (format!("cannot run it: {e}"), None),
     }
@@ -176,7 +190,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("here.txt"), "").unwrap();
         let cwd = dir.path().display().to_string();
-        let (out, code) = run("ls; echo oops >&2; exit 3", &cwd).await;
+        let (out, code) = run("ls; echo oops >&2; exit 3", &cwd, CancellationToken::new()).await;
         assert_eq!(code, Some(3));
         assert_eq!(out, "here.txt\noops\n");
         let text = context(&ShellDone {
@@ -187,5 +201,27 @@ mod tests {
         });
         assert!(text.contains("$ make\n[the first 4 characters are left out]\n"));
         assert!(text.ends_with("xtail\n[exit code 2]"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_left_running_does_not_hold_the_command_and_stopping_ends_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().display().to_string();
+        let started = Instant::now();
+        let (out, code) = run("sleep 30 & echo started", &cwd, CancellationToken::new()).await;
+        assert_eq!((out.as_str(), code), ("started\n", Some(0)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop.cancel();
+        });
+        let started = Instant::now();
+        let (_, code) = run("sh -c 'sleep 30'; echo never", &cwd, cancel).await;
+        assert_eq!(code, None);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

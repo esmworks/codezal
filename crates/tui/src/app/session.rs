@@ -184,22 +184,36 @@ impl App {
         }
     }
 
-    /// Writes the conversation as Markdown to `path` (from the working folder), or to a new file named after the
-    /// session there.
+    /// Writes the conversation as Markdown to `path` (from the working folder, or the home folder with `~/`), or to
+    /// a new file named after the session there. A file already there is left as it is: a name typed by mistake
+    /// should not cost the file it names.
     pub(super) fn export(&mut self, path: &str) {
+        use std::io::Write;
         let title = self
             .title
             .clone()
             .unwrap_or_else(|| "Codezal session".into());
         let dir = std::path::Path::new(&self.cwd);
-        let target = if path.is_empty() {
-            crate::export::default_path(dir, &title)
-        } else {
-            dir.join(path)
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|v| std::env::var_os(v).filter(|h| !h.is_empty()));
+        let target = match (path, path.strip_prefix("~/"), home) {
+            ("", _, _) => crate::export::default_path(dir, &title),
+            (_, Some(rest), Some(home)) => std::path::Path::new(&home).join(rest),
+            _ => dir.join(path),
         };
         let text = crate::export::markdown(&self.entries, &title);
-        match std::fs::write(&target, text) {
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .and_then(|mut f| f.write_all(text.as_bytes()));
+        match written {
             Ok(()) => self.info(format!("saved to {}", target.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.error(format!(
+                "{} is there already; give another name",
+                target.display()
+            )),
             Err(e) => self.error(format!("cannot write {}: {e}", target.display())),
         }
     }

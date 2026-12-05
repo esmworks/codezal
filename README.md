@@ -90,7 +90,7 @@ input bring back the messages you typed before; the last 100, from every folder,
 follows it, leaving out what `.gitignore` ignores; Tab or Enter puts the chosen path in the message, and the model
 reads the file itself when it needs it. A message starting with `!` runs the rest as a command in the working
 folder with your shell, shown as a call of its own; what it prints goes to the model with your next message (Esc
-stops it). Ctrl+R finds an earlier message by words in it (Ctrl+R again for an older one, Enter to keep it, Esc to
+stops it, and everything it started); begin with `!!` to send a message that starts with `!`. Ctrl+R finds an earlier message by words in it (Ctrl+R again for an older one, Enter to keep it, Esc to
 put back what was there); Ctrl+G opens the message in `$VISUAL` or `$EDITOR` (`vi` without either) and takes
 back what you save. Ctrl+W, Ctrl+U and Ctrl+K delete the word before the cursor, the line up to it and the line
 after it; Ctrl+A and Ctrl+E go to the line's start and end, Alt+← and Alt+→ (or Alt+B, Alt+F) by words. Ctrl+V pastes a picture from the clipboard, and a picture file's path
@@ -105,7 +105,7 @@ Esc twice on an empty input, goes back to one of your earlier messages (see Rewi
 the model thinks in this session (shown next to the model once set); `/rename <title>` names the session as
 `/sessions` lists it; `/copy` puts the last answer on the clipboard; `/export` saves the conversation as Markdown,
 with each edit's change and each command's output, to a new `codezal-<title>.md` in the working folder or to the
-file named after it. Answers are drawn as
+file named after it (`~/` for the home folder), never over a file that is there. Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it; an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them.
