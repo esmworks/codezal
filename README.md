@@ -125,7 +125,9 @@ clients offer them too (see Behaviour worth knowing below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it (a
 command that only looks shows how many lines it got, as a read does); an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
-its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" line, which a click opens to list them,
+its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" group from the first of them on: in the
+turn still running it lists each call and the thought between them on a line of its own and only grows, so nothing
+leaves the screen while the model looks around (a click closes it); in a finished turn it is one line a click opens,
 and so do shell commands that only look (`sed -n`, `grep`, `ls`, `git log`), which the agent marks as such; a `cd` into
 the working folder is left out of a command's title, since every command runs there already.
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this

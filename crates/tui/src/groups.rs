@@ -33,7 +33,9 @@ impl Item {
 
 /// The items `entries` are drawn as. With `flat`, as Ctrl+O asks, each entry is its own. Otherwise calls that
 /// looked around are put together, and with `fold` set to whether the last turn still runs, the work of every
-/// finished turn is too. A group whose key is in `open` shows what it holds.
+/// finished turn is too. A group whose key is in `open` shows what it holds, except in the turn still running,
+/// where groups show it until a click closes them: there a group only grows, a row a call, so nothing on the
+/// screen is taken back while the model looks around.
 pub fn items(
     entries: &[Entry],
     open: &HashSet<String>,
@@ -48,14 +50,15 @@ pub fn items(
         .filter(|&i| matches!(entries[i], Entry::User(_)))
         .collect();
     let first = users.first().copied().unwrap_or(entries.len());
-    explore(entries, 0..first, open, &mut out);
+    explore(entries, 0..first, open, false, &mut out);
     for (t, &u) in users.iter().enumerate() {
         let end = users.get(t + 1).copied().unwrap_or(entries.len());
         out.push(Item::One(u));
         // A turn is finished once another message follows it, or once it ended.
         let finished = fold.is_some_and(|busy| t + 1 < users.len() || !busy);
         let Some(work) = finished.then(|| work(entries, u + 1..end)).flatten() else {
-            explore(entries, u + 1..end, open, &mut out);
+            let live = fold == Some(true) && t + 1 == users.len();
+            explore(entries, u + 1..end, open, live, &mut out);
             continue;
         };
         let item = Item::Steps {
@@ -68,20 +71,27 @@ pub fn items(
             open: opened,
         });
         if opened {
-            explore(entries, work.clone(), open, &mut out);
+            explore(entries, work.clone(), open, false, &mut out);
         } else {
             let answered = entries[work.end..end]
                 .iter()
                 .any(|e| matches!(e, Entry::Agent(_)));
             out.extend(kept(entries, work.clone(), answered).map(Item::One));
         }
-        explore(entries, work.end..end, open, &mut out);
+        explore(entries, work.end..end, open, false, &mut out);
     }
     out
 }
 
-/// The items of `range`, with calls that looked around put together.
-fn explore(entries: &[Entry], range: Range<usize>, open: &HashSet<String>, out: &mut Vec<Item>) {
+/// The items of `range`, with calls that looked around put together; `live` for the turn still running, whose
+/// groups a click closes rather than opens.
+fn explore(
+    entries: &[Entry],
+    range: Range<usize>,
+    open: &HashSet<String>,
+    live: bool,
+    out: &mut Vec<Item>,
+) {
     let mut i = range.start;
     while i < range.end {
         let end = exploring_run(&entries[..range.end], i);
@@ -90,10 +100,10 @@ fn explore(entries: &[Entry], range: Range<usize>, open: &HashSet<String>, out: 
                 range: i..end,
                 open: false,
             };
-            let opened = key(entries, &item).is_some_and(|k| open.contains(&k));
+            let clicked = key(entries, &item).is_some_and(|k| open.contains(&k));
             out.push(Item::Explored {
                 range: i..end,
-                open: opened,
+                open: live != clicked,
             });
             i = end;
         } else {
@@ -244,26 +254,23 @@ pub fn exploring(e: &Entry) -> bool {
     }
 }
 
-/// Where a run of two or more looking calls starting at `i` ends, the thoughts between them included; `i` when
-/// there is none. A thought after the last call is left out, so one being written shows as it comes.
+/// Where a run of looking calls starting at `i` ends, the thoughts between them included; `i` when there is none.
+/// A run starts at its first call, so a second does not pull the first out of sight into a new group. A thought
+/// after the last call is left out, so one being written shows as it comes; it joins the run as its one line
+/// when the next call does, taking the row it had.
 fn exploring_run(entries: &[Entry], i: usize) -> usize {
     if !exploring(&entries[i]) {
         return i;
     }
-    let (mut calls, mut end) = (0, i);
+    let mut end = i;
     for (j, e) in entries.iter().enumerate().skip(i) {
         if exploring(e) {
-            calls += 1;
             end = j + 1;
         } else if !matches!(e, Entry::Thought(_)) {
             break;
         }
     }
-    if calls >= 2 {
-        end
-    } else {
-        i
-    }
+    end
 }
 
 /// What looking calls did, counted: "3 files, 2 searches, 1 command".
@@ -416,7 +423,11 @@ pub(crate) mod tests {
                 },
                 Item::One(4),
                 Item::One(5),
-                Item::One(6),
+                // A run starts at its first call: one call alone is a group too.
+                Item::Explored {
+                    range: 6..7,
+                    open: false
+                },
                 Item::One(7),
             ]
         );
@@ -443,9 +454,50 @@ pub(crate) mod tests {
             sub,
             read("d"),
         ];
-        assert!(items(&entries, &HashSet::new(), false, None)
-            .iter()
-            .all(|i| matches!(i, Item::One(_))));
+        let explored = |range| Item::Explored { range, open: false };
+        assert_eq!(
+            items(&entries, &HashSet::new(), false, None),
+            [
+                explored(0..1),
+                Item::One(1),
+                explored(2..3),
+                Item::One(3),
+                explored(4..5)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_running_turn_shows_its_groups_until_a_click_closes_one() {
+        let entries = vec![
+            Entry::User("before".into()),
+            read("a"),
+            Entry::Agent("ok".into()),
+            Entry::User("look".into()),
+            read("b"),
+            Entry::Thought("then".into()),
+            read("c"),
+            Entry::Thought("and".into()),
+        ];
+        let open = |shown: Vec<Item>| -> Vec<(Range<usize>, bool)> {
+            shown
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::Explored { range, open } => Some((range, open)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // A finished turn's group stays closed; the running turn's shows its calls, the thought being written after.
+        assert_eq!(
+            open(items(&entries, &HashSet::new(), false, Some(true))),
+            [(1..2, false), (4..7, true)]
+        );
+        let clicked = HashSet::from(["explored:b".to_string()]);
+        assert_eq!(
+            open(items(&entries, &clicked, false, Some(true))),
+            [(1..2, false), (4..7, false)]
+        );
     }
 
     #[test]
@@ -565,7 +617,19 @@ pub(crate) mod tests {
             Entry::Agent("welcome".into()),
         ];
         let shown = items(&entries, &HashSet::new(), false, Some(false));
-        assert_eq!(shown, (0..5).map(Item::One).collect::<Vec<_>>());
+        assert_eq!(
+            shown,
+            [
+                Item::One(0),
+                Item::Explored {
+                    range: 1..2,
+                    open: false
+                },
+                Item::One(2),
+                Item::One(3),
+                Item::One(4)
+            ]
+        );
     }
 
     #[test]
