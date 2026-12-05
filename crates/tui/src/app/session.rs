@@ -522,7 +522,7 @@ impl App {
                 .entries
                 .iter()
                 .rev()
-                .take_while(|e| !matches!(e, Entry::User(_)))
+                .take_while(|e| !e.starts_turn())
                 .any(|e| matches!(e, Entry::Agent(t) if t.contains("<proposed_plan>")))
     }
 
@@ -610,6 +610,9 @@ impl App {
                 } else {
                     self.info(format!("redone; {files}"));
                 }
+                // News told while going back; after a failure the session is opened again first, and the news
+                // waits for the next message, since a turn would keep it from opening.
+                self.wake_if_pending();
             }
             Err(e) => {
                 let what = if back {
@@ -753,7 +756,6 @@ impl App {
         if self.turn == Turn::GoingBack {
             self.turn = Turn::Idle;
         }
-        self.wake_if_pending();
     }
 
     pub(super) fn stop(&mut self) {

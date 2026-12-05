@@ -28,6 +28,8 @@ pub(super) fn entry_lines(
     let dim = fg(theme().dim);
     match e {
         Entry::User(t) => (plain(t, Style::default()), Some(theme().user)),
+        // Not the person's words: drawn dim, with the bar of what the agent says.
+        Entry::News(t) => (plain(t, dim), Some(theme().dim)),
         Entry::Agent(t) => (render_cached(t, blocks), None),
         Entry::Thought(t) => (plain(t, dim.add_modifier(Modifier::ITALIC)), None),
         Entry::Tool { .. } => {

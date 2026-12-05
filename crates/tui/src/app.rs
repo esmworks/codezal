@@ -52,7 +52,8 @@ pub use layers::{Page, Top};
 pub use pickers::model_label;
 
 use entries::{
-    entries_from, looks_only, parent_call, short_title, subagent_meta, update_diff, update_text,
+    entries_from, is_news, looks_only, parent_call, short_title, subagent_meta, update_diff,
+    update_text,
 };
 use events::{tool_about, tool_detail};
 use session::{back_to, session_left};
@@ -758,6 +759,16 @@ impl App {
                 }
             }
             Done::Prompt(r) => {
+                // A wake that found no news left (a turn took it meanwhile) did nothing: it leaves no time, notice
+                // or notification behind.
+                if r.as_ref()
+                    .is_ok_and(|v| v.pointer("/_meta/codezal/woke") == Some(&Value::Bool(false)))
+                {
+                    self.turn_from.clear();
+                    self.turn_ended();
+                    self.after_turn(false);
+                    return;
+                }
                 // The answer's text still being let out is drawn whole: what is decided from it below (whether a
                 // plan was given) reads all of it.
                 self.flush_pending();

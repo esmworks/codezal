@@ -76,7 +76,7 @@ fn doing(entries: &[Entry], asking: bool) -> String {
     }
     let start = entries
         .iter()
-        .rposition(|e| matches!(e, Entry::User(_)))
+        .rposition(Entry::starts_turn)
         .map_or(0, |u| u + 1);
     let turn = &entries[start..];
     let running = |e: &&Entry| {

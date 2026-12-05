@@ -15,7 +15,7 @@ pub(super) fn turn_plan(entries: &[Entry]) -> Option<&[PlanEntry]> {
     entries
         .iter()
         .rev()
-        .take_while(|e| !matches!(e, Entry::User(_)))
+        .take_while(|e| !e.starts_turn())
         .find_map(|e| match e {
             Entry::Plan(p) if !p.is_empty() => Some(p.as_slice()),
             _ => None,

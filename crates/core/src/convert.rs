@@ -82,9 +82,12 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
         match item {
             Item::User { content, .. } => {
                 for p in content {
+                    let news =
+                        matches!(p, Part::Text { text } if crate::session::wake::is_news(text));
                     out.push(SessionUpdate::UserMessageChunk {
                         content: part_to_block(p),
                         message_id: None,
+                        meta: news.then(crate::session::wake::news_meta),
                     });
                 }
             }

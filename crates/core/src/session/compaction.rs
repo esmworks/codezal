@@ -142,6 +142,7 @@ impl Session {
             return Ok(PromptResponse {
                 stop_reason: StopReason::Cancelled,
                 usage: None,
+                meta: None,
             });
         }
         let text = match outcome {
@@ -163,6 +164,7 @@ impl Session {
         Ok(PromptResponse {
             stop_reason: StopReason::EndTurn,
             usage: None,
+            meta: None,
         })
     }
 

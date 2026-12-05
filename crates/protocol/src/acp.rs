@@ -270,6 +270,10 @@ pub enum SessionUpdate {
         content: ContentBlock,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        /// `codezal.news: true` on news the agent put in for the model (a background command ended, the alarm went
+        /// off), which the person did not write.
+        #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     AgentMessageChunk {
         content: ContentBlock,
@@ -532,6 +536,9 @@ pub struct PromptResponse {
     pub stop_reason: StopReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// `codezal.woke: false` when a `_codezal/session/wake` turn found no news left and did nothing.
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

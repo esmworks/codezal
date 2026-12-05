@@ -40,10 +40,19 @@ impl Alarm {
         }
     }
 
-    /// What the status line says of it, by the clock rather than a countdown, which would go stale between frames;
-    /// none once the time has passed.
+    /// What the status line says of it, by the clock rather than a countdown, which would go stale between frames,
+    /// with the day when it is not today; none once the time has passed.
     pub fn label(&self) -> Option<String> {
-        (self.at > chrono::Local::now()).then(|| format!("alarm {}", self.at.format("%H:%M")))
+        let now = chrono::Local::now();
+        if self.at <= now {
+            return None;
+        }
+        let when = if self.at.date_naive() == now.date_naive() {
+            self.at.format("%H:%M")
+        } else {
+            self.at.format("%a %H:%M")
+        };
+        Some(format!("alarm {when}"))
     }
 }
 
@@ -211,6 +220,16 @@ mod tests {
         };
         assert_eq!(gone.label(), None);
         assert_eq!(super::rows(&jobs, Some(&gone)).len(), 1);
+        let later = Alarm {
+            at: chrono::Local::now() + chrono::Duration::days(2),
+            note: "n".into(),
+        };
+        let day = later.at.format("%a").to_string();
+        assert_eq!(
+            later.label(),
+            Some(format!("alarm {day} {}", later.at.format("%H:%M"))),
+            "an alarm on another day says which"
+        );
     }
 
     #[test]

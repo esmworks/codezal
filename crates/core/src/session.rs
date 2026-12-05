@@ -332,6 +332,7 @@ impl Session {
         if let Ok(t) = self.turn.lock() {
             if let Some(t) = t.as_ref() {
                 t.cancel.cancel();
+                self.wake.hush();
             }
         }
     }
@@ -479,6 +480,7 @@ impl Session {
             steer: tx,
             read_only: false,
         });
+        self.wake.turn_began();
         Ok(TurnStart { cancel, rx })
     }
 
@@ -503,6 +505,7 @@ impl Session {
     ) -> Result<PromptResponse, RpcError> {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
+        self.wake.person_wrote();
         let result = match crate::pictures::prompt_parts(&blocks, eng.config.image_input) {
             Err(e) => Err(e),
             Ok(parts) if self.compact_command(&parts).is_some() => {
@@ -681,6 +684,7 @@ impl Session {
         let done = |reason: StopReason, usage: &Usage| PromptResponse {
             stop_reason: reason,
             usage: Some(usage.clone()),
+            meta: None,
         };
         let mut calls_made = 0u32;
         let limit = self.step_limit(eng);

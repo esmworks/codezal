@@ -14,6 +14,7 @@ pub fn markdown(entries: &[Entry], title: &str) -> String {
     for e in entries {
         match e {
             Entry::User(t) => out.push_str(&format!("\n## You\n\n{}\n", t.trim_end())),
+            Entry::News(t) => out.push_str(&format!("\n## Woken\n\n{}\n", t.trim_end())),
             Entry::Agent(t) if !t.trim().is_empty() => {
                 out.push_str(&format!("\n## Codezal\n\n{}\n", t.trim_end()))
             }

@@ -243,6 +243,7 @@ impl App {
     pub(super) fn tidy_view(&mut self) {
         if self.jobs_of != self.session {
             self.jobs.clear();
+            self.alarm = None;
             self.jobs_of = self.session.clone();
             self.fetch_jobs();
         }

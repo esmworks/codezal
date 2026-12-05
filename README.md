@@ -239,8 +239,10 @@ refuses the call, and the model is told why; after a tool what it wrote is added
 given to the model as a new message and the turn goes on (three times in a turn at most). What a `beforePrompt` hook
 writes with exit 0 is added to the prompt, as it is to a message sent while the model works; other output of exit 0 is ignored. Any other exit, or a hook that runs
 past its `timeout` (60 seconds by default), is logged and passed over, so a broken hook does not stop work. Hooks
-run one after another, in the order given; the first to exit 2 ends the rest. Hooks do not run in subagents'
-prompts or turns, nor for the subagent call itself; the tools a subagent calls do have them.
+run one after another, in the order given; the first to exit 2 ends the rest. `beforePrompt` hooks also see the news
+a turn the agent starts on its own begins with (a background command ended, an alarm went off) and may refuse it.
+Hooks do not run in subagents' prompts or turns, nor for the subagent call itself; the tools a subagent calls do have
+them.
 
 **Terminal UI settings** go under `tui` in `~/.codezal/config.json`: its colours (`theme`), its keys (`keys`) and
 when it tells you it waits for you (`notifications`).
@@ -462,14 +464,18 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   what it wrote since the last read, and can wait until it ends or until a text appears in it (`until: "ready"`);
   `bash_kill` stops it and everything it started. At most eight run at once. When one ends, the model is told so
   before its next call; when it ends on its own after the turn is over, the TUI starts a turn to tell the model,
-  without anyone typing (one stopped by the model or the person does not). They stop when the session is closed or
-  deleted, or the agent exits. In the TUI the status line counts the running ones; `/jobs` lists them, Enter shows
-  one's output as it grows, and Ctrl+D in the list, or Esc twice in its output, stops it.
+  without anyone typing (one stopped by the model or the person does not). The news shows dimmed, as it is not the
+  person's message. A turn the person stopped is not followed by one for news from before the stop, which goes with
+  their next message instead; and after 24 such turns in a row with no message from them, the session is not woken
+  until they write, so a model that keeps itself going does not run up cost unwatched. They stop when the session
+  is closed or deleted, or the agent exits. In the TUI the status line counts the running ones; `/jobs` lists them,
+  Enter shows one's output as it grows, and Ctrl+D in the list, or Esc twice in its output, stops it.
 - **Alarms.** `schedule_wakeup` (`delay` in seconds, 30 to a day, and a `note`) sets an alarm that wakes the model
   once its turn is over: when it goes off, a turn starts with the note, or the running turn gets it. A session has
   one alarm; setting another replaces it and `cancel: true` takes it back. It lasts while the session is open and is
   not stored. Only a client that can start a turn by itself lets the model set one: in the TUI it does, and the
-  status line shows when it goes off; `/jobs` lists it first, where Ctrl+D takes it back. `codezal exec` and other
+  status line shows when it goes off (with the day when not today); `/jobs` lists it first, where Ctrl+D takes it
+  back. `codezal exec` and other
   ACP clients tell the model no alarm can be set. Subagents do not get the tool.
 - **Web pages.** `web_fetch` reads an `http://` or `https://` address and gives the model HTML as Markdown,
   without scripts and styles (`format: "html"` keeps the HTML), in the character set the page names. It follows
@@ -604,7 +610,8 @@ in `initialize`'s `clientCapabilities` (advertised in `agentCapabilities._meta.c
 `_codezal/session/wakeup` (`{sessionId}`) when a session with no turn running has news for the model (a
 background command ended on its own, or the alarm went off), and answers with the request `_codezal/session/wake`
 (`{sessionId}` → what `session/prompt` gives) when it can take a turn: the news goes in as a message, shown to the
-client as a `user_message_chunk`, and with none left the turn ends at once. Mid-turn messages use `_session/steering`
+client as a `user_message_chunk` with `_meta.codezal.news: true` (as is news in a history `session/load` replays),
+and with none left the turn ends at once and its answer says `_meta.codezal.woke: false`. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the

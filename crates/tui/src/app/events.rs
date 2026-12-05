@@ -172,9 +172,14 @@ impl App {
                     }
                     SessionUpdate::UserMessageChunk {
                         content: ContentBlock::Text { text },
+                        meta,
                         ..
                     } => {
-                        self.entries.push(Entry::User(text));
+                        self.entries.push(if is_news(meta.as_ref()) {
+                            Entry::News(text)
+                        } else {
+                            Entry::User(text)
+                        });
                     }
                     SessionUpdate::ToolCall(t) if parent_call(t.meta.as_ref()).is_some() => {
                         let parent = parent_call(t.meta.as_ref()).unwrap_or_default();

@@ -47,7 +47,7 @@ pub fn items(
     }
     let mut out = Vec::with_capacity(entries.len());
     let users: Vec<usize> = (0..entries.len())
-        .filter(|&i| matches!(entries[i], Entry::User(_)))
+        .filter(|&i| entries[i].starts_turn())
         .collect();
     let first = users.first().copied().unwrap_or(entries.len());
     explore(entries, 0..first, open, false, &mut out);

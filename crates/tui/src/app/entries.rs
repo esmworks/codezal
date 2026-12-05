@@ -8,6 +8,9 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     User(String),
+    /// News the agent put in for the model, which starts a turn as a message does: a background command ended,
+    /// or the alarm the model set went off. The person did not write it.
+    News(String),
     Agent(String),
     Thought(String),
     Tool {
@@ -145,12 +148,31 @@ pub(super) fn short_title(title: String, cwd: &str) -> String {
     }
 }
 
+/// Whether a user message's `_meta` marks it as news the agent put in, not something the person wrote.
+pub(super) fn is_news(meta: Option<&Value>) -> bool {
+    meta.and_then(|m| m.pointer("/codezal/news"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+impl Entry {
+    /// Whether the entry starts a turn: a message from the person, or news that woke the agent.
+    pub fn starts_turn(&self) -> bool {
+        matches!(self, Entry::User(_) | Entry::News(_))
+    }
+}
+
 /// A subagent's history, from the updates that replay it, as the entries of its own transcript. Commands' titles
 /// leave out a `cd` into `cwd`.
 pub fn entries_from(updates: Vec<SessionUpdate>, cwd: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for update in updates {
         match update {
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::Text { text },
+                meta,
+                ..
+            } if is_news(meta.as_ref()) => entries.push(Entry::News(text)),
             SessionUpdate::UserMessageChunk {
                 content: ContentBlock::Text { text },
                 ..
@@ -226,6 +248,25 @@ pub fn entries_from(updates: Vec<SessionUpdate>, cwd: &str) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn news_the_agent_put_in_is_not_taken_for_the_persons_message_but_starts_a_turn() {
+        let updates: Vec<SessionUpdate> = serde_json::from_value(json!([
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "build"}},
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "[Background commands ended: bg1]"},
+             "_meta": {"codezal": {"news": true}}},
+        ]))
+        .unwrap();
+        let entries = entries_from(updates, "/p");
+        assert_eq!(
+            entries,
+            [
+                Entry::User("build".into()),
+                Entry::News("[Background commands ended: bg1]".into())
+            ]
+        );
+        assert!(entries.iter().all(Entry::starts_turn));
+    }
 
     #[test]
     fn a_subagents_work_reads_as_a_transcript_of_its_own() {
