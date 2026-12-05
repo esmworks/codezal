@@ -81,12 +81,18 @@ pub fn edit(text: &str) -> Result<String, String> {
         .map_err(|e| format!("cannot write {}: {e}", file.path().display()))?;
     let path = file.path().to_path_buf();
     let editor = editor();
-    let status = if cfg!(windows) {
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::CommandExt;
+        // The line goes to cmd as written: an argument holding quotes would be escaped as `\"`, which cmd does not
+        // read. With `/S` cmd removes only the outer pair of quotes, so the editor's own
+        // (`"C:\Program Files\…\code.exe" --wait`) and the file's stay.
         std::process::Command::new("cmd")
-            .arg("/C")
-            .arg(format!("{editor} \"{}\"", path.display()))
+            .raw_arg(format!("/S /C \"{editor} \"{}\"\"", path.display()))
             .status()
-    } else {
+    };
+    #[cfg(not(windows))]
+    let status = {
         // The shell splits the editor's words; the file goes as one argument whatever its name.
         std::process::Command::new("/bin/sh")
             .arg("-c")
