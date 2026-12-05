@@ -22,6 +22,25 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// A rule as written in a settings file: a command's first words, ending in ` *` when it covers the command
+    /// with any arguments (`git push *`) and without when it covers only that command (`git status`).
+    pub fn parse(text: &str) -> Option<Rule> {
+        let text = text.trim();
+        let (body, exact) = match text.strip_suffix('*') {
+            Some(body) if body.ends_with(' ') => (body, false),
+            Some(_) => return None,
+            None => (text, true),
+        };
+        let mut commands = split(body)?;
+        if commands.len() != 1 || commands[0].is_empty() {
+            return None;
+        }
+        Some(Rule {
+            words: commands.remove(0),
+            exact,
+        })
+    }
+
     /// Whether this rule covers a simple command, compared word by word, so `git push` never covers
     /// `git pushx`.
     pub fn covers(&self, command: &[String]) -> bool {
@@ -557,6 +576,22 @@ pub fn read_only(command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_written_rule_reads_as_it_is_shown() {
+        let w = |c: &str| split(c).unwrap().remove(0);
+        let push = Rule::parse("git push *").unwrap();
+        assert_eq!(push.to_string(), "git push *");
+        assert!(push.covers(&w("git push origin main")) && push.covers(&w("git push")));
+        assert!(!push.covers(&w("git pushx")));
+        let status = Rule::parse(" git status ").unwrap();
+        assert_eq!(status.to_string(), "git status");
+        assert!(status.covers(&w("git status")) && !status.covers(&w("git status -s")));
+        assert_eq!(Rule::parse("'rm' -rf *").unwrap().to_string(), "rm -rf *");
+        for bad in ["", "*", "git push*", "a && b", "ls; rm x"] {
+            assert!(Rule::parse(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn only_commands_that_read_count_as_read_only() {

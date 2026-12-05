@@ -12,6 +12,7 @@ pub mod config;
 pub mod connect;
 pub mod convert;
 pub mod folders;
+pub mod permissions;
 pub mod pictures;
 pub mod prices;
 pub mod project_mcp;

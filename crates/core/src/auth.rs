@@ -22,19 +22,30 @@ use serde_json::{json, Map, Value};
 /// Held while auth.json is read, changed and written back.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// A change's turn: this process's lock, then the one on `.auth.json.lock` that other processes take. The file
+/// A change's turn: this process's lock, then the one on `.<file>.lock` that other processes take. The file
 /// lock is let go when the file is closed, so a codezal that dies holding it does not keep others waiting.
-struct Turn {
+pub(crate) struct Turn {
     _process: std::sync::MutexGuard<'static, ()>,
     _file: std::fs::File,
 }
 
 fn turn(home: &Path) -> std::io::Result<Turn> {
+    Turn::take(home, "auth.json")
+}
+
+impl Turn {
+    /// The turn to change `file` in `home`, which other codezal processes may be changing too.
+    pub(crate) fn take(home: &Path, file: &str) -> std::io::Result<Turn> {
+        take_turn(home, file)
+    }
+}
+
+fn take_turn(home: &Path, name: &str) -> std::io::Result<Turn> {
     let process = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     if !home.exists() {
         create_private_dir(home)?;
     }
-    let path = home.join(".auth.json.lock");
+    let path = home.join(format!(".{name}.lock"));
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

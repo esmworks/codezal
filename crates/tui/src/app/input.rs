@@ -189,6 +189,7 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Enter => self.answer_permission("allow_once"),
                 KeyCode::Char('a') => self.answer_permission("allow_always"),
                 KeyCode::Char('n') | KeyCode::Esc => self.answer_permission("reject_once"),
+                KeyCode::Char('d') => self.answer_permission("reject_always"),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.answer_permission("reject_once");
                     self.stop();

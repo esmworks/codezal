@@ -63,6 +63,8 @@ pub struct Config {
     pub prices: BTreeMap<String, crate::prices::Price>,
     /// Other settings of the config file that were left out and why, for the client to show.
     pub config_problems: Vec<String>,
+    /// Tools, commands, sites and folders allowed or refused everywhere ([`crate::permissions`]).
+    pub permissions: crate::permissions::Rules,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -213,6 +215,8 @@ pub(crate) struct FileConfig {
     /// What models cost, per million tokens, where the lists codezal has are wrong or say nothing.
     #[serde(default)]
     prices: BTreeMap<String, crate::prices::Price>,
+    /// Read on its own, so that a mistake in it leaves out only these rules.
+    permissions: Option<Value>,
 }
 
 /// One entry of `mcpServers`: a program to start (`command`, `args`, `env`) or an HTTP endpoint (`url`,
@@ -293,6 +297,76 @@ struct FileProvider {
     models: Vec<String>,
 }
 
+/// Where a project keeps its own settings, under its repository (or its folder outside one).
+pub const PROJECT_FILE: &str = ".codezal/config.json";
+
+/// What a project's `.codezal/config.json` adds. A repository is opened, not trusted: its file may refuse tools but
+/// never allow them, nor start programs or change how much is asked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProjectConfig {
+    pub deny: Vec<crate::permissions::Rule>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileProjectConfig {
+    permissions: Option<Value>,
+    #[serde(flatten)]
+    rest: BTreeMap<String, Value>,
+}
+
+impl ProjectConfig {
+    /// The project file of the repository holding `cwd`, with what was left out of it and why.
+    pub fn load(cwd: &Path) -> (ProjectConfig, Vec<String>) {
+        let mut problems = Vec::new();
+        let root = crate::prompt::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+        let path = root.join(PROJECT_FILE);
+        let shown = path.display().to_string();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (ProjectConfig::default(), problems)
+            }
+            Err(e) => {
+                problems.push(format!("{shown} could not be read ({e})"));
+                return (ProjectConfig::default(), problems);
+            }
+        };
+        let file: FileProjectConfig = match serde_json::from_str(&text) {
+            Ok(f) => f,
+            Err(e) => {
+                problems.push(format!("{shown} was left out ({e})"));
+                return (ProjectConfig::default(), problems);
+            }
+        };
+        let mut config = ProjectConfig::default();
+        if let Some(v) = file.permissions {
+            match serde_json::from_value::<crate::permissions::Lists>(v) {
+                Ok(lists) => {
+                    if !lists.allow.is_empty() {
+                        problems.push(format!(
+                            "{shown}: `permissions.allow` was left out; a project may refuse tools, not allow them"
+                        ));
+                    }
+                    let lists = crate::permissions::Lists {
+                        allow: Vec::new(),
+                        deny: lists.deny,
+                    };
+                    config.deny =
+                        crate::permissions::Rules::read(&lists, &shown, &mut problems).deny;
+                }
+                Err(e) => problems.push(format!("{shown}: `permissions` was left out ({e})")),
+            }
+        }
+        for key in file.rest.keys() {
+            problems.push(format!(
+                "{shown}: `{key}` was left out; a project file does not set it"
+            ));
+        }
+        (config, problems)
+    }
+}
+
 pub const MODE_FULL_ACCESS: &str = "full-access";
 pub const MODE_ASK: &str = "ask";
 /// Plan mode: the model looks around and proposes a plan, and nothing is changed. Files are not written,
@@ -311,6 +385,12 @@ impl Config {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         Self::from_parts_with(home, file, &env, &Stored::load(home))
             .with_context(|| format!("in {}", path.display()))
+    }
+
+    /// The config of a home with no config file and nothing in the environment.
+    #[cfg(test)]
+    pub(crate) fn for_tests(home: &Path) -> Config {
+        Self::from_parts(home, FileConfig::default(), &|_| None).unwrap()
     }
 
     #[cfg(test)]
@@ -425,10 +505,27 @@ impl Config {
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
             max_output_tokens,
         };
+        let permissions = match file.permissions {
+            None => crate::permissions::Rules::default(),
+            Some(v) => match serde_json::from_value::<crate::permissions::Lists>(v) {
+                Ok(lists) => crate::permissions::Rules::read(
+                    &lists,
+                    "`permissions` in the config file",
+                    &mut config_problems,
+                ),
+                Err(e) => {
+                    config_problems.push(format!(
+                        "`permissions` in the config file was left out ({e})"
+                    ));
+                    crate::permissions::Rules::default()
+                }
+            },
+        };
         for p in &config_problems {
             tracing::warn!("{p}");
         }
         Ok(Config {
+            permissions,
             home: home.into(),
             model,
             provider,

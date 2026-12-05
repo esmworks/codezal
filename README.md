@@ -201,7 +201,8 @@ the bare model id; the cache rates are the input rate when left out:
   looked at but not continued. A branch starts its own cost at zero, and deleting the conversation it came from
   leaves the branch.
 - **Modes.** `full-access` (the default) runs tools without asking. `ask` asks before shell commands, file writes and
-  MCP tool calls; a declined call fails and the model carries on. "Always allow" lasts for the session. For a file
+  MCP tool calls; a declined call fails and the model carries on. "Always allow" (`a`) is kept for the project (see
+  Permission rules below), so the next session there does not ask again. For a file
   or MCP tool it covers that tool; for a shell command it covers commands that start with the same words, which the
   question shows: `git push origin main` gives `git push *`, `ls -la` gives `ls *`, and `cargo build && cargo test`
   needs both `cargo build *` and `cargo test *`. An interpreter's rule names its script or module:
@@ -235,6 +236,24 @@ the bare model id; the cache rates are the input rate when left out:
   the Codezal folder itself or a pattern in it (`~/.codezal/*`) is asked about each time, never with "always", since
   what a tool reads goes to the model provider; `codezal exec` declines it. A command that searches a folder above
   it (`grep -r key ~`) is not caught.
+- **Permission rules** allow or refuse calls beyond one session. The config file's `permissions` hold everywhere:
+
+  ```json
+  "permissions": {
+    "allow": ["edit", "bash(cargo test *)", "web_fetch(docs.rs)"],
+    "deny": ["bash(git push *)", "bash(rm -rf *)", "folder(/Users/me/secrets)"]
+  }
+  ```
+
+  A rule is a tool's name (`edit`, `write`, an MCP tool's name), a shell command's first words in `bash(…)` (ending
+  in ` *` for any arguments, without it for that command alone), a site in `web_fetch(…)`, or a folder in
+  `folder(…)`. A refusal holds in every mode, full access included: the call fails without a question and the
+  model is told a rule refused it. A command refuses when any of its parts matches (`cargo test && git push`), and
+  one whose parts cannot be told apart is asked about while any command is refused. A permission spares the
+  question in `ask`. "Always allow" and "Never allow" (`d`, offered for a single tool, command or site) are kept in
+  `~/.codezal/permissions.json` under the project's folder (its repository, or the folder outside one), where they
+  can be read and removed. A project's `.codezal/config.json` may add refusals under `permissions.deny`; a
+  repository is opened, not trusted, so its `allow` and every other setting there are left out.
 - **Sessions** are JSON Lines files in `~/.codezal/sessions/`. They hold the conversation only: API keys and MCP
   headers stay out of them. Keys typed into the terminal UI are in `~/.codezal/auth.json`, readable only by you; a
   tool call that reaches it is asked about each time (see Modes). A session that stopped while a tool ran gets a

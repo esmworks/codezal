@@ -1150,7 +1150,10 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     if let Some(p) = &app.permission {
-        let keys = permission_keys(p.option("allow_always").map(|o| o.name.as_str()));
+        let keys = permission_keys(
+            p.option("allow_always").map(|o| o.name.as_str()),
+            p.option("reject_always").map(|o| o.name.as_str()),
+        );
         let text = vec![
             Line::from(vec![
                 Span::styled("Allow ", Style::default().add_modifier(Modifier::BOLD)),
@@ -1802,17 +1805,24 @@ fn fit_path(path: &str, width: usize) -> String {
 
 /// The keys under a permission question. The "always" option names what it would allow (`git push *`), which
 /// is not always the whole tool, and is left out when the agent offers none.
-fn permission_keys(always: Option<&str>) -> String {
-    match always {
-        Some(name) => {
-            let what = name
-                .strip_prefix("Always allow")
-                .map(|rest| format!("always{rest}"))
-                .unwrap_or_else(|| name.to_string());
-            format!("y yes · a {what} · n no")
-        }
-        None => "y yes · n no".to_string(),
+fn permission_keys(always: Option<&str>, never: Option<&str>) -> String {
+    let mut keys = vec!["y yes".to_string()];
+    if let Some(name) = always {
+        let what = name
+            .strip_prefix("Always allow")
+            .map(|rest| format!("always{rest}"))
+            .unwrap_or_else(|| name.to_string());
+        keys.push(format!("a {what}"));
     }
+    keys.push("n no".into());
+    if let Some(name) = never {
+        let what = name
+            .strip_prefix("Never allow")
+            .map(|rest| format!("never{rest}"))
+            .unwrap_or_else(|| name.to_string());
+        keys.push(format!("d {what}"));
+    }
+    keys.join(" · ")
 }
 
 #[cfg(test)]
@@ -1914,14 +1924,14 @@ mod tests {
     #[test]
     fn permission_keys_say_what_always_allows() {
         assert_eq!(
-            permission_keys(Some("Always allow `git push *`")),
+            permission_keys(Some("Always allow `git push *`"), None),
             "y yes · a always `git push *` · n no"
         );
         assert_eq!(
-            permission_keys(Some("Always allow")),
-            "y yes · a always · n no"
+            permission_keys(Some("Always allow"), Some("Never allow `edit`")),
+            "y yes · a always · n no · d never `edit`"
         );
-        assert_eq!(permission_keys(None), "y yes · n no");
+        assert_eq!(permission_keys(None, None), "y yes · n no");
     }
 
     #[test]

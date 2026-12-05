@@ -185,6 +185,37 @@ impl Remember {
         Some(r)
     }
 
+    /// The same as rules kept for the project.
+    fn rules(&self, tool: &str) -> Vec<crate::permissions::Rule> {
+        use crate::permissions::Rule as R;
+        let mut out = Vec::new();
+        if self.tool {
+            out.push(R::Tool(tool.to_string()));
+        }
+        out.extend(self.rules.iter().cloned().map(R::Command));
+        out.extend(self.site.iter().cloned().map(R::Site));
+        out.extend(self.folders.iter().cloned().map(R::Folder));
+        out
+    }
+
+    /// What "never" would refuse from now on: the tool, the command's first words or the site, when the call comes
+    /// to one of them alone. A call of several commands offers none, since refusing all of them for one is more than
+    /// was asked.
+    fn refusal(tool: &str, req: &Request) -> Option<crate::permissions::Rule> {
+        use crate::permissions::Rule as R;
+        if req.unknown || !req.outside.is_empty() {
+            return None;
+        }
+        match &req.tool {
+            Some(Approval::Tool) => Some(R::Tool(tool.to_string())),
+            Some(Approval::Commands(commands)) if commands.len() == 1 => {
+                command::rule(&commands[0]).map(R::Command)
+            }
+            Some(Approval::Site(site)) => Some(R::Site(site.clone())),
+            _ => None,
+        }
+    }
+
     /// The option's label, naming the rules and folders so the user sees what they allow.
     fn option_name(&self) -> String {
         let mut name = "Always allow".to_string();
@@ -209,26 +240,28 @@ impl Remember {
 }
 
 impl State {
-    /// Whether earlier "always" answers cover this call.
-    fn allows(&self, tool: &str, req: &Request) -> bool {
+    /// Whether earlier "always" answers, or rules kept beyond the session, cover this call.
+    fn allows(&self, tool: &str, req: &Request, rules: &crate::permissions::Rules) -> bool {
         let tool_allowed = match &req.tool {
             None => true,
-            Some(Approval::Tool) => self.always_allow.contains(tool),
+            Some(Approval::Tool) => self.always_allow.contains(tool) || rules.allows_tool(tool),
             Some(Approval::Commands(commands)) => {
                 !commands.is_empty()
-                    && commands
-                        .iter()
-                        .all(|cmd| self.allowed_commands.iter().any(|r| r.covers(cmd)))
+                    && commands.iter().all(|cmd| {
+                        self.allowed_commands.iter().any(|r| r.covers(cmd))
+                            || rules.allows_command(cmd)
+                    })
             }
-            Some(Approval::Site(site)) => self.allowed_sites.contains(site),
+            Some(Approval::Site(site)) => {
+                self.allowed_sites.contains(site) || rules.allows_site(site)
+            }
             Some(Approval::Once) => false,
         };
         tool_allowed
             && !req.unknown
-            && req
-                .outside
-                .iter()
-                .all(|p| self.allowed_folders.iter().any(|f| p.starts_with(f)))
+            && req.outside.iter().all(|p| {
+                self.allowed_folders.iter().any(|f| p.starts_with(f)) || rules.allows_folder(p)
+            })
     }
 
     fn remember(&mut self, tool: &str, what: Remember) {
@@ -326,6 +359,9 @@ fn turn_spans(
 }
 
 pub const REJECTED_RESULT: &str = "The user declined to run this tool call.";
+/// What a call refused by a kept rule gets, followed by the rule.
+pub const REFUSED_BY_RULE: &str =
+    "The user's permission rules refuse this call; do not try to get around them. The rule:";
 pub const CANCELLED_RESULT: &str = "The tool call was cancelled by the user before it ran.";
 pub const SUPERSEDED_TEXT: &str = "superseded by a new user message";
 
@@ -1684,6 +1720,36 @@ impl Session {
             Ok(a) => a,
             Err(e) => return Err(Box::new(ToolOutput::error(e))),
         };
+        // Refusals kept beyond the session hold in every mode.
+        let (rules, problems) = crate::permissions::load(&eng.config, &self.cwd);
+        for p in &problems {
+            tracing::warn!("{p}");
+        }
+        let undecided = {
+            let approval = tool.approval(&args);
+            let (paths, _) = self.reach(tool.as_ref(), &approval, &args);
+            let call = crate::permissions::Call {
+                tool: &c.name,
+                commands: match &approval {
+                    Approval::Commands(c) => Some(c.as_slice()),
+                    _ => None,
+                },
+                site: match &approval {
+                    Approval::Site(s) => Some(s.as_str()),
+                    _ => None,
+                },
+                paths: &paths,
+            };
+            match rules.verdict(&call) {
+                crate::permissions::Verdict::Refused(rule) => {
+                    return Err(Box::new(ToolOutput::error(format!(
+                        "{REFUSED_BY_RULE} `{rule}`."
+                    ))))
+                }
+                crate::permissions::Verdict::Ask => true,
+                crate::permissions::Verdict::Free => false,
+            }
+        };
         let mode = self.state.lock().await.mode.clone();
         if mode == MODE_PLAN {
             if let Some(why) = refused_in_plan(tool.as_ref(), &c.name) {
@@ -1709,25 +1775,59 @@ impl Session {
                 }
             }
         }
+        // A command that cannot be told apart while commands are refused is asked about, with nothing to remember.
+        if undecided {
+            req = self.request(eng, tool.as_ref(), &args);
+        }
         let allowed = !reaches_out
-            && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req));
+            && !undecided
+            && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
         if !allowed {
-            let offer = if reaches_out {
+            let offer = if reaches_out || undecided {
                 None
             } else {
                 Remember::offer(&req)
             };
+            let refusal = if reaches_out || undecided {
+                None
+            } else {
+                Remember::refusal(&c.name, &req)
+            };
             let always = offer.as_ref().map(Remember::option_name);
+            let never = refusal.as_ref().map(|r| format!("Never allow `{r}`"));
             match self
-                .ask(client, tool.as_ref(), c, &args, always, cancel)
+                .ask(
+                    client,
+                    tool.as_ref(),
+                    c,
+                    &args,
+                    Kept { always, never },
+                    cancel,
+                )
                 .await
             {
                 Permission::Allow => {}
                 Permission::AllowAlways => {
                     // A client may answer "always" where it was not offered; that is a single allow.
                     if let Some(offer) = offer {
+                        let kept = offer.rules(&c.name);
                         self.state.lock().await.remember(&c.name, offer);
+                        if let Err(e) =
+                            crate::permissions::remember(eng.home(), &self.cwd, &kept, &[])
+                        {
+                            tracing::warn!("the answer is kept for this session only: {e:#}");
+                        }
                     }
+                }
+                Permission::RejectAlways => {
+                    if let Some(rule) = refusal {
+                        if let Err(e) =
+                            crate::permissions::remember(eng.home(), &self.cwd, &[], &[rule])
+                        {
+                            tracing::warn!("the refusal could not be kept: {e:#}");
+                        }
+                    }
+                    return Err(Box::new(ToolOutput::error(REJECTED_RESULT)));
                 }
                 Permission::Reject => return Err(Box::new(ToolOutput::error(REJECTED_RESULT))),
                 Permission::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
@@ -1818,9 +1918,10 @@ impl Session {
         tool: &dyn Tool,
         c: &ToolCallItem,
         args: &Value,
-        always: Option<String>,
+        kept: Kept,
         cancel: &CancellationToken,
     ) -> Permission {
+        let Kept { always, never } = kept;
         // The change an edit would make, so the question shows what is allowed.
         let content = tool.preview(args, &self.cwd).await.map(|d| {
             vec![ToolCallContent::Diff {
@@ -1857,6 +1958,11 @@ impl Session {
                     name: "Reject".into(),
                     kind: "reject_once".into(),
                 }),
+                never.map(|name| PermissionOption {
+                    option_id: "reject-always".into(),
+                    name,
+                    kind: "reject_always".into(),
+                }),
             ]
             .into_iter()
             .flatten()
@@ -1871,6 +1977,7 @@ impl Session {
                 PermissionOutcome::Selected { option_id } => match option_id.as_str() {
                     "allow" => Permission::Allow,
                     "allow-always" => Permission::AllowAlways,
+                    "reject-always" => Permission::RejectAlways,
                     _ => Permission::Reject,
                 },
                 PermissionOutcome::Cancelled if cancel.is_cancelled() => Permission::Cancelled,
@@ -2102,10 +2209,17 @@ fn refused_in_plan(tool: &dyn Tool, name: &str) -> Option<String> {
     })
 }
 
+/// The labels of the answers that are kept beyond the call, when they are offered.
+struct Kept {
+    always: Option<String>,
+    never: Option<String>,
+}
+
 enum Permission {
     Allow,
     AllowAlways,
     Reject,
+    RejectAlways,
     Cancelled,
 }
 
@@ -2265,6 +2379,10 @@ mod tests {
         assert!(s.begin_turn().is_ok());
     }
 
+    fn none() -> crate::permissions::Rules {
+        crate::permissions::Rules::default()
+    }
+
     fn state() -> State {
         State {
             items: vec![],
@@ -2371,10 +2489,10 @@ mod tests {
         let offer = Remember::offer(&bash("git push origin main")).unwrap();
         assert_eq!(offer.option_name(), "Always allow `git push *`");
         st.remember("bash", offer);
-        assert!(st.allows("bash", &bash("git push --force")));
-        assert!(!st.allows("bash", &bash("git pull")));
-        assert!(!st.allows("bash", &bash("git push && rm -rf x")));
-        assert!(!st.allows("bash", &bash("git push $(rm -rf x)")));
+        assert!(st.allows("bash", &bash("git push --force"), &none()));
+        assert!(!st.allows("bash", &bash("git pull"), &none()));
+        assert!(!st.allows("bash", &bash("git push && rm -rf x"), &none()));
+        assert!(!st.allows("bash", &bash("git push $(rm -rf x)"), &none()));
         assert!(!st.always_allow.contains("bash"));
     }
 
@@ -2388,8 +2506,8 @@ mod tests {
             "bash",
             Remember::offer(&bash("cargo build && cargo test")).unwrap(),
         );
-        assert!(st.allows("bash", &bash("cargo test -p x; cargo build")));
-        assert!(!st.allows("bash", &bash("cargo build && sudo ls")));
+        assert!(st.allows("bash", &bash("cargo test -p x; cargo build"), &none()));
+        assert!(!st.allows("bash", &bash("cargo build && sudo ls"), &none()));
     }
 
     #[test]
@@ -2402,8 +2520,8 @@ mod tests {
         let offer = Remember::offer(&fetch("docs.rs")).unwrap();
         assert_eq!(offer.option_name(), "Always allow docs.rs");
         st.remember("web_fetch", offer);
-        assert!(st.allows("web_fetch", &fetch("docs.rs")));
-        assert!(!st.allows("web_fetch", &fetch("example.com")));
+        assert!(st.allows("web_fetch", &fetch("docs.rs"), &none()));
+        assert!(!st.allows("web_fetch", &fetch("example.com"), &none()));
         assert!(!st.always_allow.contains("web_fetch"));
     }
 
@@ -2411,18 +2529,60 @@ mod tests {
     fn other_tools_are_remembered_whole() {
         let mut st = state();
         st.remember("edit", Remember::offer(&tool()).unwrap());
-        assert!(st.allows("edit", &tool()));
-        assert!(!st.allows("write", &tool()));
+        assert!(st.allows("edit", &tool(), &none()));
+        assert!(!st.allows("write", &tool(), &none()));
         let once = Request {
             tool: Some(Approval::Once),
             ..Default::default()
         };
-        assert!(!st.allows("edit", &once));
+        assert!(!st.allows("edit", &once, &none()));
         let empty = Request {
             tool: Some(Approval::Commands(vec![])),
             ..Default::default()
         };
-        assert!(!st.allows("bash", &empty));
+        assert!(!st.allows("bash", &empty, &none()));
+    }
+
+    #[test]
+    fn rules_kept_beyond_the_session_allow_as_answers_do() {
+        let st = state();
+        let rules = crate::permissions::Rules {
+            allow: ["edit", "bash(cargo test *)", "web_fetch(docs.rs)"]
+                .iter()
+                .map(|t| crate::permissions::Rule::parse(t).unwrap())
+                .collect(),
+            deny: vec![],
+        };
+        assert!(st.allows("edit", &tool(), &rules));
+        assert!(!st.allows("write", &tool(), &rules));
+        assert!(st.allows("bash", &bash("cargo test -p x"), &rules));
+        assert!(!st.allows("bash", &bash("cargo test && git push"), &rules));
+        assert!(st.allows(
+            "web_fetch",
+            &Request {
+                tool: Some(Approval::Site("docs.rs".into())),
+                ..Default::default()
+            },
+            &rules
+        ));
+    }
+
+    #[test]
+    fn never_is_offered_for_one_tool_command_or_site() {
+        let never = |tool: &str, req: &Request| Remember::refusal(tool, req).map(|r| r.to_string());
+        assert_eq!(never("write", &tool()).as_deref(), Some("write"));
+        assert_eq!(
+            never("bash", &bash("git push origin main")).as_deref(),
+            Some("bash(git push *)")
+        );
+        assert_eq!(never("bash", &bash("cargo build && git push")), None);
+        let mut outside = bash("cat x");
+        outside.outside = vec!["/elsewhere/x".into()];
+        assert_eq!(never("bash", &outside), None);
+        let kept = Remember::offer(&bash("git push origin"))
+            .unwrap()
+            .rules("bash");
+        assert_eq!(kept[0].to_string(), "bash(git push *)");
     }
 
     #[test]
@@ -2436,26 +2596,26 @@ mod tests {
             unknown: false,
         };
         let mut st = state();
-        assert!(st.allows("read", &Request::default()));
-        assert!(!st.allows("read", &read("a.md")));
+        assert!(st.allows("read", &Request::default(), &none()));
+        assert!(!st.allows("read", &read("a.md"), &none()));
         let offer = Remember::offer(&read("a.md")).unwrap();
         assert_eq!(offer.folders, [notes.as_path()]);
         assert!(offer.option_name().starts_with("Always allow files in "));
         st.remember("read", offer);
-        assert!(st.allows("read", &read("b.md")));
-        assert!(st.allows("grep", &read("sub/c.md")));
+        assert!(st.allows("read", &read("b.md"), &none()));
+        assert!(st.allows("grep", &read("sub/c.md"), &none()));
         // A command reaching the same folder still needs its own rule.
         let mut cat = bash("cat x");
         cat.outside = vec![notes.join("a.md")];
-        assert!(!st.allows("bash", &cat));
+        assert!(!st.allows("bash", &cat, &none()));
         let offer = Remember::offer(&cat).unwrap();
         assert!(offer
             .option_name()
             .starts_with("Always allow `cat *`; also files in "));
         st.remember("bash", offer);
-        assert!(st.allows("bash", &cat));
+        assert!(st.allows("bash", &cat, &none()));
         cat.unknown = true;
-        assert!(!st.allows("bash", &cat));
+        assert!(!st.allows("bash", &cat, &none()));
         assert_eq!(Remember::offer(&cat), None);
     }
 
