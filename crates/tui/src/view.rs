@@ -625,19 +625,27 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         return lines;
     }
     let tail = failed || *kind == Some(ToolKind::Execute);
-    let (shown, hidden): (&[&str], Option<String>) = if expanded || out.len() <= TOOL_PREVIEW_LINES
-    {
-        (&out, None)
-    } else if tail {
-        let skipped = out.len() - TOOL_PREVIEW_LINES;
-        (&out[skipped..], Some(format!("… {skipped} earlier lines")))
-    } else {
-        let more = out.len() - TOOL_PREVIEW_LINES;
-        (
-            &out[..TOOL_PREVIEW_LINES],
-            Some(format!("… {more} more lines")),
-        )
-    };
+    // A preview leaves out blank lines: they would take one of its few rows and show nothing.
+    let solid: Vec<(usize, &str)> = out
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, l)| expanded || !l.trim().is_empty())
+        .collect();
+    if solid.is_empty() {
+        return lines;
+    }
+    let (shown, hidden): (&[(usize, &str)], Option<String>) =
+        if expanded || solid.len() <= TOOL_PREVIEW_LINES {
+            (&solid, None)
+        } else if tail {
+            let shown = &solid[solid.len() - TOOL_PREVIEW_LINES..];
+            (shown, Some(format!("… {} earlier lines", shown[0].0)))
+        } else {
+            let shown = &solid[..TOOL_PREVIEW_LINES];
+            let more = out.len() - shown[TOOL_PREVIEW_LINES - 1].0 - 1;
+            (shown, Some(format!("… {more} more lines")))
+        };
     // Lines left out are counted where they were: above the end of a command's output, below the start of the rest.
     let mut body: Vec<Line<'static>> = Vec::new();
     if let (true, Some(h)) = (tail, &hidden) {
@@ -645,7 +653,11 @@ fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
     }
     // A preview is drawn dim, as it is a glimpse; the whole output in the terminal's own colour.
     let style = if expanded { Style::default() } else { dim };
-    body.extend(shown.iter().map(|l| Line::styled(l.to_string(), style)));
+    body.extend(
+        shown
+            .iter()
+            .map(|(_, l)| Line::styled(l.to_string(), style)),
+    );
     if let (false, Some(h)) = (tail, hidden) {
         body.push(Line::styled(h, dim));
     }
@@ -2943,6 +2955,28 @@ mod tests {
             [6]
         );
         assert_eq!(cache.drawn[0].panel, None);
+    }
+
+    #[test]
+    fn a_preview_spends_its_rows_on_lines_with_something_on_them() {
+        let e = tool(
+            ToolKind::Execute,
+            "cargo test",
+            "running 2 tests\n\ntest a ... ok\n\ntest b ... ok\n\nall passed\n\n",
+            ToolCallStatus::Completed,
+        );
+        assert_eq!(
+            texts(&tool_lines(&e, false)),
+            [
+                "• $ cargo test · 1.2s",
+                "  └ … 2 earlier lines",
+                "    test a ... ok",
+                "    test b ... ok",
+                "    all passed",
+            ]
+        );
+        // Ctrl+O shows the output as it came, blank lines too.
+        assert_eq!(tool_lines(&e, true).len(), 1 + 8);
     }
 
     #[test]

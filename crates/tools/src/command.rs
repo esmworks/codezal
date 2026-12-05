@@ -514,6 +514,23 @@ const BRANCH_SHOWS: &[&str] = &[
     "--verbose",
 ];
 
+/// Flags with which `git config` reads settings rather than writes them.
+const CONFIG_READS: &[&str] = &[
+    "--get",
+    "--get-all",
+    "--get-regexp",
+    "--list",
+    "-l",
+    "--show-origin",
+    "--show-scope",
+    "--name-only",
+    "--null",
+    "-z",
+];
+
+/// Flags that say which of `git config`'s files to read.
+const CONFIG_SCOPES: &[&str] = &["--global", "--local", "--system", "--worktree"];
+
 /// Flags that put `git branch` in its listing mode, where the words after them are patterns.
 const BRANCH_LISTING: &[&str] = &[
     "--list",
@@ -612,6 +629,25 @@ pub fn read_only(command: &[String]) -> bool {
                     rest.first().is_some_and(|s| s == "list" || s == "show")
                         && !has(&["--output", "--ext-diff"])
                 }
+                // Reading a setting or listing them; without a reading flag `git config name value` sets one.
+                "config" => {
+                    let reads = rest.first().is_some_and(|s| s == "get" || s == "list")
+                        || rest.iter().any(|a| CONFIG_READS.contains(&a.as_str()));
+                    reads
+                        && rest.iter().all(|a| {
+                            !a.starts_with('-')
+                                || CONFIG_READS.contains(&a.as_str())
+                                || CONFIG_SCOPES.contains(&a.as_str())
+                        })
+                }
+                // The remotes and their addresses; its other subcommands add, rename or change them.
+                "remote" => {
+                    rest.iter().all(|a| a == "-v" || a == "--verbose")
+                        || rest.first().is_some_and(|s| s == "get-url")
+                            && rest[1..]
+                                .iter()
+                                .all(|a| !a.starts_with('-') || a == "--all")
+                }
                 _ => false,
             }
         }
@@ -671,6 +707,12 @@ mod tests {
             "git worktree list --porcelain",
             "git stash list",
             "git stash show -p stash@{0}",
+            "git config --get core.hooksPath",
+            "git config --show-origin --show-scope --get-all core.hooksPath",
+            "git config --global --list",
+            "git config get user.name",
+            "git remote -v",
+            "git remote get-url origin",
             "find . -name '*.rs'",
             "sed -n 10,20p file.rs",
             "sort names.txt",
@@ -690,6 +732,12 @@ mod tests {
             "git stash",
             "git stash drop",
             "git stash show --output=x",
+            "git config core.hooksPath .githooks",
+            "git config --unset core.hooksPath",
+            "git config --get x --add y z",
+            "git config --list --edit",
+            "git remote add up https://x",
+            "git remote set-url origin https://x",
             "git diff --output=patch.txt",
             "git -C other status",
             "find . -name x -delete",
