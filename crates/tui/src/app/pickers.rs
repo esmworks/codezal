@@ -346,8 +346,8 @@ impl App {
         });
     }
 
-    /// Opens the list of the branches of this conversation: the sessions of this folder that come from the same
-    /// one.
+    /// Opens the list of the branches of this conversation: the sessions that come from the same one. Every
+    /// folder's sessions are asked for, since a session opened from another folder has its branches there.
     pub(super) fn open_branches(&mut self) {
         if self.session.is_none() {
             self.error("no session open");
@@ -357,11 +357,9 @@ impl App {
             crate::picker::Kind::Branches,
             "Branches of this conversation",
         ));
-        let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
+        let (client, tx) = (self.client.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let r = client
-                .request(method::SESSION_LIST, json!({"cwd": cwd}))
-                .await;
+            let r = client.request(method::SESSION_LIST, json!({})).await;
             let _ = tx.send(Done::Branches(r));
         });
     }

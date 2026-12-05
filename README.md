@@ -187,7 +187,7 @@ the bare model id; the cache rates are the input rate when left out:
 - **Branches.** `/branch` lists your messages; choosing one starts a new session with the conversation before it,
   opens it, and puts the message in the input to send again or change. The conversation you branched from stays as
   it was, and `/branches` lists every branch of the conversation as a tree to switch between; `/sessions` marks
-  them too. Branching and switching change the conversation only, never your files: what is on disk is what the
+  them too. Switching closes the session left, as opening any session does, so its background commands stop. Branching and switching change the conversation only, never your files: what is on disk is what the
   last turn of any branch left, and `/rewind` is the way to put files back. In a branch, the messages it copied
   cannot take the files back (their recordings belong to the other conversation), and its subagents can be
   looked at but not continued. A branch starts its own cost at zero, and deleting the conversation it came from

@@ -127,7 +127,7 @@ enum Done {
     Rewound(bool, Result<Value, RpcError>),
     /// The answer to branching the conversation.
     Forked(Result<Value, RpcError>),
-    /// The sessions of this folder, for the list of this conversation's branches.
+    /// The sessions of every folder, for the list of this conversation's branches.
     Branches(Result<Value, RpcError>),
     /// The files and folders of the working folder, for `@`.
     Files(Vec<String>),

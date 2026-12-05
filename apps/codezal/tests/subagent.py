@@ -254,6 +254,23 @@ for line in agent.stdout:
     elif m.get("id") == 6:
         results["list"] = m["result"]["sessions"]
         break
+
+
+def ask(rid, method, params):
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    for line in agent.stdout:
+        m = json.loads(line)
+        if m.get("id") == rid and "method" not in m:
+            return m
+
+
+# A branch shows the subagents of the conversation it copied, read from disk as the session's own are.
+cps = ask(30, "_codezal/session/checkpoints", {"sessionId": sid})["result"]["checkpoints"]
+branch = ask(31, "_codezal/session/fork", {"sessionId": sid, "index": cps[-1]["index"]})["result"]["sessionId"]
+loaded = ask(32, "session/load", {"sessionId": branch, "cwd": project, "mcpServers": []})
+check("result" in loaded, f"the branch did not open: {loaded}")
+seen = ask(33, "_codezal/session/history", {"sessionId": branch, "subagentId": explore_id})
+check(len(seen.get("result", {}).get("updates", [])) > 0, f"the branch cannot show a copied subagent: {seen}")
 timer.cancel()
 agent.terminate()
 agent.wait()
@@ -306,7 +323,8 @@ stopped = next(r["results"][-5:] for r in REQUESTS if not r["child"] and r["user
                any("too late" in x or "cancelled" in x for x in r["results"][-5:]))
 check(all(x.startswith("The subagent was cancelled.") for x in stopped[:4]), f"the running ones ended: {stopped[:4]}")
 check(stopped[4] == "The tool call was cancelled by the user before it ran.", f"the waiting one: {stopped[4]!r}")
-check(len(os.listdir(os.path.join(home, "sessions"))) == 9, "subagent sessions were not saved")
+saved = [f for f in os.listdir(os.path.join(home, "sessions")) if not f.startswith(branch)]
+check(len(saved) == 9, "subagent sessions were not saved")
 # A subagent that would search for ever is told its limit, and on its last call to answer with what it has.
 loop = [r for r in REQUESTS if r["child"] and r["first"] == "LOOPCHILD"]
 thinking = [o for o in results[20].get("configOptions", []) if o.get("id") == "thinking"]
