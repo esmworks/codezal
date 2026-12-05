@@ -238,9 +238,10 @@ mod tests {
     #[test]
     fn the_init_prompt_names_the_file_and_adds_the_users_words() {
         let text = init_prompt(Path::new("/repo"), "");
+        // Joined as the prompt joins it: on Windows the separator it adds is `\`, not `/`.
         assert!(text.contains(&format!(
             "Then write {}.",
-            Path::new("/repo/AGENTS.md").display()
+            Path::new("/repo").join("AGENTS.md").display()
         )));
         assert!(text.contains("CLAUDE.md"));
         assert!(text.contains("Do not overwrite it blindly"));
