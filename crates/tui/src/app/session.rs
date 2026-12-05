@@ -283,7 +283,8 @@ impl App {
     pub(super) fn load(&mut self, id: String) {
         let leaving = self.session.clone();
         let mode = self.mode.clone();
-        let entries = std::mem::replace(&mut self.entries, vec![Entry::Banner]);
+        let banner = self.banner();
+        let entries = std::mem::replace(&mut self.entries, vec![banner]);
         self.forget_turns();
         let title = self.title.take();
         // What to show again if `id` does not open: the session left stays open in the agent until then.
@@ -575,7 +576,7 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
-        self.entries = vec![Entry::Banner];
+        self.entries = vec![self.banner()];
         self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
@@ -691,7 +692,7 @@ impl App {
         if self.going_back() {
             return;
         }
-        self.entries = vec![Entry::Banner];
+        self.entries = vec![self.banner()];
         self.forget_turns();
         self.pending = None;
         self.scroll_up.set(0);
@@ -727,7 +728,15 @@ impl App {
     /// turn of its own in the transcript; the times are split when the turn ends, so one the agent did not take
     /// leaves the time before it whole.
     fn time_turn(&mut self, at: usize) {
+        if self.turn_from.is_empty() {
+            self.turn_out = 0;
+        }
         self.turn_from.push((at, Instant::now()));
+    }
+
+    /// When the running turn started, if this TUI started it.
+    pub fn turn_started(&self) -> Option<Instant> {
+        self.turn_from.first().map(|(_, at)| *at)
     }
 
     /// The message at `at` left the transcript: its time goes, and the turns after it move up one place.
@@ -809,7 +818,7 @@ mod tests {
         let before = || {
             Some(Previous {
                 id: "old".into(),
-                entries: vec![Entry::Banner, Entry::User("hi".into())],
+                entries: vec![Entry::Banner(None), Entry::User("hi".into())],
                 title: Some("Old".into()),
             })
         };

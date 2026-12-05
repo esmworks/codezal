@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn a_conversation_reads_as_markdown() {
         let entries = vec![
-            Entry::Banner,
+            Entry::Banner(None),
             Entry::User("fix the\ntypo".into()),
             Entry::Thought("hmm".into()),
             tool(ToolKind::Read, "Read a.rs", "secret file text", None),

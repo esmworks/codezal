@@ -20,6 +20,7 @@ mod mention;
 mod notify;
 mod paste;
 mod picker;
+mod prefs;
 mod slash;
 mod stream;
 mod term;
@@ -44,6 +45,9 @@ pub struct Options {
     /// The `tui` object of the config file, read here: its colours (`theme`), keys (`keys`) and when to notify
     /// (`notifications`). Mistakes in it are said in the transcript and leave the defaults in their place.
     pub tui: serde_json::Value,
+    /// Finds a newer release than this one, to tell of under the banner; it runs beside the TUI, which does not
+    /// wait for it.
+    pub newer: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>>,
 }
 
 pub async fn run(opts: Options) -> Result<()> {

@@ -1,7 +1,7 @@
 //! Drawing.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use codezal_protocol::{ToolCallStatus, ToolKind};
 use ratatui::buffer::Buffer;
@@ -19,6 +19,9 @@ use crate::theme::{current as theme, fg};
 
 /// Output lines shown under a tool call until the output is expanded.
 const TOOL_PREVIEW_LINES: usize = 3;
+
+/// The shortest time between two headings of a thought being written.
+const HEAD_EVERY: Duration = Duration::from_secs(1);
 
 /// Columns kept clear on each side of every entry's text, so the answers line up with the text of your messages
 /// inside their panel instead of starting at the terminal's edge.
@@ -45,6 +48,11 @@ struct Drawn {
     toggle: Option<String>,
     /// How long the turn ran, on a turn's folded work.
     took: Option<Duration>,
+    /// On a thought: whether it was drawn whole, and the heading it showed while being written.
+    whole: bool,
+    head: Option<String>,
+    /// Whether thoughts were drawn whole everywhere, as Ctrl+T sets: an opened "Explored" group draws them too.
+    thoughts: bool,
 }
 
 /// What a click on a row of the transcript does.
@@ -123,6 +131,13 @@ impl Drawn {
 #[derive(Default)]
 pub struct DrawCache {
     drawn: Vec<Drawn>,
+    /// Thoughts drawn whole rather than on one line each (Ctrl+T); a click turns one the other way.
+    pub thoughts: bool,
+    /// Whether whoever writes these entries still works, so a thought at their end is still being written.
+    pub live: bool,
+    /// The heading the thought being written shows: its place in the entries, the heading, and when it last
+    /// changed.
+    head: Option<(usize, String, Instant)>,
 }
 
 impl DrawCache {
@@ -157,6 +172,23 @@ impl DrawCache {
                     .copied(),
                 _ => None,
             };
+            let toggle = groups::key(entries, &item);
+            let thought = match (&item, &place) {
+                (Item::One(j), None) => match &entries[*j] {
+                    Entry::Thought(t) => Some((*j, t)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // A thought turned by a click shows the other way from the rest.
+            let clicked = toggle.as_ref().is_some_and(|k| open.contains(k));
+            let whole = thought.is_some() && (expanded || self.thoughts != clicked);
+            // A thought at the end of the entries of someone still working is still being written.
+            let live = self.live && thought.is_some_and(|(j, _)| j + 1 == entries.len());
+            let head = match thought {
+                Some((j, t)) if live => self.live_head(j, t),
+                _ => None,
+            };
             if let Some(d) = self.drawn.get(i) {
                 if d.width == width
                     && d.expanded == expanded
@@ -164,6 +196,9 @@ impl DrawCache {
                     && d.entries[..] == entries[range.clone()]
                     && d.place == place
                     && d.took == turn_took
+                    && d.whole == whole
+                    && d.head == head
+                    && d.thoughts == self.thoughts
                 {
                     continue;
                 }
@@ -175,17 +210,22 @@ impl DrawCache {
                 .unwrap_or_default();
             // Lines that fit or centre themselves are laid out in the room left inside the inset.
             let inner = width.saturating_sub(2 * INSET).max(1);
-            let (lines, panel) = match (&item, &place) {
-                (Item::One(j), Some(p)) => (subagent_row(&entries[*j], p, expanded, inner), None),
-                (Item::One(j), None) => entry_lines(&entries[*j], &mut blocks, expanded, inner),
-                (Item::Explored { open, .. }, _) => {
-                    (explored_lines(&entries[range.clone()], *open), None)
+            let (lines, panel) = match (&item, &place, thought) {
+                (_, _, Some((_, t))) => {
+                    (thought_lines(t, whole, live, head.as_deref(), inner), None)
                 }
-                (Item::Steps { open, .. }, _) => {
+                (Item::One(j), Some(p), _) => {
+                    (subagent_row(&entries[*j], p, expanded, inner), None)
+                }
+                (Item::One(j), None, _) => entry_lines(&entries[*j], &mut blocks, expanded, inner),
+                (Item::Explored { open, .. }, _, _) => (
+                    explored_lines(&entries[range.clone()], *open, self.thoughts),
+                    None,
+                ),
+                (Item::Steps { open, .. }, _, _) => {
                     (steps_lines(&entries[range.clone()], *open, turn_took), None)
                 }
             };
-            let toggle = groups::key(entries, &item);
             let pad = usize::from(panel.is_some());
             let gap = place.as_ref().map_or(1, |p| usize::from(p.last));
             let content = Paragraph::new(lines.clone())
@@ -204,6 +244,9 @@ impl DrawCache {
                 place,
                 toggle,
                 took: turn_took,
+                whole,
+                head,
+                thoughts: self.thoughts,
             };
             match self.drawn.get_mut(i) {
                 Some(slot) => *slot = d,
@@ -211,6 +254,27 @@ impl DrawCache {
             }
         }
         self.drawn.iter().map(|d| d.rows).collect()
+    }
+
+    /// The heading a thought being written shows: its latest finished sentence, changed at most once a
+    /// `HEAD_EVERY`, so a fast stream does not make the line flicker. `None` until a sentence is finished.
+    fn live_head(&mut self, at: usize, text: &str) -> Option<String> {
+        let want = headline(text, false);
+        let now = Instant::now();
+        match (&mut self.head, want) {
+            (Some((i, shown, since)), Some(w)) if *i == at => {
+                if *shown != w && now.duration_since(*since) >= HEAD_EVERY {
+                    *shown = w;
+                    *since = now;
+                }
+            }
+            (Some((i, ..)), None) if *i == at => {}
+            (_, want) => self.head = want.map(|w| (at, w, now)),
+        }
+        self.head
+            .as_ref()
+            .filter(|(i, ..)| *i == at)
+            .map(|(_, w, _)| w.clone())
     }
 
     /// For each of `height` screen rows drawn from item `first` on, skipping `skip` rows of it: what a click there
@@ -381,7 +445,7 @@ fn entry_lines(
                 .collect();
             (lines, None)
         }
-        Entry::Banner => (banner_lines(width), None),
+        Entry::Banner(newer) => (banner_lines(width, newer.as_deref()), None),
         Entry::Help(t) => (help_lines(t, width), None),
         Entry::Diff(shown) => (git_diff_lines(shown), None),
         Entry::Info(t) => (plain(t, dim), None),
@@ -400,7 +464,7 @@ const WORDMARK: [&str; 4] = [
 
 /// The word, the version at its foot and the help below, each in the middle of the screen. A screen too narrow
 /// for the word gets it as plain text; a help line too long for `width` is cut short rather than wrapped.
-fn banner_lines(width: u16) -> Vec<Line<'static>> {
+fn banner_lines(width: u16, newer: Option<&str>) -> Vec<Line<'static>> {
     let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let version = env!("CARGO_PKG_VERSION");
@@ -439,6 +503,17 @@ fn banner_lines(width: u16) -> Vec<Line<'static>> {
         Span::raw(" ".repeat(help_pad)),
         Span::styled(help, dim),
     ]));
+    if let Some(v) = newer {
+        let note = cut(
+            &format!("codezal {v} is out: quit and run `codezal update`"),
+            width,
+        );
+        let pad = width.saturating_sub(note.chars().count()) / 2;
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(pad)),
+            Span::styled(note, fg(theme().accent)),
+        ]));
+    }
     lines
 }
 
@@ -664,9 +739,90 @@ fn took_label(t: std::time::Duration) -> String {
     }
 }
 
+/// A thought: whole, as it was written, or on one line that does not grow as it streams, so what is under it
+/// stays put. Being written, the line names its latest finished sentence; written, its first.
+fn thought_lines(
+    text: &str,
+    whole: bool,
+    live: bool,
+    head: Option<&str>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let dim = fg(theme().dim);
+    if whole {
+        return plain(text, dim.add_modifier(Modifier::ITALIC));
+    }
+    let (mark, label, head) = if live {
+        (
+            Span::styled("◐ ", fg(theme().warning)),
+            "Thinking",
+            head.map(str::to_string),
+        )
+    } else {
+        (
+            Span::styled("▸ ", fg(theme().success)),
+            "Thought",
+            headline(text, true),
+        )
+    };
+    let mut spans = vec![mark, Span::styled(label, dim)];
+    match head {
+        Some(h) => {
+            spans.push(Span::styled(": ", dim));
+            spans.push(Span::styled(h, dim.add_modifier(Modifier::ITALIC)));
+        }
+        None if live => spans.push(Span::styled("…", dim)),
+        None => {}
+    }
+    vec![cut_line(spans, width as usize)]
+}
+
+/// What a thought is about, in one sentence: a heading the model set in bold (`**Reading the tests**`) or else a
+/// sentence of it, Markdown marks taken out. `done` asks for the first; otherwise the latest finished one, a
+/// sentence counting as finished once whitespace follows its `.`, `!` or `?`, so a file name or a version number
+/// is not cut. `None` when there is none.
+fn headline(text: &str, done: bool) -> Option<String> {
+    let text = clean(text);
+    let headings: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter_map(|l| l.strip_prefix("**")?.strip_suffix("**"))
+        .filter(|h| !h.trim().is_empty())
+        .collect();
+    let picked = if done {
+        headings.first()
+    } else {
+        headings.last()
+    };
+    if let Some(h) = picked {
+        return Some(h.trim().to_string());
+    }
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat.replace("**", "");
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let chars: Vec<(usize, char)> = flat.char_indices().collect();
+    for (k, &(at, c)) in chars.iter().enumerate() {
+        if matches!(c, '.' | '!' | '?') && chars.get(k + 1).is_some_and(|(_, n)| *n == ' ') {
+            sentences.push(flat[start..at + c.len_utf8()].trim());
+            start = at + c.len_utf8();
+        }
+    }
+    let rest = flat[start..].trim();
+    if done {
+        return sentences
+            .first()
+            .copied()
+            .or((!rest.is_empty()).then_some(rest))
+            .map(str::to_string);
+    }
+    // While it is written, a last sentence that ends the text may still grow (`3.` of `3.5`), so it waits.
+    sentences.last().map(|s| s.to_string())
+}
+
 /// Calls that only looked around, on one line: what they looked at, counted. While one runs it shows under the
 /// line; opened, each call and the thoughts between them do.
-fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
+fn explored_lines(entries: &[Entry], open: bool, thoughts: bool) -> Vec<Line<'static>> {
     let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let running = |e: &Entry| {
@@ -738,11 +894,20 @@ fn explored_lines(entries: &[Entry], open: bool) -> Vec<Line<'static>> {
                 }
                 lines.push(Line::from(spans));
             }
-            Entry::Thought(t) => {
+            // Thoughts between the calls read as their first sentence, unless Ctrl+T shows them whole.
+            Entry::Thought(t) if thoughts => {
                 for l in clean(t).lines().filter(|l| !l.trim().is_empty()) {
                     lines.push(Line::from(vec![
                         prefix(),
                         Span::styled(l.to_string(), dim.add_modifier(Modifier::ITALIC)),
+                    ]));
+                }
+            }
+            Entry::Thought(t) => {
+                if let Some(h) = headline(t, true) {
+                    lines.push(Line::from(vec![
+                        prefix(),
+                        Span::styled(h, dim.add_modifier(Modifier::ITALIC)),
                     ]));
                 }
             }
@@ -785,6 +950,117 @@ fn steps_lines(entries: &[Entry], open: bool, took: Option<Duration>) -> Vec<Lin
             dim,
         ),
     ])]
+}
+
+/// The marks the line over the input turns through while a turn runs, one every `SPIN_EVERY`.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPIN_EVERY: Duration = Duration::from_millis(100);
+
+/// The line over the input while a turn runs, so a long step does not look stuck: a mark that keeps turning, what
+/// the turn is doing, how long it has run, and about how many tokens the model has written, counted as four
+/// characters each since the provider says how many only once the turn ends.
+fn activity_line(app: &App, width: u16) -> Line<'static> {
+    let dim = fg(theme().dim);
+    let accent = fg(theme().warning);
+    let since = app.turn_started();
+    let asking = app.permission.is_some();
+    let mark = match since {
+        // A question waits for you, not for the model: nothing turns.
+        _ if asking => "?",
+        Some(t) => {
+            SPINNER[(t.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize % SPINNER.len()]
+        }
+        None => SPINNER[0],
+    };
+    let mut details = Vec::new();
+    if let Some(t) = since {
+        details.push(turn_label(t.elapsed()));
+    }
+    if app.turn_out > 0 {
+        details.push(format!("↓ ~{} tokens", tokens(app.turn_out as u64 / 4)));
+    }
+    let mut spans = vec![
+        Span::styled(format!("{mark} "), accent),
+        Span::styled(format!("{}…", doing(&app.entries, asking)), accent),
+    ];
+    if !details.is_empty() {
+        spans.push(Span::styled(format!(" ({})", details.join(" · ")), dim));
+    }
+    cut_line(spans, width as usize)
+}
+
+/// What the running turn does now, read from its last entries: waits for an answer to a question, runs a call,
+/// waits for its subagents, thinks, writes, or only works between them.
+fn doing(entries: &[Entry], asking: bool) -> String {
+    if asking {
+        return "Waiting for your answer".into();
+    }
+    let start = entries
+        .iter()
+        .rposition(|e| matches!(e, Entry::User(_)))
+        .map_or(0, |u| u + 1);
+    let turn = &entries[start..];
+    let running = |e: &&Entry| {
+        matches!(
+            e,
+            Entry::Tool {
+                status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
+                ..
+            }
+        )
+    };
+    let call = turn.iter().rev().filter(running).find_map(|e| match e {
+        Entry::Tool {
+            title,
+            kind,
+            subagent: false,
+            ..
+        } => Some((title, *kind)),
+        _ => None,
+    });
+    let subagents = turn
+        .iter()
+        .filter(running)
+        .filter(|e| e.is_subagent())
+        .count();
+    match (call, turn.last()) {
+        (Some((title, kind)), _) => {
+            let title = clean(title);
+            let title = title.lines().next().unwrap_or_default().trim();
+            match kind {
+                Some(ToolKind::Execute) => format!("Running {title}"),
+                _ => title.to_string(),
+            }
+        }
+        _ if subagents == 1 => "Waiting for a subagent".into(),
+        _ if subagents > 1 => format!("Waiting for {subagents} subagents"),
+        (None, Some(Entry::Thought(_))) => "Thinking".into(),
+        (None, Some(Entry::Agent(_))) => "Writing".into(),
+        _ => "Working".into(),
+    }
+}
+
+/// A bar at the right edge of `area` when the text is longer than it: where the rows on screen sit among all
+/// `total` of them, `up` rows from the bottom. It takes the column the inset keeps clear of text.
+fn draw_scrollbar(buf: &mut Buffer, area: Rect, total: usize, up: usize) {
+    let height = area.height as usize;
+    if total <= height || height == 0 || area.width == 0 {
+        return;
+    }
+    let top = total - height - up.min(total - height);
+    let thumb = (height * height / total).clamp(1, height);
+    let start = top * (height - thumb) / (total - height);
+    let x = area.x + area.width - 1;
+    for r in 0..height {
+        let (symbol, style) = if (start..start + thumb).contains(&r) {
+            ("┃", Style::default().fg(Color::Gray))
+        } else {
+            ("│", Style::default().fg(Color::Rgb(60, 60, 66)))
+        };
+        buf[(x, area.y + r as u16)]
+            .set_symbol(symbol)
+            .set_style(style);
+    }
 }
 
 /// How long a turn ran, to the second: "45s", "3m 12s", "1h 5m".
@@ -1071,13 +1347,19 @@ pub fn draw(f: &mut Frame, app: &App) {
         area.width as usize,
     );
     let input_lines = input_text.len().clamp(1, INPUT_ROWS) as u16;
-    // The question and, on its own line so a long command cannot push it out of sight, what each key does.
-    let permission_height = if app.permission.is_some() { 4 } else { 0 };
+    // The question with what it is about and its numbered answers, inside a frame; it may take up to half the
+    // screen, so the transcript above it stays in sight.
+    let permission = app.permission.as_ref().map(|p| {
+        let room = (area.height / 2).saturating_sub(2).max(6) as usize;
+        permission_lines(p, area.width.saturating_sub(2), room)
+    });
+    let permission_height = permission.as_ref().map_or(0, |l| l.len() as u16 + 2);
     let waiting = queued_lines(&app.queued);
-    let [main, perm, queue, input, status] = Layout::vertical([
+    let [main, perm, queue, doing, input, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(permission_height),
         Constraint::Length(waiting.len() as u16),
+        Constraint::Length(u16::from(app.busy())),
         Constraint::Length(input_lines + 2),
         Constraint::Length(2),
     ])
@@ -1091,10 +1373,12 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         Page::Job(v) => {
             app.targets.borrow_mut().clear();
-            draw_job(f.buffer_mut(), main, app, v)
+            (draw_job(f.buffer_mut(), main, app, v), None)
         }
         Page::Transcript => {
             let mut cache = app.draw_cache.borrow_mut();
+            cache.thoughts = app.show_thoughts;
+            cache.live = app.busy();
             let rows = cache.update(
                 &app.entries,
                 main.width,
@@ -1114,15 +1398,20 @@ pub fn draw(f: &mut Frame, app: &App) {
             let (first, skip) = window(&rows, main.height as usize, up);
             draw_transcript(f.buffer_mut(), main, &cache.drawn, first, skip);
             *app.targets.borrow_mut() = cache.targets(first, skip, main.height as usize);
-            up
+            (up, Some((main, total)))
         }
     };
+    let (up, bar) = up;
     app.transcript.set(main);
     if let Some(sel) = app.selection {
         let text = select(f.buffer_mut(), main, sel.anchor, sel.head);
         if sel.copy {
             *app.copied.borrow_mut() = Some(text);
         }
+    }
+    // Drawn after the selection is read, so copied text never takes the bar with it.
+    if let Some((area, total)) = bar {
+        draw_scrollbar(f.buffer_mut(), area, total, up);
     }
     let keys = crate::keys::current();
     if up > 0 && main.height > 0 {
@@ -1145,19 +1434,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         );
     }
 
-    if let Some(p) = &app.permission {
-        let keys = permission_keys(
-            p.option("allow_always").map(|o| o.name.as_str()),
-            p.option("reject_always").map(|o| o.name.as_str()),
-        );
-        let text = vec![
-            Line::from(vec![
-                Span::styled("Allow ", Style::default().add_modifier(Modifier::BOLD)),
-                Span::raw(p.title()),
-                Span::raw("?"),
-            ]),
-            Line::from(Span::styled(keys, fg(theme().dim))),
-        ];
+    if let Some(text) = permission {
         f.render_widget(
             Paragraph::new(text).block(
                 Block::default()
@@ -1170,6 +1447,9 @@ pub fn draw(f: &mut Frame, app: &App) {
 
     let dim = fg(theme().dim);
     f.render_widget(Paragraph::new(waiting), queue);
+    if app.busy() {
+        f.render_widget(Paragraph::new(activity_line(app, doing.width)), doing);
+    }
     let menu = app.menu();
     let search_hint = app
         .search
@@ -1182,9 +1462,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         (Action::Stop, "stops"),
     ]
     .iter()
-    .filter_map(|(a, what)| keys.label(*a).map(|k| format!(" · {k} {what}")))
-    .collect::<String>();
-    let working = format!(" working{working} ");
+    .filter_map(|(a, what)| keys.label(*a).map(|k| format!("{k} {what}")))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let working = format!(" {working} ");
     let hint = if app.sub_view().is_some() {
         " subagent · ←→ others · ↑ back · ↓ list · PgUp PgDn scroll · Esc Esc stop "
     } else if app.job_view().is_some() {
@@ -1309,8 +1590,13 @@ pub fn draw(f: &mut Frame, app: &App) {
 }
 
 /// A subagent's work in `area`: a heading row with its name and task, then its transcript, scrolled as the main
-/// one is. Returns the rows scrolled up from the bottom.
-fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubView) -> usize {
+/// one is. Returns the rows scrolled up from the bottom and, for the scrollbar, where its text is and its rows.
+fn draw_subagent(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    v: &crate::app::SubView,
+) -> (usize, Option<(Rect, usize)>) {
     let dim = fg(theme().dim);
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
     let title = clean(&v.title);
@@ -1342,9 +1628,14 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
     if v.entries.is_empty() {
         let note = v.note.as_deref().unwrap_or_default();
         Paragraph::new(Line::styled(note.to_string(), dim)).render(body, buf);
-        return 0;
+        return (0, None);
     }
     let mut cache = app.sub_cache.borrow_mut();
+    cache.thoughts = app.show_thoughts;
+    cache.live = app.entries.iter().any(|e| {
+        matches!(e, Entry::Tool { id, status: ToolCallStatus::Pending | ToolCallStatus::InProgress, .. }
+            if *id == v.call)
+    });
     // A subagent's work is what this view is opened to see, so it is not folded.
     let rows = cache.update(
         &v.entries,
@@ -1369,7 +1660,7 @@ fn draw_subagent(buf: &mut Buffer, area: Rect, app: &App, v: &crate::app::SubVie
     let mut targets = vec![None; heading];
     targets.extend(cache.targets(first, skip, height));
     *app.targets.borrow_mut() = targets;
-    up
+    (up, Some((body, total)))
 }
 
 /// A background command's output in `area`: a heading row with its id, command and how it stands, then the
@@ -1812,24 +2103,80 @@ fn fit_path(path: &str, width: usize) -> String {
 
 /// The keys under a permission question. The "always" option names what it would allow (`git push *`), which
 /// is not always the whole tool, and is left out when the agent offers none.
-fn permission_keys(always: Option<&str>, never: Option<&str>) -> String {
-    let mut keys = vec!["y yes".to_string()];
-    if let Some(name) = always {
-        let what = name
-            .strip_prefix("Always allow")
-            .map(|rest| format!("always{rest}"))
-            .unwrap_or_else(|| name.to_string());
-        keys.push(format!("a {what}"));
+/// A question to allow a call, in `width` columns and at most `room` rows: the question, what it is about (a
+/// command with all of its lines, cut with a note when longer than there is room for), the answers numbered with
+/// the chosen one marked, and the keys.
+fn permission_lines(p: &crate::app::Permission, width: u16, room: usize) -> Vec<Line<'static>> {
+    let dim = fg(theme().dim);
+    let width = width.max(8) as usize;
+    let choices = p.choices();
+    // The question, a gap, a gap after the subject, the answers, a gap and the keys.
+    let fixed = 5 + choices.len();
+    let mut lines = vec![
+        Line::styled(p.question(), Style::default().add_modifier(Modifier::BOLD)),
+        Line::raw(""),
+    ];
+    let subject: Vec<String> = clean(&p.subject())
+        .lines()
+        .flat_map(|l| wrap_columns(l, width - 2))
+        .collect();
+    let shown = room.saturating_sub(fixed).max(1);
+    if subject.len() > shown {
+        let more = subject.len() - (shown - 1).max(1);
+        for l in subject.iter().take((shown - 1).max(1)) {
+            lines.push(Line::raw(format!("  {l}")));
+        }
+        lines.push(Line::styled(format!("  … {more} more lines"), dim));
+    } else {
+        lines.extend(subject.iter().map(|l| Line::raw(format!("  {l}"))));
     }
-    keys.push("n no".into());
-    if let Some(name) = never {
-        let what = name
-            .strip_prefix("Never allow")
-            .map(|rest| format!("never{rest}"))
-            .unwrap_or_else(|| name.to_string());
-        keys.push(format!("d {what}"));
+    lines.push(Line::raw(""));
+    for (i, (label, _)) in choices.iter().enumerate() {
+        let line = format!("{}. {label}", i + 1);
+        lines.push(if i == p.selected {
+            Line::from(vec![
+                Span::styled("❯ ", fg(theme().permission)),
+                Span::styled(line, fg(theme().permission).add_modifier(Modifier::BOLD)),
+            ])
+        } else {
+            Line::raw(format!("  {line}"))
+        });
     }
-    keys.join(" · ")
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        format!("↑↓ choose · Enter answer · 1-{} · Esc no", choices.len()),
+        dim,
+    ));
+    lines
+}
+
+/// A line cut into rows of at most `width` columns, at spaces where it can be and inside a word longer than a row,
+/// for text whose rows must be counted before it is drawn.
+fn wrap_columns(line: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = vec![String::new()];
+    for word in line.split(' ') {
+        let mut word: Vec<char> = word.chars().collect();
+        let row = rows.last_mut().expect("rows start with one");
+        let used = row.chars().count();
+        if used > 0 && used + 1 + word.len() <= width {
+            row.push(' ');
+        } else if used > 0 {
+            rows.push(String::new());
+        }
+        while word.len() > width {
+            let rest = word.split_off(width);
+            rows.last_mut()
+                .expect("rows start with one")
+                .extend(word.iter());
+            rows.push(String::new());
+            word = rest;
+        }
+        rows.last_mut()
+            .expect("rows start with one")
+            .extend(word.iter());
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -1929,16 +2276,51 @@ mod tests {
     }
 
     #[test]
-    fn permission_keys_say_what_always_allows() {
-        assert_eq!(
-            permission_keys(Some("Always allow `git push *`"), None),
-            "y yes · a always `git push *` · n no"
+    fn a_question_to_allow_shows_the_command_whole_and_numbered_answers() {
+        use crate::app::permission::tests::asking;
+        use codezal_protocol::PermissionOption;
+        let option = |id: &str, kind: &str| PermissionOption {
+            option_id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+        };
+        let command = "cd /a/long/folder && python3 -I tests/run.py --flag\necho done";
+        let mut p = asking(
+            ToolKind::Execute,
+            "cd /a/long/folder",
+            serde_json::json!({ "command": command }),
+            vec![
+                option("allow", "allow_once"),
+                option("reject", "reject_once"),
+            ],
         );
+        let lines = texts(&permission_lines(&p, 30, 20));
         assert_eq!(
-            permission_keys(Some("Always allow"), Some("Never allow `edit`")),
-            "y yes · a always · n no · d never `edit`"
+            lines,
+            [
+                "Run this command?",
+                "",
+                "  cd /a/long/folder && python3",
+                "  -I tests/run.py --flag",
+                "  echo done",
+                "",
+                "❯ 1. Yes",
+                "  2. No",
+                "",
+                "↑↓ choose · Enter answer · 1-2 · Esc no",
+            ]
         );
-        assert_eq!(permission_keys(None, None), "y yes · n no");
+        // Moved to "No".
+        p.selected = 1;
+        let lines = texts(&permission_lines(&p, 30, 20));
+        assert_eq!(lines[6..8], ["  1. Yes", "❯ 2. No"]);
+        // With little room, the command is cut and says how much is left out.
+        let lines = texts(&permission_lines(&p, 30, 9));
+        assert_eq!(
+            lines[2..4],
+            ["  cd /a/long/folder && python3", "  … 2 more lines"]
+        );
+        assert_eq!(lines.len(), 9);
     }
 
     #[test]
@@ -1999,7 +2381,12 @@ mod tests {
 
     #[test]
     fn the_banner_writes_the_word_then_the_help() {
-        let text = |w| -> Vec<String> { banner_lines(w).iter().map(|l| l.to_string()).collect() };
+        let text = |w| -> Vec<String> {
+            banner_lines(w, None)
+                .iter()
+                .map(|l| l.to_string())
+                .collect()
+        };
         let wide = text(200);
         assert_eq!(wide.len(), WORDMARK.len() + 2);
         for (line, row) in wide.iter().zip(WORDMARK) {
@@ -2039,6 +2426,19 @@ mod tests {
         assert_eq!(narrow.len(), 3);
         assert!(narrow.iter().all(|l| l.chars().count() <= 30), "{narrow:?}");
         assert!(narrow[2].ends_with('…'));
+    }
+
+    #[test]
+    fn a_newer_release_is_told_under_the_help() {
+        let lines: Vec<String> = banner_lines(200, Some("9.0.0"))
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(lines.len(), WORDMARK.len() + 3);
+        assert_eq!(
+            lines.last().unwrap().trim(),
+            "codezal 9.0.0 is out: quit and run `codezal update`"
+        );
     }
 
     #[test]
@@ -2615,5 +3015,164 @@ mod tests {
             format!("{home}other")
         );
         assert_eq!(home_relative("/opt/x"), "/opt/x");
+    }
+
+    #[test]
+    fn a_thought_is_named_by_a_sentence_that_is_not_cut_early() {
+        let t = "I'm reading README.md first. Then view.rs at 0.5 speed!\n\nAfter that the tests";
+        assert_eq!(
+            headline(t, true).as_deref(),
+            Some("I'm reading README.md first.")
+        );
+        // Being written, the latest sentence followed by more text; the unfinished tail waits.
+        assert_eq!(
+            headline(t, false).as_deref(),
+            Some("Then view.rs at 0.5 speed!")
+        );
+        assert_eq!(headline("no sentence ends yet.", false), None);
+        assert_eq!(
+            headline("no sentence ends", true).as_deref(),
+            Some("no sentence ends")
+        );
+        // A heading set in bold names it, the first once written and the latest while written.
+        let bold = "**Reading the tests**\n\nSome words.\n\n**Fixing the bug**\n\nMore.";
+        assert_eq!(headline(bold, true).as_deref(), Some("Reading the tests"));
+        assert_eq!(headline(bold, false).as_deref(), Some("Fixing the bug"));
+        assert_eq!(headline("", true), None);
+    }
+
+    #[test]
+    fn a_thought_keeps_to_one_row_while_it_streams_and_after() {
+        let none = HashSet::new();
+        let mut cache = DrawCache {
+            live: true,
+            ..Default::default()
+        };
+        let mut entries = vec![Entry::User("go".into()), Entry::Thought("Looking".into())];
+        let draw = |cache: &mut DrawCache, entries: &[Entry]| {
+            let rows = cache.update(entries, 40, false, &none, None, &HashMap::new());
+            (rows[1], texts(&cache.drawn[1].lines))
+        };
+        assert_eq!(
+            draw(&mut cache, &entries),
+            (2, vec!["◐ Thinking…".to_string()])
+        );
+        entries[1] = Entry::Thought(
+            "Looking at the code that draws the transcript. It is long and wraps.\n\nMore".into(),
+        );
+        let (rows, lines) = draw(&mut cache, &entries);
+        assert_eq!(rows, 2, "one row and the gap, however long the thought");
+        assert_eq!(lines, ["◐ Thinking: It is long and wraps."]);
+        // Done, with nothing after it: the same one row, named by its first sentence and cut to the width.
+        cache.live = false;
+        let (rows, lines) = draw(&mut cache, &entries);
+        assert_eq!(rows, 2);
+        assert_eq!(lines, ["▸ Thought: Looking at the code that d…"]);
+        assert_eq!(
+            cache.targets(1, 0, 1)[0],
+            Some(Target::Toggle("thought:@1".into()))
+        );
+    }
+
+    #[test]
+    fn a_click_or_ctrl_t_shows_a_thought_whole() {
+        let entries = vec![
+            Entry::User("go".into()),
+            Entry::Thought("First.\nSecond line.".into()),
+        ];
+        let mut cache = DrawCache::default();
+        let none = HashSet::new();
+        let clicked = HashSet::from(["thought:@1".to_string()]);
+        let draw = |cache: &mut DrawCache, open: &HashSet<String>, flat: bool| {
+            cache.update(&entries, 40, flat, open, None, &HashMap::new());
+            texts(&cache.drawn[1].lines)
+        };
+        assert_eq!(draw(&mut cache, &none, false), ["▸ Thought: First."]);
+        assert_eq!(
+            draw(&mut cache, &clicked, false),
+            ["First.", "Second line."]
+        );
+        // Ctrl+T shows them all whole, and a click then puts one back on its line.
+        cache.thoughts = true;
+        assert_eq!(draw(&mut cache, &none, false), ["First.", "Second line."]);
+        assert_eq!(draw(&mut cache, &clicked, false), ["▸ Thought: First."]);
+        // Ctrl+O shows everything whole.
+        cache.thoughts = false;
+        assert_eq!(draw(&mut cache, &none, true), ["First.", "Second line."]);
+    }
+
+    #[test]
+    fn the_line_over_the_input_says_what_the_turn_does() {
+        use crate::groups::tests::call;
+        let mut entries = vec![
+            Entry::User("old".into()),
+            call("a", ToolKind::Read, "Read a.rs", ToolCallStatus::InProgress),
+            Entry::User("go".into()),
+        ];
+        // An earlier turn's call does not count.
+        assert_eq!(doing(&entries, false), "Working");
+        entries.push(Entry::Thought("hm".into()));
+        assert_eq!(doing(&entries, false), "Thinking");
+        entries.push(Entry::Agent("so".into()));
+        assert_eq!(doing(&entries, false), "Writing");
+        entries.push(call(
+            "b",
+            ToolKind::Execute,
+            "cargo test\n--quiet",
+            ToolCallStatus::InProgress,
+        ));
+        assert_eq!(doing(&entries, false), "Running cargo test");
+        entries.push(Entry::Thought("while it runs".into()));
+        assert_eq!(doing(&entries, false), "Running cargo test");
+        entries[5] = call("c", ToolKind::Read, "Read b.rs", ToolCallStatus::Pending);
+        assert_eq!(doing(&entries, false), "Read b.rs");
+        assert_eq!(doing(&entries, true), "Waiting for your answer");
+        let mut sub = call("s", ToolKind::Other, "explore", ToolCallStatus::InProgress);
+        if let Entry::Tool { subagent, .. } = &mut sub {
+            *subagent = true;
+        }
+        let entries = vec![Entry::User("go".into()), sub.clone(), sub];
+        assert_eq!(doing(&entries, false), "Waiting for 2 subagents");
+    }
+
+    #[test]
+    fn the_scrollbar_shows_where_the_screen_is_in_the_text() {
+        let column = |total, up| {
+            let area = Rect::new(0, 0, 3, 4);
+            let mut buf = Buffer::empty(area);
+            draw_scrollbar(&mut buf, area, total, up);
+            (0..4)
+                .map(|y| buf[(2, y)].symbol().to_string())
+                .collect::<String>()
+        };
+        // Text that fits has none.
+        assert_eq!(column(4, 0), "    ");
+        // At the bottom, the thumb is at the bottom; scrolled to the top, at the top; a thumb is as long as the
+        // screen is of the text.
+        assert_eq!(column(8, 0), "││┃┃");
+        assert_eq!(column(8, 4), "┃┃││");
+        assert_eq!(column(8, 2), "│┃┃│");
+        assert_eq!(column(100, 0), "│││┃");
+        // An offset past the top draws as the top.
+        assert_eq!(column(8, 50), "┃┃││");
+    }
+
+    #[test]
+    fn the_heading_of_a_thought_being_written_changes_at_most_once_a_second() {
+        let mut cache = DrawCache::default();
+        let one = "One is done. Two";
+        let two = "One is done. Two is done. Three";
+        assert_eq!(cache.live_head(1, one).as_deref(), Some("One is done."));
+        // A second sentence soon after waits.
+        assert_eq!(cache.live_head(1, two).as_deref(), Some("One is done."));
+        if let Some((_, _, since)) = &mut cache.head {
+            *since -= HEAD_EVERY;
+        }
+        assert_eq!(cache.live_head(1, two).as_deref(), Some("Two is done."));
+        // Another thought starts with its own heading at once.
+        assert_eq!(
+            cache.live_head(3, "New one. x").as_deref(),
+            Some("New one.")
+        );
     }
 }

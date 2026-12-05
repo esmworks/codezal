@@ -60,11 +60,12 @@ const KEY_ROWS: &[KeyRow] = &[
     KeyRow::Action(Action::ScrollTop),
     KeyRow::Action(Action::ScrollBottom),
     KeyRow::Action(Action::ToggleDetails),
+    KeyRow::Action(Action::ToggleThoughts),
     KeyRow::Action(Action::Sessions),
     KeyRow::Action(Action::Models),
     KeyRow::Action(Action::Rewind),
     KeyRow::Fixed("drag", "copy text"),
-    KeyRow::Fixed("click a group", "open or close it"),
+    KeyRow::Fixed("click a group or a thought", "open or close it"),
     KeyRow::Fixed("click a subagent", "see its work; or /agents"),
     KeyRow::Fixed(
         "in its work",
@@ -153,6 +154,7 @@ impl App {
                     | "/jobs"
                     | "/copy"
                     | "/export"
+                    | "/update"
                     | "/status"
                     | "/diff"
                     | "/quit"
@@ -174,7 +176,7 @@ impl App {
             // it, which stops its MCP servers, once the new one has started.
             "/new" | "/clear" => {
                 let leaving = self.session.clone();
-                self.entries = vec![Entry::Banner];
+                self.entries = vec![self.banner()];
                 self.forget_turns();
                 self.pending = None;
                 if !self.new_session().await {
@@ -214,6 +216,19 @@ impl App {
                 }
             }
             "/export" => self.export(&arg),
+            // A running codezal does not replace itself: on Windows its program cannot be written over while it
+            // runs, and a session should not change under the person using it.
+            "/update" => match &self.newer {
+                Some(v) => self.info(format!(
+                    "codezal {v} is out (this is {}): quit and run `codezal update`, which installs it the way \
+                     codezal was installed",
+                    env!("CARGO_PKG_VERSION")
+                )),
+                None => self.info(format!(
+                    "this is codezal {}; quit and run `codezal update` to look for a newer one and install it",
+                    env!("CARGO_PKG_VERSION")
+                )),
+            },
             "/mode" if arg.is_empty() => self.open_modes(),
             "/thinking" if arg.is_empty() => self.open_thinking(),
             "/thinking" => self.set_thinking(arg.to_lowercase()).await,

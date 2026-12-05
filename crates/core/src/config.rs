@@ -67,6 +67,8 @@ pub struct Config {
     pub permissions: crate::permissions::Rules,
     /// Settings for the sessions of a folder and the folders in it ([`project_settings`]).
     pub projects: Vec<(PathBuf, ProjectSettings)>,
+    /// Whether the terminal UI looks, once a day, for a newer release to tell of ([`crate::update`]).
+    pub check_for_updates: bool,
     /// Commands run at points of every session's turns ([`crate::hooks`]).
     pub hooks: crate::hooks::Hooks,
     /// The terminal UI's own settings (its colours and keys), an object or `Null`. Kept as written: the UI reads
@@ -214,6 +216,7 @@ pub(crate) struct FileConfig {
     image_input: Option<bool>,
     web_search: Option<bool>,
     thinking: Option<String>,
+    check_for_updates: Option<bool>,
     /// Read on its own, so that a mistake in it leaves out only these settings rather than stopping codezal.
     compaction: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
@@ -734,6 +737,7 @@ impl Config {
             default_mode,
             image_input: file.image_input.unwrap_or(true),
             web_search: file.web_search,
+            check_for_updates: file.check_for_updates.unwrap_or(true),
             thinking,
             compaction,
             mcp_servers,

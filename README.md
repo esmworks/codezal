@@ -65,6 +65,15 @@ cargo install --path apps/codezal
 Builds target macOS and Linux on arm64 and x64, and Windows on x64. On Windows, commands run in Git Bash, so Git
 for Windows must be installed (or `CODEZAL_GIT_BASH_PATH` set to its `bash.exe`).
 
+### Updating
+
+Once a day at most, the terminal UI asks npm for the latest release, in the background, and says under its banner
+when a newer one is out; `"checkForUpdates": false` in `~/.codezal/config.json` turns that off, and `codezal exec`
+and `codezal acp` never ask. Nothing is installed on its own: `codezal update` installs the latest release with the
+package manager that installed this one (npm, pnpm or bun), and `codezal update --check` only says whether there is
+one. On Windows it gives the command to run once every codezal is closed, since a running program cannot be written
+over there. A codezal built from source is updated from its source; `/update` in the TUI says the same.
+
 ## Use
 
 ```bash
@@ -119,8 +128,15 @@ its title, and shows them while it waits to be allowed, so a question to allow i
 Once a turn has ended, its work before the answer folds into one line that counts it and, for a turn run in this
 window, says how long it took ("7 steps · 1 edit, 2 commands, 2 reads · 1m 12s"), with failed calls, errors,
 subagents, the latest plan, a plan offered to be carried out, and its last text when no answer follows, left in
-sight; a click opens it. Ctrl+O shows every call with its whole output. The keys named here are the defaults;
-`tui.keys` in the config moves them (see Terminal UI settings below), and `/help` lists them as they are bound.
+sight; a click opens it. Ctrl+O shows every call with its whole output. The model's thoughts each take one line
+that does not grow as they stream, so what is under them stays put: "Thinking" with its latest finished sentence
+while it is written, then "Thought" with its first. A click opens one; Ctrl+T shows them all whole, or back on one
+line each, and the choice is kept in `tui.json` in Codezal's folder. While a turn runs, a line over the input says
+what it is doing (thinking, writing, the command it runs, the subagents it waits for), with a mark that keeps
+turning, how long the turn has run and about how many tokens the model has written, so a long step never looks
+stuck. A bar at the right edge shows where the screen is in a transcript longer than it. The keys named here are
+the defaults; `tui.keys` in the config moves them (see Terminal UI settings below), and `/help` lists them as they
+are bound.
 
 ## Models and providers
 
@@ -275,7 +291,8 @@ of subagents and background commands, stay as they are.
 | `quit` | `ctrl+d` | quit when the input is empty |
 | `pageUp`, `pageDown` | `pageup`, `pagedown` | scroll the transcript a page |
 | `scrollTop`, `scrollBottom` | `ctrl+home`, `ctrl+end` | the oldest, the latest of the transcript |
-| `toggleDetails` | `ctrl+o` | show every call and its whole output |
+| `toggleDetails` | `ctrl+o` | show every call and its whole output, and thoughts whole |
+| `toggleThoughts` | `ctrl+t` | show thoughts whole, or on one line each |
 | `sessions`, `models`, `rewind` | none | open `/sessions`, `/model`, `/rewind` |
 
 `notifications` says when the UI notifies that codezal waits for you: a turn ended by itself (finished, failed or

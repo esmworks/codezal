@@ -20,6 +20,7 @@ pub enum Action {
     PastePicture,
     CycleMode,
     ToggleDetails,
+    ToggleThoughts,
     PageUp,
     PageDown,
     ScrollTop,
@@ -130,7 +131,13 @@ pub const ACTIONS: &[Info] = &[
         action: Action::ToggleDetails,
         name: "toggleDetails",
         defaults: &["ctrl+o"],
-        help: "show every call and its whole output",
+        help: "show every call and its whole output, and thoughts whole",
+    },
+    Info {
+        action: Action::ToggleThoughts,
+        name: "toggleThoughts",
+        defaults: &["ctrl+t"],
+        help: "show thoughts whole, or on one line each",
     },
     Info {
         action: Action::Sessions,
