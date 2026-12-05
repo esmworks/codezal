@@ -54,7 +54,7 @@ With npm:
 npm install -g @esmworks/codezal
 ```
 
-From source (Rust 1.85 or newer):
+From source, with [rustup](https://rustup.rs), which installs the Rust that `rust-toolchain.toml` names on its own:
 
 ```bash
 cargo install --path apps/codezal
