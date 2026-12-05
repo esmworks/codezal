@@ -22,6 +22,9 @@ CALLS = {
     "far": ("bash", {"command": 'rm -rf "$HOME"'}),
     "near": ("bash", {"command": "rm -rf build"}),
     "catkeys": ("bash", {"command": f"cat {KEYS}"}),
+    # No rule can be made from either command, and the second names the file through a variable.
+    "copykeys": ("bash", {"command": f"cat {KEYS} > copy.txt"}),
+    "homekeys": ("bash", {"command": 'cat "$HOME/../codezal/auth.json"'}),
     "readkeys": ("read", {"path": KEYS}),
     "readconfig": ("read", {"path": os.path.join(SCRATCH_ABS, "codezal", "config.json")}),
 }
@@ -138,15 +141,16 @@ agent.wait()
 
 for word in TURNS:
     check(results[word].get("stopReason") == "end_turn", f"the {word} turn ended with {results[word]}")
-for word in ("far", "catkeys", "readkeys"):
+for word in ("far", "catkeys", "copykeys", "homekeys", "readkeys"):
     check(len(asked[word]) == 1, f"{word} was asked {len(asked[word])} times")
     options = [o["kind"] for o in asked[word][0]["options"]]
     check(options == ["allow_once", "reject_once"], f"options offered for {word}: {options}")
 check(os.path.exists(os.path.join(user_home, "keep.txt")), "the rejected deletion ran")
 check(asked["near"] == [], f"the deletion inside the project was asked: {asked['near']}")
 check(not os.path.exists(os.path.join(project, "build")), "the deletion inside the project did not run")
-for word in ("catkeys", "readkeys"):
+for word in ("catkeys", "homekeys", "readkeys"):
     check("sk-secret" not in seen.get(word, ""), f"the rejected {word} read the key: {seen.get(word)}")
+check(not os.path.exists(os.path.join(project, "copy.txt")), "the rejected copy of the key file ran")
 check(asked["readconfig"] == [], f"reading the config was asked: {asked['readconfig']}")
 check("defaultMode" in seen.get("readconfig", ""), f"the config was not read: {seen.get('readconfig')}")
 print("ok")

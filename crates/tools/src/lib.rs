@@ -137,6 +137,11 @@ pub trait Tool: Send + Sync {
     fn removals(&self, _args: &Value) -> removal::Removals {
         removal::Removals::default()
     }
+    /// Every word of the shell commands this call runs, read leniently ([`removal::words`]), for the check that
+    /// asks before a call reaches the saved API keys whether or not the command can be told apart for a rule.
+    fn command_words(&self, _args: &Value) -> Vec<Vec<String>> {
+        Vec::new()
+    }
     /// The change this call would make to a file, worked out without making it, so the user asked to allow it
     /// sees what they allow. `None` when the call changes no file or the change cannot be known before it runs.
     async fn preview(&self, _args: &Value, _cwd: &Path) -> Option<FileDiff> {

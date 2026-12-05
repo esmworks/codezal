@@ -41,6 +41,13 @@ pub struct Target {
     pub after_cd: Vec<String>,
 }
 
+/// Every word of the commands a shell command runs, read as leniently as the deletions are: inside substitutions
+/// and subshells, after keywords, and with redirect targets kept (`cat < x` reads `x`, `> x` writes it). For the
+/// check that asks before a command reaches the saved API keys, where reading too much only asks once more.
+pub fn words(command: &str) -> Vec<Vec<String>> {
+    segments_of(command, true)
+}
+
 pub fn removals(command: &str) -> Removals {
     let mut out = Removals::default();
     read(command, 0, &mut out);
@@ -153,7 +160,14 @@ fn is_assignment(word: &str) -> bool {
 /// The simple commands of a script as words with quotes removed, anything that separates two commands taken as
 /// a separator, and redirect targets left out (they are not what `rm` deletes).
 fn segments(script: &str) -> Vec<Vec<String>> {
-    let mut s = Segments::default();
+    segments_of(script, false)
+}
+
+fn segments_of(script: &str, keep_redirects: bool) -> Vec<Vec<String>> {
+    let mut s = Segments {
+        keep_redirects,
+        ..Default::default()
+    };
     let mut chars = script.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -240,6 +254,8 @@ struct Segments {
     in_word: bool,
     /// The next word is a redirect target.
     skip: bool,
+    /// Whether redirect targets stay among the words.
+    keep_redirects: bool,
     in_backticks: bool,
 }
 
@@ -272,7 +288,7 @@ impl Segments {
 
     fn redirect(&mut self) {
         self.end_word();
-        self.skip = true;
+        self.skip = !self.keep_redirects;
     }
 
     fn end_segment(&mut self) {
@@ -287,6 +303,18 @@ impl Segments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_keep_redirect_targets_and_what_substitutions_run() {
+        let all = |c: &str| words(c).concat();
+        assert!(all("cat ~/k > /tmp/out").contains(&"/tmp/out".to_string()));
+        assert!(all("cat < ~/k").contains(&"~/k".to_string()));
+        assert!(all("X=1 cat \"$HOME/k\" 2>err").contains(&"$HOME/k".to_string()));
+        assert!(all("echo $(cat ~/k)").contains(&"~/k".to_string()));
+        assert!(all("for f in ~/d/*; do cat \"$f\"; done").contains(&"~/d/*".to_string()));
+        // The deletions' reader still leaves redirect targets out.
+        assert_eq!(segments("rm -rf x > log"), [["rm", "-rf", "x"]]);
+    }
 
     fn targets(command: &str) -> Vec<String> {
         let r = removals(command);
