@@ -207,6 +207,8 @@ pub async fn run(o: Options) -> Result<()> {
                 }
                 // Not sent to a client that said it runs unattended; dismissed should one come anyway.
                 Some(Event::Question { reply, .. }) => drop(reply),
+                // Not sent to a client that does not say it wakes; one run is one turn here.
+                Some(Event::Wakeup { .. }) => {}
                 Some(Event::Closed) | None => {}
             }
         }

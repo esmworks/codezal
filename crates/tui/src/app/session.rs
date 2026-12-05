@@ -324,6 +324,8 @@ impl App {
             return;
         };
         self.sent = Some((text.clone(), self.entries.len()));
+        // The turn takes any news the agent told of before its first model call.
+        self.wake_pending = None;
         self.time_turn(self.entries.len());
         self.entries.push(Entry::User(text.clone()));
         self.turn = Turn::Running;
@@ -360,9 +362,14 @@ impl App {
     /// When a turn ends: the next waiting message is sent, unless the turn was stopped or failed; then they all go
     /// back into the input, to be sent or changed by hand.
     pub(super) fn after_turn(&mut self, stopped: bool) {
-        // The turn may have started a command in the background, or one may have ended.
+        // The turn may have started a command in the background, or one may have ended, or set an alarm.
         self.fetch_jobs();
+        if stopped {
+            // The person stopped the agent: news waits for their next message rather than start it again.
+            self.wake_pending = None;
+        }
         if self.queued.is_empty() {
+            self.wake_if_pending();
             return;
         }
         if stopped {
@@ -711,7 +718,7 @@ impl App {
     /// Starts timing the turn of the message about to be shown at `at`. A message sent while a turn runs starts a
     /// turn of its own in the transcript; the times are split when the turn ends, so one the agent did not take
     /// leaves the time before it whole.
-    fn time_turn(&mut self, at: usize) {
+    pub(super) fn time_turn(&mut self, at: usize) {
         if self.turn_from.is_empty() {
             self.turn_out = 0;
         }
@@ -746,6 +753,7 @@ impl App {
         if self.turn == Turn::GoingBack {
             self.turn = Turn::Idle;
         }
+        self.wake_if_pending();
     }
 
     pub(super) fn stop(&mut self) {

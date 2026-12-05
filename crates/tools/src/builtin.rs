@@ -109,7 +109,8 @@ impl Tool for BashTool {
                  most {MAX_TIMEOUT_SECS}). Commands get no stdin. For a command that runs long or does not end on \
                  its own (a dev server, a watcher, a long build), set run_in_background: it starts, the call \
                  returns its id at once, and you go on; read and wait on its output with bash_output, stop it with \
-                 bash_kill. You are told when it ends. Do not end such a command with `&` instead. To read files \
+                 bash_kill. You are told when it ends; if your turn is over by then, a new turn may start to tell \
+                 you. Do not end such a command with `&` instead. To read files \
                  or search them, use read, grep, find and ls instead of cat, sed, head, rg or find here; it runs \
                  in the working directory already, so a `cd` into it is not needed.",
                 MAX_BYTES / 1024

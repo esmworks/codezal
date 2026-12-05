@@ -297,6 +297,15 @@ impl Session {
             let out = self.run_question(client, c, &ready.args, cancel).await;
             return self.after_tool(eng, c, out, cancel).await;
         }
+        // Whether an alarm can wake the model depends on the client, which a tool does not get either.
+        if c.name == super::wake::NAME && registry.get(&c.name).is_some() {
+            let ready = match self.prepare(eng, client, registry, c, cancel).await {
+                Ok(r) => r,
+                Err(out) => return *out,
+            };
+            let out = self.run_schedule_wakeup(client, &ready.args);
+            return self.after_tool(eng, c, out, cancel).await;
+        }
         let (out, ran) = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
         if !ran {
             return out;

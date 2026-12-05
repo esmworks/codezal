@@ -43,6 +43,7 @@ mod session;
 mod shell;
 mod status;
 mod subagents;
+mod wake;
 
 pub use commands::start_line;
 use composer::Composer;
@@ -191,6 +192,8 @@ pub struct App {
     pub sub_rows: std::cell::Cell<usize>,
     /// The background commands of `jobs_of`, as last listed; a list is on its way while `jobs_asked`.
     pub jobs: Vec<codezal_protocol::Job>,
+    /// The alarm the model set, as last listed with the commands.
+    pub alarm: Option<crate::jobs::Alarm>,
     jobs_of: Option<String>,
     jobs_asked: bool,
     /// Seconds counted while something is watched, to list the commands every other one.
@@ -233,6 +236,8 @@ pub struct App {
     pub turn: Turn,
     /// Messages to send once the running turn ends, oldest first (Tab during a turn).
     pub queued: Vec<String>,
+    /// The session the agent said has news while a turn ran or was going back, for a turn when that ends.
+    wake_pending: Option<String>,
     pub permission: Option<Permission>,
     /// The model's questions while they wait for answers.
     pub question: Option<Asked>,
@@ -335,6 +340,7 @@ pub async fn run(opts: Options) -> Result<()> {
         draw_cache: Default::default(),
         page: Page::Transcript,
         jobs: Vec::new(),
+        alarm: None,
         jobs_of: None,
         jobs_asked: false,
         ticks: 0,
@@ -386,6 +392,7 @@ pub async fn run(opts: Options) -> Result<()> {
         flash: None,
         last_esc: None,
         queued: Vec::new(),
+        wake_pending: None,
         commands: Vec::new(),
         models: Vec::new(),
         providers: Vec::new(),

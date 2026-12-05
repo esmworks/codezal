@@ -229,6 +229,9 @@ pub(super) fn draw_picker(
     } else if s.confirm.is_some() {
         let what = match s.kind {
             Kind::Providers => "forgets the saved key",
+            Kind::Jobs if s.confirm.as_deref() == Some(crate::jobs::ALARM_ROW) => {
+                "takes back the alarm"
+            }
             Kind::Jobs => "stops this command and what it started",
             _ => "deletes this session for good",
         };

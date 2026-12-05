@@ -33,6 +33,11 @@ pub enum Event {
         request: QuestionRequest,
         reply: oneshot::Sender<QuestionResponse>,
     },
+    /// A session with no turn running has news for the model (`_codezal/session/wakeup`): start a turn for it with
+    /// `_codezal/session/wake` when ready.
+    Wakeup {
+        session_id: String,
+    },
     /// The agent's output ended.
     Closed,
 }
@@ -132,6 +137,15 @@ impl AcpClient {
                             Err(e) => tracing::debug!("unreadable session update: {e}"),
                         }
                     }
+                    Ok(Message::Notification { method, params })
+                        if method == method::SESSION_WAKEUP =>
+                    {
+                        if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
+                            let _ = ev_tx.send(Event::Wakeup {
+                                session_id: id.to_string(),
+                            });
+                        }
+                    }
                     Ok(Message::Notification { .. }) => {}
                     Ok(Message::Request { id, method, params }) => {
                         if method == method::SESSION_REQUEST_PERMISSION {
@@ -221,10 +235,11 @@ impl AcpClient {
     }
 
     /// Starts the connection. An `interactive` client has a person in front of it and takes the model's
-    /// questions whole; one that is not (`codezal exec`) says so, and the model is told to decide itself.
+    /// questions whole, and starts a turn when an idle session has news; one that is not (`codezal exec`) says so,
+    /// and the model is told to decide itself.
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
         let codezal = if interactive {
-            json!({"question": true})
+            json!({"question": true, "wake": true})
         } else {
             json!({"interactive": false})
         };

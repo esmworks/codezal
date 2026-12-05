@@ -461,9 +461,16 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   server or a watcher, and answers at once with its id (`bg1`) and the file its output goes to. `bash_output` reads
   what it wrote since the last read, and can wait until it ends or until a text appears in it (`until: "ready"`);
   `bash_kill` stops it and everything it started. At most eight run at once. When one ends, the model is told so
-  before its next call. They stop when the session is closed or deleted, or the agent exits. In the TUI the status
-  line counts the running ones; `/jobs` lists them, Enter shows one's output as it grows, and Ctrl+D in the list, or
-  Esc twice in its output, stops it.
+  before its next call; when it ends on its own after the turn is over, the TUI starts a turn to tell the model,
+  without anyone typing (one stopped by the model or the person does not). They stop when the session is closed or
+  deleted, or the agent exits. In the TUI the status line counts the running ones; `/jobs` lists them, Enter shows
+  one's output as it grows, and Ctrl+D in the list, or Esc twice in its output, stops it.
+- **Alarms.** `schedule_wakeup` (`delay` in seconds, 30 to a day, and a `note`) sets an alarm that wakes the model
+  once its turn is over: when it goes off, a turn starts with the note, or the running turn gets it. A session has
+  one alarm; setting another replaces it and `cancel: true` takes it back. It lasts while the session is open and is
+  not stored. Only a client that can start a turn by itself lets the model set one: in the TUI it does, and the
+  status line shows when it goes off; `/jobs` lists it first, where Ctrl+D takes it back. `codezal exec` and other
+  ACP clients tell the model no alarm can be set. Subagents do not get the tool.
 - **Web pages.** `web_fetch` reads an `http://` or `https://` address and gives the model HTML as Markdown,
   without scripts and styles (`format: "html"` keeps the HTML), in the character set the page names. It follows
   up to ten redirects on the same site and says where it landed; a redirect to another site is given back to the
@@ -591,7 +598,13 @@ commands only look around, a `cd` among them aside, carries `_meta.codezal.looks
 with the reads; it changes nothing about when the call is asked about.
 `_codezal/session/jobs` (`{sessionId}` → `{jobs}`, each with `id`, `command`, `path`, `seconds`, `bytes`, and
 `ended` once it has) lists the session's background commands, and `_codezal/session/stop_job` (`{sessionId, id}` →
-`{ended}`) stops one. Mid-turn messages use `_session/steering`
+`{ended}`) stops one; `jobs` also gives the `alarm` while it waits (`{seconds, note}`), and
+`_codezal/session/cancel_alarm` (`{sessionId}` → `{}`) takes it back. A client that says `_meta.codezal.wake: true`
+in `initialize`'s `clientCapabilities` (advertised in `agentCapabilities._meta.codezal.wake`) gets the notification
+`_codezal/session/wakeup` (`{sessionId}`) when a session with no turn running has news for the model (a
+background command ended on its own, or the alarm went off), and answers with the request `_codezal/session/wake`
+(`{sessionId}` → what `session/prompt` gives) when it can take a turn: the news goes in as a message, shown to the
+client as a `user_message_chunk`, and with none left the turn ends at once. Mid-turn messages use `_session/steering`
 (`{sessionId, prompt}` → `{outcome: "injected"}`), advertised in `agentCapabilities._meta.steering.supported`.
 `session/new`, `session/load` and `session/resume` take instructions for the system prompt in
 `_meta.codezal.instructions` (a string, added after the instruction files and not stored, so send them each time the
