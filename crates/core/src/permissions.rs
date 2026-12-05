@@ -290,15 +290,23 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
+    /// A folder rule needs an absolute path, which on Windows starts with a drive.
+    const SECRET: &str = if cfg!(windows) {
+        "C:/secret"
+    } else {
+        "/secret"
+    };
+
     #[test]
     fn a_refusal_covers_a_call_by_its_tool_commands_site_or_folders() {
+        let folder_rule = format!("folder({SECRET})");
         let rules = Rules {
             allow: vec![],
             deny: [
                 "write",
                 "bash(git push *)",
                 "web_fetch(evil.test)",
-                "folder(/secret)",
+                &folder_rule,
             ]
             .iter()
             .map(|t| Rule::parse(t).unwrap())
@@ -332,10 +340,10 @@ mod tests {
             call("web_fetch", None, Some("evil.test"), &[]),
             Verdict::Refused("web_fetch(evil.test)".into())
         );
-        let inside = folder_real("/secret/a.txt");
+        let inside = folder_real(&format!("{SECRET}/a.txt"));
         assert_eq!(
             call("read", None, None, &[inside]),
-            Verdict::Refused(format!("folder({})", folder_real("/secret").display()))
+            Verdict::Refused(format!("folder({})", folder_real(SECRET).display()))
         );
     }
 
