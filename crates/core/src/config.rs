@@ -30,7 +30,12 @@ pub struct Config {
     pub providers: Vec<ProviderEntry>,
     /// Models offered in the session's model selector.
     pub models: Vec<String>,
-    pub context_window: u64,
+    /// The context window of every model, when the config file sets one; the model's own is found with
+    /// [`crate::Engine::context_window`].
+    pub context_window: Option<u64>,
+    /// Context windows by `provider::model` or a bare model id, where the lists codezal has are wrong or say
+    /// nothing; they beat `context_window`.
+    pub context_windows: BTreeMap<String, u64>,
     pub max_output_tokens: u32,
     /// Model calls allowed in one turn before it stops with `max_turn_requests`.
     pub max_iterations: u32,
@@ -66,11 +71,17 @@ pub struct Compaction {
     /// Whether it happens on its own as the context fills; off, it still happens when the provider refuses a
     /// request as too long, and when the user asks.
     pub auto: bool,
-    /// Context left free: compaction starts once the context passes the window minus this.
-    pub reserve_tokens: u64,
+    /// Context left free: compaction starts once the context passes the window minus this. Unset, it follows
+    /// the window of the model in use ([`Compaction::default_reserve`]).
+    pub reserve_tokens: Option<u64>,
     /// About how much of the newest history stays as it is.
     pub keep_recent_tokens: u64,
+    /// The longest answer asked for, which the default reserve leaves room for.
+    pub max_output_tokens: u32,
 }
+
+/// The context window of a model nothing says anything about.
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 
 impl Compaction {
     /// The default headroom: room for a full answer and the tool output that may follow it, and at least 15% of
@@ -82,7 +93,10 @@ impl Compaction {
     /// The context size from which compaction starts. The reserve never takes more than half the window, so a
     /// large one on a small window still leaves a conversation room to grow.
     pub fn threshold(&self, context_window: u64) -> u64 {
-        context_window - self.reserve_tokens.min(context_window / 2)
+        let reserve = self
+            .reserve_tokens
+            .unwrap_or_else(|| Self::default_reserve(context_window, self.max_output_tokens));
+        context_window - reserve.min(context_window / 2)
     }
 }
 
@@ -181,6 +195,9 @@ pub(crate) struct FileConfig {
     #[serde(default)]
     providers: InOrder<FileProvider>,
     context_window: Option<u64>,
+    /// Context windows by `provider::model` or bare model id.
+    #[serde(default)]
+    context_windows: BTreeMap<String, u64>,
     max_output_tokens: Option<u32>,
     max_iterations: Option<u32>,
     subagent_max_iterations: Option<u32>,
@@ -391,7 +408,6 @@ impl Config {
         for p in &mcp_problems {
             tracing::warn!("{p}");
         }
-        let context_window = file.context_window.unwrap_or(200_000);
         let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
         let mut config_problems = Vec::new();
         let file_compaction = match file.compaction {
@@ -405,10 +421,9 @@ impl Config {
         };
         let compaction = Compaction {
             auto: file_compaction.auto.unwrap_or(true),
-            reserve_tokens: file_compaction
-                .reserve_tokens
-                .unwrap_or_else(|| Compaction::default_reserve(context_window, max_output_tokens)),
+            reserve_tokens: file_compaction.reserve_tokens,
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
+            max_output_tokens,
         };
         for p in &config_problems {
             tracing::warn!("{p}");
@@ -419,7 +434,8 @@ impl Config {
             provider,
             providers,
             models: file.models,
-            context_window,
+            context_window: file.context_window,
+            context_windows: file.context_windows,
             max_output_tokens,
             max_iterations: file.max_iterations.unwrap_or(200),
             subagent_max_iterations: file.subagent_max_iterations,
@@ -676,14 +692,18 @@ mod tests {
             c.compaction,
             Compaction {
                 auto: true,
-                reserve_tokens: 30_000,
-                keep_recent_tokens: 20_000
+                reserve_tokens: None,
+                keep_recent_tokens: 20_000,
+                max_output_tokens: 16_384,
             }
         );
+        // The reserve follows the window of the model in use: 15% of it, or room for a whole answer.
         assert_eq!(c.compaction.threshold(200_000), 170_000);
-        // A small window keeps room for a whole answer; a reserve larger than half the window is capped.
+        assert_eq!(c.compaction.threshold(1_000_000), 850_000);
         assert_eq!(Compaction::default_reserve(32_000, 16_384), 20_480);
-        assert_eq!(c.compaction.threshold(40_000), 20_000);
+        // A reserve larger than half the window is capped.
+        assert_eq!(c.compaction.threshold(32_000), 16_000);
+        assert_eq!(c.context_window, None);
 
         let file: FileConfig = serde_json::from_str(
             r#"{"contextWindow":1000000,"compaction":{"auto":false,"reserveTokens":50000,"keepRecentTokens":8000}}"#,
@@ -691,7 +711,8 @@ mod tests {
         .unwrap();
         let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
         assert!(!c.compaction.auto);
-        assert_eq!(c.compaction.threshold(c.context_window), 950_000);
+        assert_eq!(c.context_window, Some(1_000_000));
+        assert_eq!(c.compaction.threshold(1_000_000), 950_000);
         assert_eq!(c.compaction.keep_recent_tokens, 8000);
         assert!(c.config_problems.is_empty());
 

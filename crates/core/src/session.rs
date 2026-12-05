@@ -917,7 +917,7 @@ impl Session {
         let used = context_estimate(&*self.state.lock().await, overhead);
         SessionUpdate::UsageUpdate {
             used,
-            size: eng.config.context_window,
+            size: eng.context_window(model.as_deref()),
             cost: self.cost().await,
         }
     }
@@ -1298,7 +1298,7 @@ impl Session {
                             }
                             let tokens = Tokens { input: input_tokens, output: output_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens };
                             self.charge(eng, provider_id.as_deref(), &model, tokens).await;
-                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.config.context_window, cost: self.cost().await });
+                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.context_window(model_override.as_deref()), cost: self.cost().await });
                         }
                         Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
                         Some(Err(e)) => { stream_error = Some(e); break StreamEnd::Done(None); }
@@ -1893,25 +1893,21 @@ impl Session {
         // has measured the context yet, and building the system prompt reads files, so it is not worked out for
         // nothing.
         let unmeasured = self.state.lock().await.context_tokens == 0;
+        let model_override = self.state.lock().await.model.clone();
+        let window = eng.context_window(model_override.as_deref());
         let overhead =
             (unmeasured || why != Why::Full).then(|| self.overhead(eng, provider.as_ref()));
         let (items, due) = {
             let st = self.state.lock().await;
             (
                 st.items.clone(),
-                compaction_due(
-                    &st,
-                    &eng.config.compaction,
-                    eng.config.context_window,
-                    overhead.unwrap_or(0),
-                ),
+                compaction_due(&st, &eng.config.compaction, window, overhead.unwrap_or(0)),
             )
         };
         if why == Why::Full && !due {
             return Compacted::NotNeeded;
         }
         let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref()));
-        let window = eng.config.context_window;
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some(split) = crate::compact::split_point(&items, keep)
             .filter(|&split| crate::compact::anything_to_summarise(&items[..split]))
@@ -2007,7 +2003,7 @@ impl Session {
             client,
             SessionUpdate::UsageUpdate {
                 used: after as u64,
-                size: eng.config.context_window,
+                size: window,
                 cost: self.cost().await,
             },
         );
@@ -2315,8 +2311,9 @@ mod tests {
     fn compaction_counts_what_came_after_the_last_call() {
         let c = crate::config::Compaction {
             auto: true,
-            reserve_tokens: 200,
+            reserve_tokens: Some(200),
             keep_recent_tokens: 100,
+            max_output_tokens: 0,
         };
         let mut st = state();
         st.items = vec![

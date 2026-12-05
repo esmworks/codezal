@@ -1,4 +1,4 @@
-//! What models cost, to tell what a session has cost.
+//! What models cost, to tell what a session has cost, and how much context each takes, to compact in time.
 //!
 //! Prices come with codezal ([`EMBEDDED`], made from models.dev's list when the release was cut), so a session's
 //! cost is known without asking anything over the network. `codezal prices update` fetches the list anew into
@@ -94,6 +94,9 @@ pub struct PriceFile {
     pub fetched: String,
     #[serde(default)]
     pub providers: BTreeMap<String, BTreeMap<String, Price>>,
+    /// Context windows in tokens, by provider, then by model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl PriceFile {
@@ -109,6 +112,7 @@ impl PriceFile {
     ) -> PriceFile {
         let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
         let mut out = BTreeMap::new();
+        let mut windows = BTreeMap::new();
         for &(id, base_url) in providers {
             let entry = api
                 .as_object()
@@ -134,11 +138,22 @@ impl PriceFile {
             if !prices.is_empty() {
                 out.insert(id.to_string(), prices);
             }
+            let sizes: BTreeMap<String, u64> = models
+                .iter()
+                .filter_map(|(model, m)| {
+                    Some((model.clone(), m.pointer("/limit/context")?.as_u64()?))
+                })
+                .filter(|&(_, n)| n > 0)
+                .collect();
+            if !sizes.is_empty() {
+                windows.insert(id.to_string(), sizes);
+            }
         }
         PriceFile {
             source: source.into(),
             fetched: fetched.into(),
             providers: out,
+            windows,
         }
     }
 
@@ -244,6 +259,20 @@ impl Prices {
         self.lists
             .iter()
             .find_map(|l| KNOWN.iter().find_map(|k| l.providers.get(k.id)?.get(model)))
+    }
+
+    /// The context window of `model` at provider `provider`, when a list has it; found as [`Prices::find`] finds
+    /// a price.
+    pub fn window(&self, provider: Option<&str>, model: &str) -> Option<u64> {
+        if let Some(p) = provider {
+            if let Some(&n) = self.lists.iter().find_map(|l| l.windows.get(p)?.get(model)) {
+                return Some(n);
+            }
+        }
+        self.lists
+            .iter()
+            .find_map(|l| KNOWN.iter().find_map(|k| l.windows.get(k.id)?.get(model)))
+            .copied()
     }
 
     /// What a call of `model` at `provider` cost, when its price is known.
@@ -382,6 +411,40 @@ mod tests {
         );
         assert_eq!(f.providers["x"]["m"].rates.output, 0.0);
         assert_eq!(f.providers["other"]["m"].rates.output, 3.0);
+    }
+
+    #[test]
+    fn context_windows_are_read_for_every_model_and_found_like_prices() {
+        let api = json!({"anthropic": {"api": "https://a.example", "models": {
+            "priced": {"cost": {"input": 1, "output": 2}, "limit": {"context": 1000000, "output": 64000}},
+            "free": {"limit": {"context": 128000}},
+            "unknown": {"cost": {"input": 1, "output": 2}, "limit": {"context": 0}}
+        }}});
+        let f = PriceFile::from_models_dev(
+            &api,
+            &[("anthropic", "https://a.example")],
+            "test",
+            "2026-12-05",
+        );
+        assert_eq!(
+            f.windows["anthropic"],
+            BTreeMap::from([("free".into(), 128_000), ("priced".into(), 1_000_000)])
+        );
+        let older = PriceFile {
+            windows: BTreeMap::from([(
+                "openrouter".into(),
+                BTreeMap::from([("free".into(), 64_000), ("only-here".into(), 32_000)]),
+            )]),
+            ..Default::default()
+        };
+        let p = Prices::new(BTreeMap::new(), vec![f, older]);
+        assert_eq!(p.window(Some("anthropic"), "priced"), Some(1_000_000));
+        assert_eq!(p.window(Some("openrouter"), "free"), Some(64_000));
+        assert_eq!(p.window(Some("openrouter"), "only-here"), Some(32_000));
+        // A provider no list has takes the window a known provider lists the model with.
+        assert_eq!(p.window(Some("my-proxy"), "free"), Some(128_000));
+        assert_eq!(p.window(None, "priced"), Some(1_000_000));
+        assert_eq!(p.window(Some("anthropic"), "unknown"), None);
     }
 
     #[test]

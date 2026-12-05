@@ -215,6 +215,31 @@ impl Engine {
         split_model(&self.qualify_model(&model)).map(|(p, _)| p.to_string())
     }
 
+    /// The context window of the model a session uses (`session_model`, or the default one): the config's for
+    /// that model, else the config's for every model, else the one the lists codezal has give it, else
+    /// [`config::DEFAULT_CONTEXT_WINDOW`]. Each model has its own, so that a session moved to a model with a
+    /// smaller window compacts before the provider refuses its requests.
+    pub fn context_window(&self, session_model: Option<&str>) -> u64 {
+        let model = session_model
+            .map(str::to_string)
+            .or_else(|| self.default_model())
+            .map(|m| self.qualify_model(&m));
+        let (provider, id) = match model.as_deref().map(|m| (split_model(m), m)) {
+            Some((Some((p, m)), _)) => (Some(p), Some(m)),
+            Some((None, m)) => (None, Some(m)),
+            None => (None, None),
+        };
+        let own = id.and_then(|m| {
+            provider
+                .and_then(|p| self.config.context_windows.get(&qualify(p, m)))
+                .or_else(|| self.config.context_windows.get(m))
+                .copied()
+        });
+        own.or(self.config.context_window)
+            .or_else(|| id.and_then(|m| self.prices.window(provider, m)))
+            .unwrap_or(config::DEFAULT_CONTEXT_WINDOW)
+    }
+
     /// The model new sessions use, naming its provider when one is in use.
     pub fn default_model(&self) -> Option<String> {
         // A model a client named with its provider, or picked, goes with the provider in use.
@@ -415,6 +440,33 @@ mod tests {
         };
         let config = Config::from_parts_with(home, file, &env, &stored).unwrap();
         Engine::new(config, None).unwrap()
+    }
+
+    #[test]
+    fn each_model_has_its_own_context_window_unless_the_config_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = r#""provider":{"id":"openai","apiType":"openai","baseUrl":"http://o"}"#;
+        let plain = engine(dir.path(), &format!("{{{provider}}}"), &[]);
+        // From the list codezal comes with.
+        assert_eq!(plain.context_window(Some("openai::gpt-4o")), 128_000);
+        assert!(plain.context_window(Some("openai::gpt-4.1")) > 1_000_000);
+        // A provider no list has takes the window a known one lists the model with.
+        assert_eq!(plain.context_window(Some("my-proxy::gpt-4o")), 128_000);
+        assert_eq!(
+            plain.context_window(Some("openai::not-a-model")),
+            config::DEFAULT_CONTEXT_WINDOW
+        );
+        let set = engine(
+            dir.path(),
+            &format!(
+                r#"{{{provider},"contextWindow":100000,"contextWindows":{{"openai::gpt-4o":64000,"local-model":32000}}}}"#
+            ),
+            &[],
+        );
+        assert_eq!(set.context_window(Some("openai::gpt-4o")), 64_000);
+        assert_eq!(set.context_window(Some("my-proxy::local-model")), 32_000);
+        // The config's one window is for every model it says nothing else about, over the lists.
+        assert_eq!(set.context_window(Some("openai::gpt-4.1")), 100_000);
     }
 
     #[test]
