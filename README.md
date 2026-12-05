@@ -123,7 +123,9 @@ written since, by `/init` for one, is listed. `/diff` shows the working tree's c
 none of it goes to the model. Both work while a turn runs. `/init` and `/review` come from the agent, so other ACP
 clients offer them too (see Behaviour worth knowing below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it (a
-command that only looks shows how many lines it got, as a read does); an
+command that only looks shows how many lines it got, as a read does); blank lines are left out of that glimpse and
+each line of it keeps to one row, while a long title, and the whole output Ctrl+O shows, go on under their own text
+rather than at the screen's edge; an
 edit or write shows the lines it changes, numbered, added in green and removed in red, with how many of each after
 its title, and shows them while it waits to be allowed, so a question to allow it shows what it does; reads, searches and fetches made one after another share one "Explored" group from the first of them on: in the
 turn still running it lists each call and the thought between them on a line of its own and only grows, so nothing

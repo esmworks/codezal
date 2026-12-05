@@ -7,6 +7,7 @@ use codezal_protocol::{ToolCallStatus, ToolKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use super::hang::{hang, one_row};
 use super::thought::headline;
 use super::transcript::Place;
 use super::{cut, cut_line, turn_label};
@@ -29,7 +30,19 @@ pub(super) fn entry_lines(
         Entry::User(t) => (plain(t, Style::default()), Some(theme().user)),
         Entry::Agent(t) => (render_cached(t, blocks), None),
         Entry::Thought(t) => (plain(t, dim.add_modifier(Modifier::ITALIC)), None),
-        Entry::Tool { .. } => (tool_lines(e, expanded), None),
+        Entry::Tool { .. } => {
+            let width = width as usize;
+            // The call's line and, with Ctrl+O, its whole output go on under their text; a preview row is cut.
+            let lines = tool_lines(e, expanded)
+                .into_iter()
+                .enumerate()
+                .flat_map(|(i, l)| match i == 0 || expanded {
+                    true => hang(l, width),
+                    false => vec![one_row(l, width)],
+                })
+                .collect();
+            (lines, None)
+        }
         Entry::Plan(entries) => {
             let lines = entries
                 .iter()

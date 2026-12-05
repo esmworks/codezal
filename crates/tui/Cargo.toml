@@ -25,6 +25,8 @@ similar = "3"
 # target. Only the grammars and themes bundled with it are used, so nothing is read from disk.
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "parsing", "regex-fancy"] }
 tempfile.workspace = true
+# Rows of tool calls are laid out by the columns each character takes; the version is the one ratatui uses.
+unicode-width = "0.2"
 
 # Asking the terminal what it can do reads the answer with poll, which only a Unix terminal is asked.
 [target.'cfg(unix)'.dependencies]

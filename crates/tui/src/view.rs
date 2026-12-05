@@ -17,6 +17,7 @@ use crate::theme::{current as theme, fg};
 
 mod dialogs;
 mod entries;
+mod hang;
 mod labels;
 mod pages;
 mod plan;

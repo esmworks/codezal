@@ -12,6 +12,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use super::entries::{entry_lines, explored_lines, steps_lines, subagent_row};
+use super::hang::hang;
 use super::thought::{headline, thought_lines};
 use crate::app::{App, Entry};
 use crate::groups::{self, Item};
@@ -219,7 +220,10 @@ impl DrawCache {
                 }
                 (Item::One(j), None, _) => entry_lines(&entries[*j], &mut blocks, expanded, inner),
                 (Item::Explored { open, .. }, _, _) => (
-                    explored_lines(&entries[range.clone()], *open, self.thoughts),
+                    explored_lines(&entries[range.clone()], *open, self.thoughts)
+                        .into_iter()
+                        .flat_map(|l| hang(l, inner as usize))
+                        .collect(),
                     None,
                 ),
                 (Item::Steps { open, .. }, _, _) => {
