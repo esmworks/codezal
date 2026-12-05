@@ -124,7 +124,15 @@ pub const ACTIONS: &[Info] = &[
     Info {
         action: Action::ScrollBottom,
         name: "scrollBottom",
-        defaults: &["ctrl+end"],
+        // A Mac's keyboard has no End key, and Fn with an arrow, which stands in for it, is often kept by the
+        // terminal for its own scrolling. Ctrl with a letter reaches the program in every terminal there; Ctrl+L
+        // asks for a clean, current screen elsewhere, so pressing it from habit lands somewhere expected. It comes
+        // first, so the "Jump to latest" bar names a key that works.
+        defaults: if cfg!(target_os = "macos") {
+            &["ctrl+l", "ctrl+end"]
+        } else {
+            &["ctrl+end"]
+        },
         help: "the latest of the transcript",
     },
     Info {
@@ -582,6 +590,25 @@ mod tests {
         let mut problems = Vec::new();
         Keymap::read(Some(&json!("ctrl+r")), &mut problems);
         assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn a_mac_reaches_the_latest_without_an_end_key() {
+        let map = Keymap::default();
+        let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+        // Ctrl+End stays everywhere, for keyboards that have the key.
+        assert_eq!(map.action(&ctrl(KeyCode::End)), Some(Action::ScrollBottom));
+        let label = map.label(Action::ScrollBottom);
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                map.action(&ctrl(KeyCode::Char('l'))),
+                Some(Action::ScrollBottom)
+            );
+            assert_eq!(label.as_deref(), Some("Ctrl+L"));
+        } else {
+            assert_eq!(map.action(&ctrl(KeyCode::Char('l'))), None);
+            assert_eq!(label.as_deref(), Some("Ctrl+End"));
+        }
     }
 
     #[test]

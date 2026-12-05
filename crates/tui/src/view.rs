@@ -1342,24 +1342,29 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_scrollbar(f.buffer_mut(), area, total, up);
     }
     let keys = crate::keys::current();
+    app.latest.set(None);
     if up > 0 && main.height > 0 {
-        let bar = Rect::new(main.x, main.y + main.height - 1, main.width, 1);
+        // The same keys go to the latest on every page, so the bar names them everywhere.
         let latest = match keys.label(Action::ScrollBottom) {
             Some(k) => format!(" ↓ Jump to latest · {k} "),
             None => " ↓ Jump to latest ".to_string(),
         };
+        // Only the label takes a click: the rest of its row is still the transcript, to select from.
+        let width = (Line::raw(latest.as_str()).width() as u16).min(main.width);
+        let bar = Rect::new(
+            main.x + (main.width - width) / 2,
+            main.y + main.height - 1,
+            width,
+            1,
+        );
         f.render_widget(
             Paragraph::new(Line::styled(
-                if !matches!(app.page, Page::Transcript) {
-                    " Jump to latest · End ".to_string()
-                } else {
-                    latest
-                },
+                latest,
                 Style::default().add_modifier(Modifier::REVERSED),
-            ))
-            .alignment(Alignment::Center),
+            )),
             bar,
         );
+        app.latest.set(Some(bar));
     }
 
     if let Some(text) = permission {

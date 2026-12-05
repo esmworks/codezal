@@ -132,6 +132,14 @@ impl App {
                     self.selection = None;
                     self.scroll(-(wheel_lines() as isize));
                 }
+                // A click without a drag on the "Jump to latest" bar goes there, on any page that shows it.
+                MouseEventKind::Up(MouseButton::Left)
+                    if self.selection.is_some_and(|s| s.head == s.anchor)
+                        && self.latest.get().is_some_and(|r| r.contains(at)) =>
+                {
+                    self.selection = None;
+                    self.jump_to_latest();
+                }
                 // A click without a drag on a subagent's row opens its work; on a group, opens or closes it.
                 MouseEventKind::Up(MouseButton::Left)
                     if matches!(self.top(), Top::Transcript | Top::Subagent)
@@ -602,6 +610,15 @@ impl App {
             &self.scroll_up
         };
         at.set(at.get().saturating_add_signed(by));
+    }
+
+    /// Scrolls the page shown to its latest rows: the transcript, or a subagent's work or a command's output.
+    pub(super) fn jump_to_latest(&self) {
+        if matches!(self.page, Page::Transcript) {
+            self.scroll_up.set(0);
+        } else {
+            self.sub_scroll.set(0);
+        }
     }
 }
 

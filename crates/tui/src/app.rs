@@ -271,6 +271,8 @@ pub struct App {
     last_esc: Option<tokio::time::Instant>,
     /// Where the transcript was last drawn, so a drag starts only on it.
     pub transcript: std::cell::Cell<Rect>,
+    /// Where the "Jump to latest" bar was last drawn, if it was, so a click on it goes to the latest.
+    pub latest: std::cell::Cell<Option<Rect>>,
     /// Text a frame took from the screen to put on the clipboard.
     pub copied: std::cell::RefCell<Option<String>>,
     /// A short note in the input's border, and when it goes away.
@@ -373,6 +375,7 @@ pub async fn run(opts: Options) -> Result<()> {
         selection: None,
         picker_rows: std::cell::Cell::new(8),
         transcript: Default::default(),
+        latest: Default::default(),
         copied: Default::default(),
         flash: None,
         last_esc: None,

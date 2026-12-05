@@ -35,6 +35,10 @@ impl App {
             KeyCode::PageDown => self.scroll(-10),
             KeyCode::Home => self.sub_scroll.set(usize::MAX),
             KeyCode::End => self.sub_scroll.set(0),
+            // The keys bound to the latest work here too, as the bar that names them says.
+            _ if crate::keys::current().action(&key) == Some(crate::keys::Action::ScrollBottom) => {
+                self.jump_to_latest()
+            }
             _ => {}
         }
     }

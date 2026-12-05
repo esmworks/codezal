@@ -278,7 +278,8 @@ and a key given to one action is taken from the defaults of the others. A key is
 `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `f1` to `f12`. Not every terminal tells every key
 apart: most send Shift+Enter as Enter, and Ctrl+I as Tab. The keys apply on the transcript and its input; those
 that edit the text (arrows, Ctrl+W, Ctrl+A and the like), and those of pickers, permission requests and the views
-of subagents and background commands, stay as they are.
+of subagents and background commands, stay as they are; only `scrollBottom` goes to the latest in those views too.
+Scrolled up, a "Jump to latest" bar names its key, and a click on the bar goes there as well.
 
 | Action | Default | What it does |
 |---|---|---|
@@ -293,7 +294,7 @@ of subagents and background commands, stay as they are.
 | `interrupt` | `ctrl+c` | stop the turn, clear the input, or quit |
 | `quit` | `ctrl+d` | quit when the input is empty |
 | `pageUp`, `pageDown` | `pageup`, `pagedown` | scroll the transcript a page |
-| `scrollTop`, `scrollBottom` | `ctrl+home`, `ctrl+end` | the oldest, the latest of the transcript |
+| `scrollTop`, `scrollBottom` | `ctrl+home`, `ctrl+end` (and `ctrl+l` first on macOS, which has no End key) | the oldest, the latest of the transcript |
 | `toggleDetails` | `ctrl+o` | show every call and its whole output, and thoughts whole |
 | `toggleThoughts` | `ctrl+t` | show thoughts whole, or on one line each |
 | `sessions`, `models`, `rewind` | none | open `/sessions`, `/model`, `/rewind` |
