@@ -571,3 +571,34 @@ pub fn confirm_remove_folder(name: &str) -> String {
         )
     }
 }
+
+/// The permission mode's name, by codezal's id for it.
+pub fn mode_name(id: &str) -> String {
+    match id {
+        "full-access" => pick("Tam erişim", "Full access").into(),
+        "ask" => pick("Sor", "Ask").into(),
+        "plan" => pick("Plan", "Plan").into(),
+        other => other.into(),
+    }
+}
+
+/// How hard the model thinks, by codezal's name for the level.
+pub fn thinking_level(id: &str) -> String {
+    match id {
+        "default" => pick("Varsayılan", "Default").into(),
+        "low" => pick("Düşük", "Low").into(),
+        "medium" => pick("Orta", "Medium").into(),
+        "high" => pick("Yüksek", "High").into(),
+        "xhigh" => pick("Çok yüksek", "Extra high").into(),
+        "max" => pick("Maks", "Max").into(),
+        other => other.into(),
+    }
+}
+
+pub fn open_folder() -> &'static str {
+    pick("Klasör aç…", "Open folder…")
+}
+
+pub fn no_models() -> &'static str {
+    pick("Model yok", "No model")
+}

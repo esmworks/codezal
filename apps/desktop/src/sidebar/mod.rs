@@ -104,6 +104,11 @@ fn layout(s: &Host) -> List<'_> {
     )
 }
 
+/// The folders the sidebar lists, in its order: the ones to start a chat in.
+pub fn folders(s: &Host) -> Vec<String> {
+    layout(s).groups.into_iter().map(|g| g.path).collect()
+}
+
 /// How many chats and projects there are to go back to, for the line under the home screen's composer.
 pub fn counts(s: &Host) -> (usize, usize) {
     let list = list::build(
@@ -193,7 +198,8 @@ fn mark_archived(v: &mut serde_json::Value, on: bool) {
     v["_meta"]["codezal"]["archived"] = on.into();
 }
 
-fn new_chat_in(s: &mut Host, path: &str, tx: &mut Tx) {
+/// Starts a new chat in a folder.
+pub fn new_chat_in(s: &mut Host, path: &str, tx: &mut Tx) {
     s.new_session();
     s.cwd = path.to_owned();
     tx.focus("composer", false);

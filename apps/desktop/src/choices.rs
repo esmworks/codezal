@@ -1,0 +1,480 @@
+//! The composer's choices for the chat it sends to: the project folder, the permission mode, the model and how
+//! hard it thinks. In a chat they are its session's. On the home screen there is no chat yet, so a session is
+//! opened ahead for the folder and its choices are shown and set; the first message then goes to that session.
+//! A session nobody writes to leaves nothing behind, and opening it early also starts its MCP servers before the
+//! first message rather than with it.
+
+use rune::{El, PopupAnchor, PopupItem, PopupMenu, Tx, el, icon, row, spacer, text};
+use serde_json::Value;
+use session_view::palette::Pal;
+
+use crate::agent::Ask;
+use crate::host::Host;
+use crate::settings::model::{Choice, choices};
+use crate::{icons, sidebar, words};
+
+/// What a session can be set to, as codezal gave it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    pub mode: Option<Choice>,
+    pub model: Option<Choice>,
+    pub thinking: Option<Choice>,
+}
+
+impl Choices {
+    /// Reads a session's `modes` and `configOptions`, as `session/new` and `session/load` give them.
+    pub fn read(state: &Value) -> Choices {
+        let mut c = Choices::default();
+        c.options(&state["configOptions"]);
+        let modes = &state["modes"];
+        if let Some(list) = modes["availableModes"].as_array() {
+            c.mode = Some(Choice {
+                id: "mode".into(),
+                current: modes["currentModeId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                options: list
+                    .iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.to_owned();
+                        Some((id.clone(), words::mode_name(&id)))
+                    })
+                    .collect(),
+            });
+        }
+        c
+    }
+
+    /// Takes the options codezal lists now, keeping what it did not list again.
+    fn options(&mut self, options: &Value) {
+        for choice in choices(options) {
+            match choice.id.as_str() {
+                "model" => self.model = Some(choice),
+                "thinking" => self.thinking = Some(choice),
+                _ => {}
+            }
+        }
+    }
+
+    fn get_mut(&mut self, config: &str) -> Option<&mut Choice> {
+        match config {
+            "mode" => self.mode.as_mut(),
+            "model" => self.model.as_mut(),
+            "thinking" => self.thinking.as_mut(),
+            _ => None,
+        }
+    }
+}
+
+/// The session opened ahead for the home screen's folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Ahead {
+    #[default]
+    None,
+    Opening {
+        cwd: String,
+    },
+    Ready {
+        session: String,
+        cwd: String,
+        choices: Box<Choices>,
+    },
+    /// It could not be opened; tried again only for another folder, or once the settings change what it would get.
+    Failed {
+        cwd: String,
+    },
+}
+
+#[derive(Default)]
+pub struct State {
+    pub ahead: Ahead,
+    /// The open chat's session and its choices.
+    pub open: Option<(String, Choices)>,
+    /// Picks sent and not answered yet; a message waits for them, so it runs with what was picked.
+    busy: u32,
+    held: Option<String>,
+    /// Why the last pick did not take.
+    pub error: Option<String>,
+    /// The settings changed what a session would be offered; the one opened ahead is opened again.
+    pub stale: bool,
+}
+
+/// Opens a session ahead for the home screen's folder, once the agent is ready and nothing else is on its way.
+pub fn tick(s: &mut Host) {
+    if s.agent.is_none() || s.status.is_some() || !s.on_home() || s.wanted.is_some() {
+        return;
+    }
+    if s.cwd.is_empty() {
+        return;
+    }
+    if std::mem::take(&mut s.choices.stale)
+        && let Ahead::Ready { session, .. } = std::mem::take(&mut s.choices.ahead)
+    {
+        s.ask(Ask::Close { session });
+    }
+    let here = s.cwd.clone();
+    let again = match &s.choices.ahead {
+        Ahead::None => true,
+        Ahead::Opening { cwd } | Ahead::Failed { cwd } => *cwd != here,
+        Ahead::Ready { session, cwd, .. } => {
+            if *cwd == here {
+                false
+            } else {
+                let session = session.clone();
+                s.ask(Ask::Close { session });
+                true
+            }
+        }
+    };
+    if again {
+        s.choices.ahead = Ahead::Opening { cwd: here.clone() };
+        s.ask(Ask::Prepare { cwd: here });
+    }
+}
+
+/// The session opened ahead for this folder, handed to the first message: it becomes the open chat.
+pub fn take_ahead(s: &mut Host) -> Option<String> {
+    match &s.choices.ahead {
+        Ahead::Ready { cwd, .. } if *cwd == s.cwd => {}
+        _ => return None,
+    }
+    let Ahead::Ready {
+        session, choices, ..
+    } = std::mem::take(&mut s.choices.ahead)
+    else {
+        return None;
+    };
+    s.choices.open = Some((session.clone(), *choices));
+    Some(session)
+}
+
+/// Whether the session for this folder is on its way, so a message waits for it instead of opening another.
+pub fn coming(s: &Host) -> bool {
+    matches!(&s.choices.ahead, Ahead::Opening { cwd } if *cwd == s.cwd)
+}
+
+/// Keeps a message back while a pick is on its way; true when it was kept.
+pub fn hold(s: &mut Host, text: &str) -> bool {
+    if s.choices.busy == 0 {
+        return false;
+    }
+    s.choices.held = Some(text.to_owned());
+    true
+}
+
+/// The answer to [`Ask::Prepare`].
+pub fn prepared(s: &mut Host, cwd: String, result: Result<(String, Value), String>) {
+    let asked = matches!(&s.choices.ahead, Ahead::Opening { cwd: c } if *c == cwd);
+    match result {
+        Ok((session, state)) if asked && cwd == s.cwd => {
+            s.choices.ahead = Ahead::Ready {
+                session,
+                cwd,
+                choices: Box::new(Choices::read(&state)),
+            };
+            // A message sent while it was on its way goes to it now.
+            if s.opening
+                && s.session.is_none()
+                && let Some(text) = s.queued.take()
+            {
+                s.opening = false;
+                s.send(text);
+            }
+        }
+        Ok((session, _)) => {
+            // Asked for a folder the window has left since.
+            s.ask(Ask::Close { session });
+            if asked {
+                s.choices.ahead = Ahead::None;
+            }
+        }
+        Err(why) => {
+            eprintln!("codezal-desktop: could not open a session ahead for {cwd}: {why}");
+            if asked {
+                s.choices.ahead = Ahead::Failed { cwd: cwd.clone() };
+            }
+            // A message that waited for it opens its session the usual way, which says what went wrong.
+            if s.opening && s.session.is_none() && s.queued.is_some() && cwd == s.cwd {
+                s.ask(Ask::New { cwd });
+            }
+        }
+    }
+}
+
+/// A chat was opened: its choices are the ones shown.
+pub fn opened(s: &mut Host, session: &str, state: &Value) {
+    s.choices.open = Some((session.to_owned(), Choices::read(state)));
+}
+
+/// The choices of the session the composer sends to, and its id.
+pub fn current(s: &Host) -> Option<(&str, &Choices)> {
+    match &s.session {
+        Some(id) => s
+            .choices
+            .open
+            .as_ref()
+            .filter(|(open, _)| open == id)
+            .map(|(open, c)| (open.as_str(), c)),
+        None => match &s.choices.ahead {
+            Ahead::Ready {
+                session,
+                cwd,
+                choices,
+            } if *cwd == s.cwd => Some((session.as_str(), choices)),
+            _ => None,
+        },
+    }
+}
+
+fn current_mut<'a>(s: &'a mut Host, session: &str) -> Option<&'a mut Choices> {
+    if let Some((open, c)) = &mut s.choices.open
+        && open == session
+    {
+        return Some(c);
+    }
+    match &mut s.choices.ahead {
+        Ahead::Ready {
+            session: ahead,
+            choices,
+            ..
+        } if ahead == session => Some(choices),
+        _ => None,
+    }
+}
+
+/// The answer to [`Ask::Configure`].
+pub fn configured(
+    s: &mut Host,
+    session: String,
+    config: String,
+    value: String,
+    result: Result<Value, String>,
+) {
+    s.choices.busy = s.choices.busy.saturating_sub(1);
+    match result {
+        Ok(v) => {
+            s.choices.error = None;
+            if let Some(c) = current_mut(s, &session) {
+                // The mode is not among the options codezal lists back, so it is set here.
+                if config == "mode" {
+                    if let Some(m) = c.get_mut("mode") {
+                        m.current = value;
+                    }
+                } else {
+                    c.options(&v["configOptions"]);
+                }
+            }
+        }
+        Err(why) => s.choices.error = Some(why),
+    }
+    if s.choices.busy == 0
+        && let Some(text) = s.choices.held.take()
+    {
+        s.send(text);
+    }
+}
+
+fn set(s: &mut Host, session: &str, config: &str, value: &str) {
+    s.choices.busy += 1;
+    s.ask(Ask::Configure {
+        session: session.to_owned(),
+        config: config.to_owned(),
+        value: value.to_owned(),
+    });
+}
+
+/// The menu of one of the session's choices, under its button.
+fn pick(s: &mut Host, config: &'static str, tx: &mut Tx) {
+    let Some((session, choices)) = current(s) else {
+        return;
+    };
+    let session = session.to_owned();
+    let choice = match config {
+        "mode" => choices.mode.clone(),
+        "model" => choices.model.clone(),
+        _ => choices.thinking.clone(),
+    };
+    let Some(choice) = choice else { return };
+    let mut menu = PopupMenu::new();
+    for (value, name) in &choice.options {
+        let name = match config {
+            "thinking" => words::thinking_level(value),
+            _ => name.clone(),
+        };
+        menu = menu.item(PopupItem::new(value.clone(), name).checked(*value == choice.current));
+    }
+    tx.popup_menu(
+        menu,
+        PopupAnchor::Key(format!("composer-{config}")),
+        move |s: &mut Host, picked, tx: &mut Tx| {
+            let Some(picked) = picked else { return };
+            if picked == choice.current {
+                return;
+            }
+            // Shown at once; the answer brings back what codezal made of it.
+            if let Some(c) = current_mut(s, &session).and_then(|c| c.get_mut(config)) {
+                c.current = picked.to_owned();
+            }
+            set(s, &session, config, picked);
+            tx.instant();
+        },
+    );
+}
+
+/// A button showing a choice, which opens its menu.
+fn chip(
+    p: &Pal,
+    config: &'static str,
+    glyph: Option<&'static rune::Icon>,
+    label: String,
+    tint: rune::Color,
+) -> El {
+    row()
+        .key(format!("composer-{config}"))
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .radius(7.0)
+        .center_y()
+        .hover(p.hover)
+        .children(glyph.map(|g| icon(g, 14.0).color(tint)))
+        .child(
+            text(label)
+                .font(crate::settings::view::style(13.0, 400.0))
+                .color(tint)
+                .truncate()
+                .max_w(220.0)
+                .min_w(0.0),
+        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| pick(s, config, tx))
+}
+
+/// The amber that marks running tools without asking: a caution, not an error.
+fn caution(p: &Pal) -> rune::Color {
+    let hex = if p.dark { "#f0a830ff" } else { "#b86e00ff" };
+    rune::color::hex(hex).unwrap_or(p.danger)
+}
+
+/// The model's name without the provider codezal adds once more than one is connected.
+fn short_model(choice: &Choice) -> String {
+    let name = choice
+        .options
+        .iter()
+        .find(|(v, _)| *v == choice.current)
+        .map_or(choice.current.as_str(), |(_, n)| n.as_str());
+    let name = name.split(" · ").next().unwrap_or(name);
+    // An id it has no name for shows without its provider.
+    name.rsplit("::").next().unwrap_or(name).to_owned()
+}
+
+/// The composer's toolbar: add, the permission mode, then the model and how hard it thinks by the send button.
+pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
+    let mut items = vec![session_view::composer::attach_button::<Host>(p)];
+    let Some((_, c)) = current(s) else {
+        items.push(spacer().key("room").h(28.0).min_w(0.0));
+        return items;
+    };
+    if let Some(mode) = &c.mode {
+        let (glyph, tint) = match mode.current.as_str() {
+            "full-access" => (&icons::CIRCLE_ALERT, caution(p)),
+            "plan" => (&icons::LIST, p.muted),
+            _ => (&icons::SHIELD_CHECK, p.muted),
+        };
+        items.push(chip(
+            p,
+            "mode",
+            Some(glyph),
+            words::mode_name(&mode.current),
+            tint,
+        ));
+    }
+    items.push(spacer().key("room").h(28.0).min_w(0.0));
+    if let Some(model) = &c.model {
+        let label = if model.current.is_empty() {
+            words::no_models().to_owned()
+        } else {
+            short_model(model)
+        };
+        items.push(chip(p, "model", None, label, p.text));
+    }
+    if let Some(thinking) = &c.thinking {
+        items.push(chip(
+            p,
+            "thinking",
+            Some(&icons::BRAIN),
+            words::thinking_level(&thinking.current),
+            p.text,
+        ));
+    }
+    items
+}
+
+/// Why the last pick did not take, under the toolbar.
+pub fn trouble(s: &Host, p: &Pal) -> Option<El> {
+    let why = s.choices.error.as_ref()?;
+    Some(
+        el().key("composer-trouble").px(14.0).pb(8.0).child(
+            text(why.clone())
+                .font(crate::settings::view::style(12.0, 400.0))
+                .color(p.danger)
+                .wrap()
+                .w_full(),
+        ),
+    )
+}
+
+/// The folders to start a chat in: the sidebar's, then a dialog for another.
+pub fn pick_project(s: &mut Host, tx: &mut Tx) {
+    let mut menu = PopupMenu::new();
+    for path in sidebar::folders(s) {
+        let name = sidebar::folder_name(&path).to_owned();
+        menu = menu.item(PopupItem::new(path.clone(), name).checked(path == s.cwd));
+    }
+    menu = menu
+        .separator()
+        .item(PopupItem::new("open-folder", words::open_folder()));
+    tx.popup_menu(
+        menu,
+        PopupAnchor::Key("project-chip".into()),
+        |s: &mut Host, picked, tx: &mut Tx| match picked {
+            Some("open-folder") => sidebar::pick_folder(tx),
+            Some(path) if path != s.cwd => sidebar::new_chat_in(s, path, tx),
+            _ => {}
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_sessions_state_gives_its_mode_model_and_thinking() {
+        let state = json!({
+            "modes": {"currentModeId": "ask", "availableModes": [{"id": "full-access"}, {"id": "ask"}, {"id": "plan"}]},
+            "configOptions": [
+                {"id": "model", "currentValue": "a::m1", "options": [{"value": "a::m1", "name": "m1 · A"}, {"value": "b::m2", "name": "m2 · B"}]},
+                {"id": "thinking", "currentValue": "default", "options": [{"value": "default", "name": "Default"}, {"value": "max", "name": "max"}]}
+            ]
+        });
+        let c = Choices::read(&state);
+        assert_eq!(c.mode.as_ref().map(|m| m.current.as_str()), Some("ask"));
+        assert_eq!(c.mode.as_ref().map(|m| m.options.len()), Some(3));
+        let model = c.model.expect("model");
+        assert_eq!(short_model(&model), "m1");
+        assert_eq!(c.thinking.map(|t| t.options.len()), Some(2));
+    }
+
+    #[test]
+    fn a_model_codezal_has_no_name_for_shows_without_its_provider() {
+        let model = Choice {
+            id: "model".into(),
+            current: "local::local-model".into(),
+            options: vec![],
+        };
+        assert_eq!(short_model(&model), "local-model");
+    }
+}

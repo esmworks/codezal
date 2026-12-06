@@ -7,11 +7,11 @@ pub mod calls;
 mod connection;
 mod diagnostics;
 mod general;
-mod model;
+pub mod model;
 mod personal;
 pub mod prefs;
 mod shortcuts;
-mod view;
+pub mod view;
 pub mod words;
 
 use std::path::PathBuf;

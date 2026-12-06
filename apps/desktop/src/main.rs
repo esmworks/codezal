@@ -9,6 +9,7 @@
 //! and the language follows the system's unless `--lang` names one.
 
 mod agent;
+mod choices;
 mod fold;
 mod home;
 mod host;
@@ -127,6 +128,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | panel::background::tick(s, tx)
         | panel::browser::tick(s, tx)
         | settings::poll(s, tx);
+    choices::tick(s);
     if changed {
         tx.instant();
     }

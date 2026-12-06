@@ -112,7 +112,7 @@ fn backdrop(s: &Host, p: &Pal) -> Vec<El> {
     ]
 }
 
-/// The chip above the composer naming the project the chat will work in; it asks for another.
+/// The chip above the composer naming the project the chat will work in; its menu lists the others.
 fn project_chip(s: &Host, p: &Pal) -> El {
     let name = if s.cwd.is_empty() {
         words::pick_project()
@@ -133,7 +133,14 @@ fn project_chip(s: &Host, p: &Pal) -> El {
                 .font(style(13.0, 400.0))
                 .color(p.muted),
         )
-        .on_press_tx(|_s: &mut Host, tx: &mut Tx| sidebar::pick_folder(tx))
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            if s.cwd.is_empty() {
+                sidebar::pick_folder(tx);
+            } else {
+                crate::choices::pick_project(s, tx);
+            }
+        })
 }
 
 fn suggestion(

@@ -27,6 +27,16 @@ pub enum Ask {
         session: String,
         cwd: String,
     },
+    /// Opens a session for the home screen ahead of its first message, so its choices can be shown and set.
+    Prepare {
+        cwd: String,
+    },
+    /// Sets one of a session's options (`model`, `thinking`, `mode`).
+    Configure {
+        session: String,
+        config: String,
+        value: String,
+    },
     List,
     Prompt {
         session: String,
@@ -91,10 +101,23 @@ pub enum Incoming {
     Woken {
         session: String,
     },
-    /// A session was opened; a loaded one has replayed its history by now.
+    /// A session was opened; a loaded one has replayed its history by now. `state` holds its modes and options.
     Opened {
         session: String,
         cwd: String,
+        state: Value,
+    },
+    /// The session opened ahead for the home screen, or why it could not be.
+    Prepared {
+        cwd: String,
+        result: Result<(String, Value), String>,
+    },
+    /// An option was set, or why not; a set one comes with the session's options as they are now.
+    Configured {
+        session: String,
+        config: String,
+        value: String,
+        result: Result<Value, String>,
     },
     Failed(String),
     Ended {
@@ -288,10 +311,43 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                     Some(id) => Incoming::Opened {
                         session: id.to_owned(),
                         cwd,
+                        state: v,
                     },
                     None => Incoming::Failed("session/new gave no session id".into()),
                 },
                 Err(e) => Incoming::Failed(e.message),
+            }
+        }
+        Ask::Prepare { cwd } => {
+            let r = client
+                .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
+                .await;
+            let result = match r {
+                Ok(v) => match v["sessionId"].as_str() {
+                    Some(id) => Ok((id.to_owned(), v)),
+                    None => Err("session/new gave no session id".into()),
+                },
+                Err(e) => Err(e.message),
+            };
+            Incoming::Prepared { cwd, result }
+        }
+        Ask::Configure {
+            session,
+            config,
+            value,
+        } => {
+            let result = client
+                .request(
+                    method::SESSION_SET_CONFIG_OPTION,
+                    json!({ "sessionId": session, "configId": config, "value": value }),
+                )
+                .await
+                .map_err(|e| e.message);
+            Incoming::Configured {
+                session,
+                config,
+                value,
+                result,
             }
         }
         Ask::Load { session, cwd } => {
@@ -302,7 +358,11 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 )
                 .await;
             match r {
-                Ok(_) => Incoming::Opened { session, cwd },
+                Ok(v) => Incoming::Opened {
+                    session,
+                    cwd,
+                    state: v,
+                },
                 Err(e) => Incoming::Failed(e.message),
             }
         }

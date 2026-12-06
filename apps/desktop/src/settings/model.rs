@@ -72,6 +72,7 @@ pub fn enter(s: &mut Host) {
 
 fn set(s: &mut Host, id: String, value: String) {
     s.settings.model.loading = true;
+    s.choices.stale = true;
     let cwd = s.cwd.clone();
     super::call(
         s,

@@ -44,6 +44,9 @@ pub struct Host {
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
+    /// The composer's mode, model and thinking for the chat it sends to, and the session opened ahead on the home
+    /// screen.
+    pub choices: crate::choices::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -89,6 +92,7 @@ impl Host {
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
+            choices: crate::choices::State::default(),
             art: None,
             name: None,
             waker: None,
@@ -146,6 +150,7 @@ impl Host {
         self.pending.clear();
         self.permissions.clear();
         self.questions.clear();
+        self.choices.error = None;
     }
 
     /// Opens the panel, on the Files tab the first time, or closes it.
@@ -174,20 +179,36 @@ impl Host {
     }
 
     pub fn send(&mut self, text: String) {
+        // A mode or model just picked is set before the message that is to run with it.
+        if crate::choices::hold(self, &text) {
+            return;
+        }
         match self.session.clone() {
             Some(session) if !self.opening => {
                 self.fold.borrow_mut().user(&text, self.now_ms);
                 self.live = true;
                 self.ask(Ask::Prompt { session, text });
             }
-            _ => {
+            None if !self.opening => {
+                if let Some(session) = crate::choices::take_ahead(self) {
+                    // The session opened ahead for the home screen becomes this chat.
+                    self.fold = RefCell::new(Fold::new(&session));
+                    self.session = Some(session);
+                    self.ask(Ask::List);
+                    self.send(text);
+                    return;
+                }
                 self.queued = Some(text);
-                if !self.opening {
-                    self.opening = true;
+                self.opening = true;
+                // One on its way for this folder is waited for rather than opening a second.
+                if !crate::choices::coming(self) {
                     self.ask(Ask::New {
                         cwd: self.cwd.clone(),
                     });
                 }
+            }
+            _ => {
+                self.queued = Some(text);
             }
         }
     }
@@ -239,9 +260,14 @@ impl Host {
                     self.live = true;
                 }
             }
-            Incoming::Opened { session, cwd } => {
+            Incoming::Opened {
+                session,
+                cwd,
+                state,
+            } => {
                 self.opening = false;
                 self.cwd = cwd;
+                crate::choices::opened(self, &session, &state);
                 if self.session.as_deref() == Some(session.as_str()) {
                     // A loaded session: its history has been replayed.
                     self.fold.borrow_mut().end(Ended::Done, now);
@@ -277,6 +303,13 @@ impl Host {
                 self.refresh_changes();
             }
             Incoming::Settings(answer) => crate::settings::take(self, answer),
+            Incoming::Prepared { cwd, result } => crate::choices::prepared(self, cwd, result),
+            Incoming::Configured {
+                session,
+                config,
+                value,
+                result,
+            } => crate::choices::configured(self, session, config, value, result),
             Incoming::Changed => {
                 self.sidebar.error = None;
                 self.ask(Ask::List);
@@ -463,6 +496,12 @@ impl ComposerHost for Host {
     }
     fn composer_face_bare(&self) -> bool {
         session_view::dock::bare(self)
+    }
+    fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
+        crate::choices::toolbar(self, p)
+    }
+    fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
+        crate::choices::trouble(self, p)
     }
 }
 
