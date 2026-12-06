@@ -639,6 +639,7 @@ dependencies = [
  "chrono",
  "codezal-client",
  "codezal-protocol",
+ "opencode-code-view",
  "opencode-i18n",
  "opencode-kit",
  "rune",
@@ -2417,6 +2418,21 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opencode-code-view"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=f2f10e875705ced4ec9e62e9d5cbd1707217e29a#f2f10e875705ced4ec9e62e9d5cbd1707217e29a"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "serde_json",
+]
 
 [[package]]
 name = "opencode-i18n"

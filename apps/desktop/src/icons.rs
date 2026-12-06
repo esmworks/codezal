@@ -53,3 +53,48 @@ line_icon!(
 );
 
 line_icon!(CHECK, "check", r#"<path d="M20 6 9 17l-5-5"/>"#);
+
+line_icon!(X, "x", r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#);
+
+line_icon!(
+    BRANCH,
+    "git-branch",
+    r#"<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>"#
+);
+
+
+
+line_icon!(
+    PANEL,
+    "panel-right",
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>"#
+);
+
+
+line_icon!(
+    CHANGES,
+    "file-diff",
+    r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/>"#
+);
+
+line_icon!(
+    FILE,
+    "file-text",
+    r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#
+);
+
+line_icon!(
+    EXPAND,
+    "maximize-2",
+    r#"<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>"#
+);
+
+line_icon!(
+    COLLAPSE,
+    "minimize-2",
+    r#"<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>"#
+);
+
+
+
+

@@ -48,6 +48,9 @@ pub struct Host {
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
     pub name: Option<String>,
+    /// Wakes the window; the panel's threads call it when their answers are in.
+    pub waker: Option<rune::Waker>,
+    pub panel: crate::panel::Panel,
     pub pending: Vec<Pending>,
     permissions: HashMap<
         String,
@@ -85,6 +88,8 @@ impl Host {
             expanded: HashSet::new(),
             art: None,
             name: None,
+            waker: None,
+            panel: crate::panel::Panel::default(),
             pending: Vec::new(),
             permissions: HashMap::new(),
             questions: HashMap::new(),
@@ -137,6 +142,26 @@ impl Host {
         self.pending.clear();
         self.permissions.clear();
         self.questions.clear();
+    }
+
+    /// Opens the panel, on the Files tab the first time, or closes it.
+    pub fn toggle_panel(&mut self) {
+        if self.panel.open {
+            self.panel.open = false;
+            self.panel.full = false;
+            return;
+        }
+        self.panel.open = true;
+        if let Some(tab) = self.panel.active {
+            let wake = self.waker.clone();
+            self.panel.show(tab, &self.cwd, wake.as_ref());
+        }
+    }
+
+    /// Looks again at the folder's changes and files.
+    pub fn refresh_changes(&mut self) {
+        let wake = self.waker.clone();
+        self.panel.stale(&self.cwd, wake.as_ref());
     }
 
     /// Nothing is open or on its way: the window shows the home screen.
@@ -231,6 +256,8 @@ impl Host {
                     self.settled = true;
                 }
                 self.ask(Ask::List);
+                // The turn may have changed the folder's files.
+                self.refresh_changes();
             }
             Incoming::Sessions(list) => {
                 if let Some(id) = self.wanted.take() {

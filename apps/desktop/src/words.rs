@@ -117,3 +117,114 @@ pub fn ago(secs: i64) -> String {
     }
     format!("{}{month}", d / 30)
 }
+
+// The right panel.
+
+pub fn panel_toggle() -> String {
+    pick("Sağ panel (⌘G)", "Right panel (⌘G)").to_owned()
+}
+
+pub fn new_tab() -> &'static str {
+    pick("Yeni sekme", "New tab")
+}
+
+pub fn close_tab(tab: &str) -> String {
+    if tr() { format!("{tab} sekmesini kapat") } else { format!("Close {tab}") }
+}
+
+pub fn close_panel() -> &'static str {
+    pick("Paneli kapat", "Close panel")
+}
+
+pub fn full_screen() -> &'static str {
+    pick("Tam ekran", "Full screen")
+}
+
+pub fn shrink() -> &'static str {
+    pick("Küçült", "Shrink")
+}
+
+pub fn tab_changes() -> &'static str {
+    pick("Değişiklikler", "Changes")
+}
+
+pub fn tab_files() -> &'static str {
+    pick("Dosyalar", "Files")
+}
+
+pub fn loading() -> &'static str {
+    pick("Yükleniyor…", "Loading…")
+}
+
+pub fn not_git() -> &'static str {
+    pick("Bu klasör bir git deposu değil.", "This folder is not a git repository.")
+}
+
+pub fn clean() -> &'static str {
+    pick("Çalışma ağacı temiz.", "The working tree is clean.")
+}
+
+pub fn files_count(n: usize) -> String {
+    if tr() {
+        format!("{n} dosya")
+    } else if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
+pub fn refresh() -> &'static str {
+    pick("Yenile", "Refresh")
+}
+
+pub fn discard_all() -> &'static str {
+    pick("↺ Tümünü geri al", "↺ Discard all")
+}
+
+pub fn confirm_discard() -> &'static str {
+    pick("Geri alınsın mı? Bu geri alınamaz", "Discard? This can't be undone")
+}
+
+pub fn files() -> &'static str {
+    pick("Dosyalar", "Files")
+}
+
+pub fn search_files() -> &'static str {
+    pick("Dosya, klasör…", "File, folder…")
+}
+
+pub fn recent() -> &'static str {
+    pick("Son kullanılanlar", "Recent")
+}
+
+pub fn no_results() -> &'static str {
+    pick("Sonuç yok", "No results")
+}
+
+pub fn list_cut(n: usize) -> String {
+    if tr() { format!("Yalnız ilk {n} dosya listelendi.") } else { format!("Only the first {n} files are listed.") }
+}
+
+pub fn read_failed() -> &'static str {
+    pick(
+        "Dosya okunamadı. Silinmiş ya da taşınmış olabilir.",
+        "The file could not be read. It may have been deleted or moved.",
+    )
+}
+
+pub fn open_default() -> &'static str {
+    pick("Aç", "Open")
+}
+
+pub fn reveal() -> &'static str {
+    pick("Finder'da göster", "Show in Finder")
+}
+
+pub fn copy_path() -> &'static str {
+    pick("Yolu kopyala", "Copy path")
+}
+
+pub fn file_cut() -> String {
+    pick("Dosya kısaltıldı (512 KB).", "The file was cut short (512 KB).").to_owned()
+}

@@ -1,0 +1,351 @@
+//! The panel on the right of the chat: tabs that show what the agent is working on (the folder's changes and
+//! files, its background work, a terminal, a browser). ⌘G opens and closes it, its left edge sets its width, and
+//! the tabs open from its "+" menu or, while none is open, from the tiles that fill it.
+
+pub mod changes;
+pub mod files;
+mod git;
+mod work;
+
+use rune::{El, Icon, TextStyle, Tx, Waker, col, el, icon, row, text};
+use session_view::palette::Pal;
+
+use crate::host::Host;
+use crate::{icons, words};
+
+/// The width the panel opens at, and its narrowest.
+pub const WIDTH: f32 = 372.0;
+const MIN_W: f32 = 200.0;
+/// What the chat keeps beside a widened panel.
+const CHAT_MIN: f32 = 520.0;
+const HEAD_H: f32 = 40.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Changes,
+    Files,
+}
+
+impl Tab {
+    /// The tabs in the order the "+" menu offers them.
+    const ALL: [Tab; 2] = [Tab::Files, Tab::Changes];
+
+    fn label(self) -> String {
+        match self {
+            Tab::Changes => words::tab_changes().to_owned(),
+            Tab::Files => words::tab_files().to_owned(),
+        }
+    }
+
+    fn icon(self) -> &'static Icon {
+        match self {
+            Tab::Changes => &icons::CHANGES,
+            Tab::Files => &icons::FILE,
+        }
+    }
+
+    fn key(self) -> String {
+        match self {
+            Tab::Changes => "changes".into(),
+            Tab::Files => "files".into(),
+        }
+    }
+}
+
+pub struct Panel {
+    pub open: bool,
+    pub width: f32,
+    /// The panel takes the chat's place.
+    pub full: bool,
+    pub tabs: Vec<Tab>,
+    pub active: Option<Tab>,
+    /// The "+" menu is showing.
+    pub menu: bool,
+    pub changes: changes::Changes,
+    pub files: files::Files,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Panel {
+            open: false,
+            width: WIDTH,
+            full: false,
+            tabs: Vec::new(),
+            active: None,
+            menu: false,
+            changes: changes::Changes::default(),
+            files: files::Files::default(),
+        }
+    }
+}
+
+impl Panel {
+    /// Brings `tab` to the front, opening it (and the panel) when needed.
+    pub fn show(&mut self, tab: Tab, cwd: &str, wake: Option<&Waker>) {
+        self.open = true;
+        self.menu = false;
+        if !self.tabs.contains(&tab) {
+            self.tabs.push(tab);
+        }
+        self.active = Some(tab);
+        self.load(tab, cwd, wake);
+    }
+
+    /// Reads what `tab` shows anew: on opening it, and when the folder changes under it.
+    fn load(&mut self, tab: Tab, cwd: &str, wake: Option<&Waker>) {
+        match tab {
+            Tab::Changes => self.changes.refresh(cwd, wake),
+            Tab::Files => self.files.refresh(cwd, wake),
+        }
+    }
+
+    pub fn close_tab(&mut self, tab: Tab) {
+        let Some(i) = self.tabs.iter().position(|t| *t == tab) else { return };
+        self.tabs.remove(i);
+        if self.active == Some(tab) {
+            self.active = self.tabs.get(i.saturating_sub(1)).or(self.tabs.first()).copied();
+        }
+    }
+
+    /// The folder's changes may have moved: after the agent's turn, or when asked.
+    pub fn stale(&mut self, cwd: &str, wake: Option<&Waker>) {
+        if !self.open {
+            return;
+        }
+        for tab in self.tabs.clone() {
+            self.load(tab, cwd, wake);
+        }
+    }
+
+    /// Takes in what the panel's threads found, and follows the window to another folder; true when anything
+    /// changed.
+    pub fn poll(&mut self, cwd: &str, wake: Option<&Waker>) -> bool {
+        let mut changed = self.changes.poll(wake) | self.files.poll();
+        if self.open
+            && let Some(tab) = self.active
+        {
+            let shown = match tab {
+                Tab::Changes => self.changes.cwd.as_deref(),
+                Tab::Files => self.files.cwd.as_deref(),
+            };
+            if shown != Some(cwd) {
+                self.load(tab, cwd, wake);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn style(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+}
+
+fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon, label: &str) -> El {
+    el().key(key)
+        .size(28.0, 28.0)
+        .radius(7.0)
+        .center()
+        .hover(p.hover)
+        .label(label)
+        .child(icon(glyph, 14.0).color(p.muted))
+}
+
+fn tab_chip(p: &Pal, tab: Tab, active: bool) -> El {
+    let mut chip = row()
+        .key(format!("tab-{}", tab.key()))
+        .h(28.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(7.0)
+        .center_y()
+        .hover(p.hover)
+        .child(icon(tab.icon(), 13.0).color(if active { p.text } else { p.muted }))
+        .child(
+            text(tab.label())
+                .font(style(12.5, if active { 500.0 } else { 400.0 }))
+                .color(if active { p.text } else { p.muted })
+                .truncate(),
+        )
+        .child(
+            icon_button(p, format!("close-{}", tab.key()), &icons::X, &words::close_tab(&tab.label()))
+                .size(20.0, 20.0)
+                .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+                    s.panel.close_tab(tab);
+                    tx.instant();
+                }),
+        )
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+            s.panel.show(tab, &cwd, wake.as_ref());
+            tx.instant();
+        });
+    if active {
+        chip = chip.fill(p.layer1).shadow(1.0, 2.0, p.shadow);
+    }
+    chip
+}
+
+fn head(s: &Host, p: &Pal) -> El {
+    let mut tabs = row().key("panel-tabs").gap(4.0).grow(1.0).min_w(0.0).center_y();
+    for &tab in &s.panel.tabs {
+        tabs = tabs.child(tab_chip(p, tab, s.panel.active == Some(tab)));
+    }
+    tabs = tabs.child(
+        icon_button(p, "panel-new-tab", &icons::PLUS, words::new_tab()).on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.panel.menu = !s.panel.menu;
+            tx.instant();
+        }),
+    );
+    let (full_icon, full_label) = if s.panel.full {
+        (&icons::COLLAPSE, words::shrink())
+    } else {
+        (&icons::EXPAND, words::full_screen())
+    };
+    row()
+        .key("panel-head")
+        .w_full()
+        .h(HEAD_H)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted)
+        .child(tabs)
+        .child(
+            icon_button(p, "panel-full", full_icon, full_label).on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                s.panel.full = !s.panel.full;
+                tx.instant();
+            }),
+        )
+        .child(
+            icon_button(p, "panel-close", &icons::X, words::close_panel()).on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                s.panel.open = false;
+                s.panel.full = false;
+                tx.instant();
+            }),
+        )
+}
+
+/// The "+" menu: every tab, with a mark on those already open.
+fn menu(s: &Host, p: &Pal) -> El {
+    let mut list = col()
+        .key("panel-menu")
+        .w(210.0)
+        .py(4.0)
+        .radius(10.0)
+        .fill(p.layer1)
+        .border(1.0, p.border)
+        .shadow(4.0, 16.0, p.shadow);
+    for tab in Tab::ALL {
+        let open = s.panel.tabs.contains(&tab);
+        let mut item = row()
+            .key(format!("menu-{}", tab.key()))
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .gap(9.0)
+            .center_y()
+            .hover(p.hover)
+            .child(icon(tab.icon(), 14.0).color(p.muted))
+            .child(text(tab.label()).font(style(13.0, 400.0)).color(p.text).grow(1.0));
+        if open {
+            item = item.child(icon(&icons::CHECK, 13.0).color(p.muted));
+        }
+        list = list.child(item.on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+            s.panel.show(tab, &cwd, wake.as_ref());
+            tx.instant();
+        }));
+    }
+    list
+}
+
+/// With no tab open, the panel offers them as tiles.
+fn tiles(p: &Pal) -> El {
+    let mut grid = row().key("panel-tiles").gap(10.0).wrap().center();
+    for tab in Tab::ALL {
+        grid = grid.child(
+            col()
+                .key(format!("tile-{}", tab.key()))
+                .size(118.0, 104.0)
+                .gap(10.0)
+                .radius(12.0)
+                .center()
+                .fill(p.layer1)
+                .border(1.0, p.border_muted)
+                .hover(p.hover)
+                .child(icon(tab.icon(), 20.0).color(p.muted))
+                .child(text(tab.label()).font(style(13.0, 400.0)).color(p.text))
+                .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+                    let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+                    s.panel.show(tab, &cwd, wake.as_ref());
+                    tx.instant();
+                }),
+        );
+    }
+    el().key("panel-empty").w_full().grow(1.0).center().px(16.0).child(grid)
+}
+
+/// The panel's left edge, dragged to widen or narrow it; a double press gives it its first width back.
+fn edge() -> El {
+    el().key("panel-edge")
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .w(6.0)
+        .cursor(rune::Cursor::ResizeColumn)
+        .on_drag(|s: &mut Host, d: &mut rune::Drag, tx: &mut Tx| {
+            tx.instant();
+            match d.phase {
+                rune::Phase::Down => d.data = s.panel.width,
+                // Dragging left widens the panel.
+                rune::Phase::Move => s.panel.width = (d.data - d.dx).max(MIN_W).round(),
+                rune::Phase::Up if d.cancelled() => s.panel.width = d.data,
+                rune::Phase::Up => {}
+            }
+        })
+        .on_double_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.panel.width = WIDTH;
+            tx.instant();
+        })
+}
+
+/// The width the panel draws at in a window `room` points wide (beside the sidebar): its own, but never so wide
+/// the chat loses its room.
+pub fn width(s: &Host, room: f32) -> f32 {
+    s.panel.width.clamp(MIN_W, (room - CHAT_MIN).max(260.0))
+}
+
+pub fn view(s: &Host, p: &Pal, width: f32) -> El {
+    let body = match s.panel.active {
+        None => tiles(p),
+        Some(Tab::Changes) => changes::view(s, p),
+        Some(Tab::Files) => files::view(s, p, width),
+    };
+    let mut panel = col()
+        .key("panel")
+        .h_full()
+        .fill(p.bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
+        .child(head(s, p))
+        .child(el().key("panel-body").w_full().grow(1.0).min_h(0.0).child(body));
+    panel = if s.panel.full {
+        panel.grow(1.0)
+    } else {
+        panel.w(width).child(edge())
+    };
+    if s.panel.menu {
+        panel = panel.child(el().pin(None, Some(HEAD_H - 2.0), Some(8.0), None).child(menu(s, p)));
+    }
+    panel
+}
+
+/// The chat header's button that opens and closes the panel.
+pub fn toggle(p: &Pal, open: bool) -> El {
+    icon_button(p, "panel-toggle", &icons::PANEL, &words::panel_toggle())
+        .fill(if open { p.layer2 } else { rune::Color::TRANSPARENT })
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.toggle_panel();
+            tx.instant();
+        })
+}

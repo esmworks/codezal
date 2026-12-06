@@ -13,6 +13,7 @@ mod fold;
 mod home;
 mod host;
 mod icons;
+mod panel;
 mod sidebar;
 mod theme;
 mod tool;
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::Timelike;
-use rune::{App, AppSpec, Cx, El, KeyEvent, Tx, Waker, col, el, row};
+use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, col, el, row};
 use session_view::TimelineHost;
 use session_view::composer::dock as composer_dock;
 use session_view::palette::{Pal, pal};
@@ -97,6 +98,7 @@ fn replay(s: &mut Host, path: &str) {
 }
 
 fn setup(s: &mut Host, waker: Waker) {
+    s.waker = Some(waker.clone());
     s.view.setup(waker.clone(), rune::is_headless());
     theme::register();
     // The composer's words and the window's own come from the same locale.
@@ -118,7 +120,9 @@ fn setup(s: &mut Host, waker: Waker) {
 fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
     s.now_ms = host::now_ms();
-    let changed = s.drain();
+    let wake = s.waker.clone();
+    let cwd = s.cwd.clone();
+    let changed = s.drain() | s.panel.poll(&cwd, wake.as_ref());
     if changed {
         tx.instant();
     }
@@ -135,14 +139,24 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     } else {
         chat(s, p)
     };
-    row()
+    let main = main.child(
+        el().pin(None, Some(8.0), Some(10.0), None)
+            .child(panel::toggle(p, s.panel.open)),
+    );
+    let mut window = row()
         .key("window")
         .w_full()
         .h_full()
         .fill(p.bg_base)
-        .child(sidebar::view(s, p))
-        .child(main)
-        .children(session_view::overlays(s, p, cx))
+        .child(sidebar::view(s, p));
+    if !(s.panel.open && s.panel.full) {
+        window = window.child(main);
+    }
+    if s.panel.open {
+        let room = cx.window_size().0 - sidebar::WIDTH;
+        window = window.child(panel::view(s, p, panel::width(s, room)));
+    }
+    window.children(session_view::overlays(s, p, cx))
 }
 
 /// An open chat: its timeline above the composer.
@@ -168,8 +182,18 @@ fn chat(s: &Host, p: &Pal) -> El {
         .child(chat)
 }
 
-/// ⌘N starts a new chat wherever the focus is.
+/// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes.
 fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd && matches!(ev.key, Key::Command('g' | 'G')) {
+        if ev.mods.shift {
+            let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+            s.panel.show(panel::Tab::Changes, &cwd, wake.as_ref());
+        } else {
+            s.toggle_panel();
+        }
+        tx.instant();
+        return true;
+    }
     if ev.is_command('n') {
         s.new_session();
         tx.focus("composer", false);
