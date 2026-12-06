@@ -61,7 +61,7 @@ pub struct Background {
     /// The clock when the commands were last asked for, and whether the answer is still out.
     asked: Option<f64>,
     waiting: bool,
-    /// The open command's output: its id, how many bytes were read, and their end.
+    /// The open command's output: its id, the agent's byte count when it was read, and its end.
     output: Option<(String, u64, String)>,
     /// The open subagent's work, by its call.
     history: Option<(String, Vec<Step>)>,
@@ -289,11 +289,13 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if let Some(Open::Job(id)) = &b.open
         && let Some(job) = b.jobs.iter().find(|j| &j.id == id)
     {
+        // Read again when the agent counts more output than was read; the mark is its count, not the file's
+        // length, which runs ahead of it while the command writes.
         let read = b.output.as_ref().filter(|o| &o.0 == id).map(|o| o.1);
         if read != Some(job.bytes)
-            && let Some((len, out)) = tail(&job.path)
+            && let Some((_, out)) = tail(&job.path)
         {
-            b.output = Some((id.clone(), len, out));
+            b.output = Some((id.clone(), job.bytes, out));
             changed = true;
         }
     }

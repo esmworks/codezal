@@ -101,7 +101,21 @@ impl Changes {
     fn discard(&mut self, path: Option<String>, wake: Option<&Waker>) {
         let Some(cwd) = self.cwd.clone() else { return };
         self.confirm = None;
-        self.discarding = Some(Pending::spawn(wake, move || git::discard(&cwd, path.as_deref())));
+        // A renamed file goes back under its old name too.
+        let paths: Vec<String> = match path {
+            None => Vec::new(),
+            Some(p) => {
+                let old = self
+                    .doc
+                    .files()
+                    .iter()
+                    .find(|f| f.path() == p)
+                    .and_then(|f| f.old_path.clone())
+                    .filter(|o| *o != p);
+                std::iter::once(p).chain(old).collect()
+            }
+        };
+        self.discarding = Some(Pending::spawn(wake, move || git::discard(&cwd, &paths)));
     }
 
     fn totals(&self) -> (usize, usize) {

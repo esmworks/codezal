@@ -106,7 +106,7 @@ pub fn marks(cwd: &str) -> HashMap<String, char> {
 
 /// Puts `path` back as the last commit has it, or removes it when git never tracked it. `None` puts every change
 /// back and removes every untracked file.
-pub fn discard(cwd: &str, path: Option<&str>) -> Result<(), String> {
+pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
     let run = |args: &[&str]| -> Result<(), String> {
         let out = Command::new("git")
             .args(args)
@@ -119,20 +119,28 @@ pub fn discard(cwd: &str, path: Option<&str>) -> Result<(), String> {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
         }
     };
-    match path {
-        Some(p) => {
-            let tracked = git(cwd, &["ls-files", "--error-unmatch", "--", p]).is_some();
-            if tracked {
-                run(&["restore", "--staged", "--worktree", "--", p])
-            } else {
-                run(&["clean", "-f", "--", p])
-            }
-        }
-        None => {
-            run(&["reset", "--hard"])?;
-            run(&["clean", "-fd"])
-        }
+    // No paths is the whole folder, and only it: the panel lists what lies under the window's folder, so a
+    // folder inside a larger repository keeps the changes around it.
+    let all = [".".to_owned()];
+    let paths = if paths.is_empty() { &all[..] } else { paths };
+    let (tracked, untracked): (Vec<&str>, Vec<&str>) = paths.iter().map(String::as_str).partition(|p| {
+        *p == "."
+            || git(cwd, &["ls-files", "--error-unmatch", "--", p]).is_some()
+            || git(cwd, &["cat-file", "-e", &format!("HEAD:./{p}")]).is_some()
+    });
+    if !tracked.is_empty() {
+        // From HEAD, so a file only staged goes too, and a rename's old name comes back.
+        let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
+        args.extend(&tracked);
+        run(&args)?;
     }
+    let clean: Vec<&str> = if paths[0] == "." { vec!["."] } else { untracked };
+    if !clean.is_empty() {
+        let mut args = vec!["clean", "-fd", "--"];
+        args.extend(&clean);
+        run(&args)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -190,10 +198,41 @@ mod tests {
         assert_eq!(s.untracked, [("b.txt".to_owned(), "new\n".to_owned())]);
         assert_eq!(marks(d.path()).get("b.txt"), Some(&'?'));
 
-        discard(d.path(), Some("a.txt")).unwrap();
-        discard(d.path(), Some("b.txt")).unwrap();
+        discard(d.path(), &["a.txt".into()]).unwrap();
+        discard(d.path(), &["b.txt".into()]).unwrap();
         let s = scan(d.path());
         assert!(s.patch.is_empty() && s.untracked.is_empty());
+    }
+
+    #[test]
+    fn putting_all_back_in_a_subfolder_keeps_the_changes_around_it() {
+        let d = repo();
+        let root = Path::new(d.path());
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/c.txt"), "c\n").unwrap();
+        git(d.path(), &["add", "."]).unwrap();
+        git(d.path(), &["commit", "-qm", "sub"]).unwrap();
+        std::fs::write(root.join("a.txt"), "outside\n").unwrap();
+        std::fs::write(root.join("sub/c.txt"), "changed\n").unwrap();
+        std::fs::write(root.join("sub/new.txt"), "new\n").unwrap();
+        std::fs::write(root.join("sub/staged.txt"), "staged\n").unwrap();
+        git(d.path(), &["add", "sub/staged.txt"]).unwrap();
+
+        let sub = root.join("sub");
+        discard(sub.to_str().unwrap(), &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("sub/c.txt")).unwrap(), "c\n");
+        assert!(!root.join("sub/new.txt").exists() && !root.join("sub/staged.txt").exists());
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "outside\n");
+    }
+
+    #[test]
+    fn a_rename_is_put_back_under_both_names() {
+        let d = repo();
+        git(d.path(), &["mv", "a.txt", "moved.txt"]).unwrap();
+        discard(d.path(), &["moved.txt".into(), "a.txt".into()]).unwrap();
+        let root = Path::new(d.path());
+        assert!(root.join("a.txt").exists() && !root.join("moved.txt").exists());
+        assert!(scan(d.path()).patch.is_empty());
     }
 
     #[test]
