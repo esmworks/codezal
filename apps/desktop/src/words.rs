@@ -331,3 +331,27 @@ pub fn alarm_in(secs: f64) -> String {
         format!("Wake-up in {}", duration(secs))
     }
 }
+
+pub fn tab_terminal() -> &'static str {
+    "Terminal"
+}
+
+pub fn terminal(n: u32) -> String {
+    format!("Terminal {n}")
+}
+
+pub fn clear() -> &'static str {
+    pick("Temizle", "Clear")
+}
+
+pub fn restart() -> &'static str {
+    pick("Yeniden başlat", "Restart")
+}
+
+pub fn shell_exited() -> &'static str {
+    pick("Kabuk kapandı. Yeniden başlatmak için bir tuşa basın.", "The shell exited. Press a key to start it again.")
+}
+
+pub fn shell_failed() -> &'static str {
+    pick("Kabuk başlatılamadı", "The shell could not start")
+}

@@ -155,7 +155,17 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         let room = cx.window_size().0 - sidebar::WIDTH;
         window = window.child(panel::view(s, p, panel::width(s, room)));
     }
-    window.children(session_view::overlays(s, p, cx))
+    window
+        // A paste while a terminal has the keyboard goes to its shell.
+        .on_paste(|s: &mut Host, text: &str, tx: &mut Tx| {
+            if let Some(panel::Tab::Terminal(id)) = s.panel.active
+                && let Some(t) = s.panel.terms.iter_mut().find(|t| t.id == id && t.focused)
+            {
+                t.paste(text);
+                tx.instant();
+            }
+        })
+        .children(session_view::overlays(s, p, cx))
 }
 
 /// An open chat: its timeline above the composer.
@@ -202,7 +212,8 @@ fn chat(s: &Host, p: &Pal) -> El {
         .child(el().w_full().grow(1.0).min_h(0.0).center().child(chat))
 }
 
-/// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes.
+/// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes,
+/// ⌘J a terminal.
 fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd && matches!(ev.key, Key::Command('g' | 'G')) {
         if ev.mods.shift {
@@ -211,6 +222,11 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         } else {
             s.toggle_panel();
         }
+        tx.instant();
+        return true;
+    }
+    if ev.is_command('j') {
+        panel::toggle_terminal(s, tx);
         tx.instant();
         return true;
     }

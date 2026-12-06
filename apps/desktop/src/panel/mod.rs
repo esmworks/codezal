@@ -6,6 +6,7 @@ pub mod background;
 pub mod changes;
 pub mod files;
 mod git;
+pub mod terminal;
 mod work;
 
 use rune::{El, Icon, TextStyle, Tx, Waker, col, el, icon, row, text};
@@ -26,17 +27,21 @@ pub enum Tab {
     Changes,
     Files,
     Background,
+    /// A terminal by its number; 0 asks for a new one.
+    Terminal(u32),
 }
 
 impl Tab {
     /// The tabs in the order the "+" menu offers them.
-    const ALL: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::Background];
+    const ALL: [Tab; 4] = [Tab::Terminal(0), Tab::Files, Tab::Changes, Tab::Background];
 
     fn label(self) -> String {
         match self {
             Tab::Changes => words::tab_changes().to_owned(),
             Tab::Files => words::tab_files().to_owned(),
             Tab::Background => words::tab_background().to_owned(),
+            Tab::Terminal(0) => words::tab_terminal().to_owned(),
+            Tab::Terminal(n) => words::terminal(n),
         }
     }
 
@@ -45,6 +50,7 @@ impl Tab {
             Tab::Changes => &icons::CHANGES,
             Tab::Files => &icons::FILE,
             Tab::Background => &icons::LIST,
+            Tab::Terminal(_) => &icons::TERMINAL,
         }
     }
 
@@ -53,6 +59,8 @@ impl Tab {
             Tab::Changes => "changes".into(),
             Tab::Files => "files".into(),
             Tab::Background => "background".into(),
+            Tab::Terminal(0) => "terminal".into(),
+            Tab::Terminal(n) => format!("terminal-{n}"),
         }
     }
 }
@@ -69,6 +77,9 @@ pub struct Panel {
     pub changes: changes::Changes,
     pub files: files::Files,
     pub background: background::Background,
+    pub terms: Vec<terminal::Term>,
+    /// The number the next terminal takes.
+    next_term: u32,
 }
 
 impl Default for Panel {
@@ -83,6 +94,8 @@ impl Default for Panel {
             changes: changes::Changes::default(),
             files: files::Files::default(),
             background: background::Background::default(),
+            terms: Vec::new(),
+            next_term: 1,
         }
     }
 }
@@ -92,6 +105,15 @@ impl Panel {
     pub fn show(&mut self, tab: Tab, cwd: &str, wake: Option<&Waker>) {
         self.open = true;
         self.menu = false;
+        let tab = match tab {
+            Tab::Terminal(0) => {
+                let id = self.next_term;
+                self.next_term += 1;
+                self.terms.push(terminal::Term::start(id, cwd, terminal::view::FIRST_SIZE, wake));
+                Tab::Terminal(id)
+            }
+            t => t,
+        };
         if !self.tabs.contains(&tab) {
             self.tabs.push(tab);
         }
@@ -106,12 +128,18 @@ impl Panel {
             Tab::Files => self.files.refresh(cwd, wake),
             // The tab's own tick asks the agent; a load only makes it ask now.
             Tab::Background => self.background.ask_now(),
+            // A terminal keeps the folder it started in, and its shell.
+            Tab::Terminal(_) => {}
         }
     }
 
     pub fn close_tab(&mut self, tab: Tab) {
         let Some(i) = self.tabs.iter().position(|t| *t == tab) else { return };
         self.tabs.remove(i);
+        if let Tab::Terminal(id) = tab {
+            // Its shell, and what runs in it, ends with the tab.
+            self.terms.retain(|t| t.id != id);
+        }
         if self.active == Some(tab) {
             self.active = self.tabs.get(i.saturating_sub(1)).or(self.tabs.first()).copied();
         }
@@ -131,13 +159,18 @@ impl Panel {
     /// changed.
     pub fn poll(&mut self, cwd: &str, wake: Option<&Waker>) -> bool {
         let mut changed = self.changes.poll(wake) | self.files.poll();
+        for t in &self.terms {
+            if let Ok(sh) = &t.shell {
+                changed |= sh.take_dirty();
+            }
+        }
         if self.open
             && let Some(tab) = self.active
         {
             let shown = match tab {
                 Tab::Changes => self.changes.cwd.as_deref(),
                 Tab::Files => self.files.cwd.as_deref(),
-                Tab::Background => Some(cwd),
+                Tab::Background | Tab::Terminal(_) => Some(cwd),
             };
             if shown != Some(cwd) {
                 self.load(tab, cwd, wake);
@@ -146,6 +179,30 @@ impl Panel {
         }
         changed
     }
+}
+
+/// A terminal brought to the front takes the keyboard.
+pub fn focus_terminal(s: &Host, tx: &mut Tx) {
+    if s.panel.open
+        && let Some(Tab::Terminal(id)) = s.panel.active
+    {
+        tx.focus(format!("term-{id}"), false);
+    }
+}
+
+/// ⌘J: a terminal to type into: the open one, the last one, or a new one; again on a shown terminal, the panel
+/// closes.
+pub fn toggle_terminal(s: &mut Host, tx: &mut Tx) {
+    let p = &mut s.panel;
+    if p.open && matches!(p.active, Some(Tab::Terminal(_))) {
+        p.open = false;
+        p.full = false;
+        return;
+    }
+    let tab = p.terms.last().map_or(Tab::Terminal(0), |t| Tab::Terminal(t.id));
+    let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+    s.panel.show(tab, &cwd, wake.as_ref());
+    focus_terminal(s, tx);
 }
 
 fn style(size: f32, weight: f32) -> TextStyle {
@@ -202,6 +259,7 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
             s.panel.show(tab, &cwd, wake.as_ref());
+            focus_terminal(s, tx);
             tx.instant();
         });
     if active {
@@ -262,7 +320,7 @@ fn menu(s: &Host, p: &Pal) -> El {
         .border(1.0, p.border)
         .shadow(4.0, 16.0, p.shadow);
     for tab in Tab::ALL {
-        let open = s.panel.tabs.contains(&tab);
+        let open = s.panel.tabs.contains(&tab) && tab != Tab::Terminal(0);
         let mut item = row()
             .key(format!("menu-{}", tab.key()))
             .w_full()
@@ -279,6 +337,7 @@ fn menu(s: &Host, p: &Pal) -> El {
         list = list.child(item.on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
             s.panel.show(tab, &cwd, wake.as_ref());
+            focus_terminal(s, tx);
             tx.instant();
         }));
     }
@@ -304,6 +363,7 @@ fn tiles(p: &Pal) -> El {
                 .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
                     let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
                     s.panel.show(tab, &cwd, wake.as_ref());
+                    focus_terminal(s, tx);
                     tx.instant();
                 }),
         );
@@ -345,6 +405,7 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         Some(Tab::Changes) => changes::view(s, p),
         Some(Tab::Files) => files::view(s, p, width),
         Some(Tab::Background) => background::view(s, p),
+        Some(Tab::Terminal(id)) => terminal::view::view(s, p, id),
     };
     let mut panel = col()
         .key("panel")
