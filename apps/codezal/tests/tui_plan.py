@@ -145,6 +145,8 @@ ENTER, SHIFT_TAB = "\r", "\x1b[Z"
 
 pump(1.5)
 mark = len(out)
+# Full access, auto, ask, plan: three presses from full access.
+send(SHIFT_TAB, 0.5)
 send(SHIFT_TAB, 0.5)
 send(SHIFT_TAB, 0.5)
 check("Shift+Tab goes on to plan mode", wait_for("mode: plan", mark))

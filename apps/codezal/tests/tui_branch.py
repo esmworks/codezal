@@ -138,9 +138,13 @@ pump(1.5)
 mark = len(out)
 send("first" + ENTER)
 check("the first turn ran", wait_for("echo first", mark))
+# The answer is drawn a moment before its turn ends, and a message sent while a turn runs steers it instead of
+# starting the next; a slow runner showed that gap.
+pump(1.5)
 mark = len(out)
 send("second" + ENTER)
 check("the second turn ran", wait_for("echo second", mark))
+pump(1.5)
 
 mark = len(out)
 send("/branch" + ENTER)
@@ -153,6 +157,7 @@ send(ESC)  # clears the message put back in the input
 mark = len(out)
 send("third" + ENTER)
 check("the branch answers", wait_for("echo third", mark))
+pump(1.5)
 
 mark = len(out)
 send("/branches" + ENTER)
