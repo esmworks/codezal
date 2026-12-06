@@ -29,6 +29,7 @@ mkdirSync(join(out, "bin"), { recursive: true });
 copyFileSync(binary, join(out, file));
 chmodSync(join(out, file), 0o755);
 copyFileSync(join(here, "..", "codezal", "LICENSE"), join(out, "LICENSE"));
+copyFileSync(join(here, "..", "codezal", "NOTICE"), join(out, "NOTICE"));
 writeFileSync(
   join(out, "README.md"),
   `# ${name}\n\nThe codezal binary for ${os} ${cpu}. Install \`@esmworks/codezal\` instead; it picks this package.\n`,
@@ -42,7 +43,7 @@ const pkg = {
   repository: main.repository,
   os: [os],
   cpu: [cpu],
-  files: [file],
+  files: [file, "NOTICE"],
   preferUnplugged: true,
 };
 writeFileSync(join(out, "package.json"), JSON.stringify(pkg, null, 2) + "\n");

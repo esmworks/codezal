@@ -1,0 +1,17 @@
+Codezal
+Copyright 2026 Esmworks
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The name "Codezal" and the Codezal logo are trademarks of Esmworks and are not
+licensed under the Apache License. Forks and redistributions must use a different
+name and logo.
+
+--------------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------------
+
+Lucide (https://lucide.dev)
+  Icon geometry in apps/desktop/src/icons.rs.
+  Copyright (c) Cole Bemis 2013-2022 (Feather, MIT) and Lucide Contributors 2022.
+  ISC License; the license notice is kept in that file.

@@ -3,7 +3,7 @@
 [![Written in Rust](https://img.shields.io/badge/written_in-Rust-B7410E?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![npm](https://img.shields.io/npm/v/@esmworks/codezal?logo=npm&label=npm)](https://www.npmjs.com/package/@esmworks/codezal)
 [![CI](https://github.com/esmworks/codezal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/esmworks/codezal/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 A coding agent for the terminal, **written in Rust**. It runs on your machine, works with the model provider you
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
@@ -684,9 +684,9 @@ system, once `rustup target add x86_64-pc-windows-msvc` has added that target. T
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Trademark
 
-The name "Codezal" and the Codezal logo are trademarks of Esmworks and are not licensed under the MIT License.
+The name "Codezal" and the Codezal logo are trademarks of Esmworks and are not licensed under the Apache License.
 Forks and redistributions must use a different name and logo.
