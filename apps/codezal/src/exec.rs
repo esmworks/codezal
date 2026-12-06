@@ -56,9 +56,13 @@ pub async fn run(o: Options) -> Result<()> {
                 .request(method::SESSION_LIST, json!({ "cwd": cwd }))
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            // An archived session was put away; going on means the newest one still in use.
             let newest = list["sessions"]
                 .as_array()
-                .and_then(|s| s.first())
+                .and_then(|s| {
+                    s.iter()
+                        .find(|s| s.pointer("/_meta/codezal/archived") != Some(&json!(true)))
+                })
                 .and_then(|s| s["sessionId"].as_str())
                 .map(str::to_string);
             match newest {

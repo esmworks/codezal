@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::{header, valid_id, write_private, Header, Record};
+use crate::{header, tmp_path, valid_id, write_private, Header, Record};
 
 /// Not a `.jsonl` name, so it is never taken for a session.
 const FILE: &str = ".summaries.json";
@@ -134,8 +134,7 @@ fn write(dir: &Path, entries: &BTreeMap<String, Entry>) {
         version: VERSION,
         entries,
     };
-    // Each process writes its own temporary file, so two lists at once do not write into one.
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+    let tmp = tmp_path(dir, FILE);
     let written = serde_json::to_vec(&cache)
         .map_err(anyhow::Error::from)
         .and_then(|b| write_private(&tmp, &dir.join(FILE), &b));

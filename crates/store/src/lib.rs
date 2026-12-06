@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -106,6 +107,8 @@ pub struct Store {
     /// The meta records of sessions started and not yet written, by id. The first record a session writes puts its
     /// meta record before it.
     unsaved: Arc<Mutex<HashMap<String, Record>>>,
+    /// Held while the archive marks are read and written again, so two changes at once both stay.
+    marks: Arc<Mutex<()>>,
 }
 
 /// The user's home folder: `HOME` when it is set (as on Unix, and in Git for Windows' bash), else the profile
@@ -154,6 +157,7 @@ impl Store {
         Ok(Store {
             dir,
             unsaved: Default::default(),
+            marks: Default::default(),
         })
     }
 
@@ -255,23 +259,26 @@ impl Store {
         let mut unsaved = self.unsaved();
         let Some(meta) = unsaved.remove(id) else {
             drop(unsaved);
-            return self.append_lines(id, records);
+            return self.append_lines(id, records, false);
         };
-        let r = self.append_lines(id, std::iter::once(&meta).chain(records));
+        let r = self.append_lines(id, std::iter::once(&meta).chain(records), true);
         if r.is_err() {
             unsaved.insert(id.into(), meta);
         }
         r
     }
 
+    /// Appends to the file, made only for a session's first records: a record for one deleted, or closed before
+    /// it was written, must not leave a file without a meta record that no list shows and nothing can delete.
     fn append_lines<'a>(
         &self,
         id: &str,
         records: impl IntoIterator<Item = &'a Record>,
+        first: bool,
     ) -> Result<()> {
         let path = self.path(id)?;
         let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
+        opts.create(first).append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -418,6 +425,7 @@ impl Store {
         if !self.path(id)?.exists() {
             bail!("no session {id}");
         }
+        let _marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
         archive::set(&self.dir, id, archived)
     }
 
@@ -462,9 +470,7 @@ impl Store {
             serde_json::to_writer(&mut buf, &r)?;
             buf.push(b'\n');
         }
-        // A dot name ending in `.tmp` is not taken for a session by `list`.
-        let tmp = self.dir.join(format!(".{id}.jsonl.tmp"));
-        write_private(&tmp, &path, &buf)
+        write_private(&tmp_path(&self.dir, &format!("{id}.jsonl")), &path, &buf)
     }
 
     /// Reads only the meta and title records of one file, not its history.
@@ -515,7 +521,10 @@ impl Store {
                 let _ = fs::remove_file(self.dir.join(format!("{child}.jsonl")));
             }
         }
-        if let Err(e) = archive::set(&self.dir, id, false) {
+        let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        let cleared = archive::set(&self.dir, id, false);
+        drop(marks);
+        if let Err(e) = cleared {
             tracing::warn!("session {id}: cannot clear its archive mark: {e:#}");
         }
         Ok(deleted)
@@ -552,6 +561,14 @@ fn header(file: File) -> Header {
         }
     }
     h
+}
+
+/// A name in `dir` to write `name` anew under, its own for every write, so two writes at once, in this process or
+/// another, never share one. A dot name ending in `.tmp` is never taken for a session.
+fn tmp_path(dir: &Path, name: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()))
 }
 
 /// Writes `bytes` to `path` readable by the user alone, through `tmp` renamed into place, so a crash leaves the
@@ -797,6 +814,9 @@ mod tests {
         store.create("t", Path::new("/w"), None, None).unwrap();
         store.discard_unsaved("t");
         assert!(!store.exists("t"));
+        // A record that comes after, from a turn the close did not stop in time, makes no file without a meta record.
+        assert!(store.append_items("t", &[Item::user_text("late")]).is_err());
+        assert!(!file(&store, "t").exists());
         store.create("u", Path::new("/w"), None, None).unwrap();
         assert!(store.delete("u").unwrap());
         assert!(!store.exists("u"));
@@ -888,6 +908,16 @@ mod tests {
         }
         fs::remove_file(&cache).unwrap();
         assert_eq!(store.list(None).unwrap(), after);
+        // A file that has not changed is not read again: one that cannot be read is still listed from the cache.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let b = file(&store, "b");
+            fs::set_permissions(&b, fs::Permissions::from_mode(0o000)).unwrap();
+            let listed = store.list(None).unwrap();
+            fs::set_permissions(&b, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(listed, after);
+        }
         // A cache entry that says a file has history it no longer has is not believed.
         store.rewrite("a", &[]).unwrap();
         assert!(!store.list(None).unwrap().iter().any(|s| s.id == "a"));
@@ -931,6 +961,21 @@ mod tests {
             "a new session under an old id starts unarchived"
         );
         assert!(store.set_archived("nope", true).is_err());
+
+        // Many marks set at once all stay.
+        let ids: Vec<String> = (0..16).map(|i| format!("m{i}")).collect();
+        for id in &ids {
+            store.create(id, Path::new("/w"), None, None).unwrap();
+            store.append_items(id, &[Item::user_text("m")]).unwrap();
+        }
+        std::thread::scope(|scope| {
+            for id in &ids {
+                let store = store.clone();
+                scope.spawn(move || store.set_archived(id, true).unwrap());
+            }
+        });
+        let marked = archived(&store);
+        assert!(ids.iter().all(|id| marked.contains(id)), "{marked:?}");
         // One started and not written yet cannot be archived: it is not listed to be.
         store.create("c", Path::new("/w"), None, None).unwrap();
         assert!(store.set_archived("c", true).is_err());

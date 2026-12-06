@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::write_private;
+use crate::{tmp_path, write_private};
 
 /// Not a `.jsonl` name, so it is never taken for a session.
 const FILE: &str = "archived.json";
@@ -26,7 +26,7 @@ pub(crate) fn read(dir: &Path) -> BTreeSet<String> {
     })
 }
 
-/// Marks session `id` archived, or takes the mark off.
+/// Marks session `id` archived, or takes the mark off. The caller holds the store's lock on the marks.
 pub(crate) fn set(dir: &Path, id: &str, archived: bool) -> Result<()> {
     let mut ids = read(dir);
     let changed = if archived {
@@ -37,6 +37,9 @@ pub(crate) fn set(dir: &Path, id: &str, archived: bool) -> Result<()> {
     if !changed {
         return Ok(());
     }
-    let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
-    write_private(&tmp, &dir.join(FILE), &serde_json::to_vec(&ids)?)
+    write_private(
+        &tmp_path(dir, FILE),
+        &dir.join(FILE),
+        &serde_json::to_vec(&ids)?,
+    )
 }

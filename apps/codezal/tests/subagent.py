@@ -323,7 +323,7 @@ stopped = next(r["results"][-5:] for r in REQUESTS if not r["child"] and r["user
                any("too late" in x or "cancelled" in x for x in r["results"][-5:]))
 check(all(x.startswith("The subagent was cancelled.") for x in stopped[:4]), f"the running ones ended: {stopped[:4]}")
 check(stopped[4] == "The tool call was cancelled by the user before it ran.", f"the waiting one: {stopped[4]!r}")
-saved = [f for f in os.listdir(os.path.join(home, "sessions")) if not f.startswith(branch)]
+saved = [f for f in os.listdir(os.path.join(home, "sessions")) if f.endswith(".jsonl") and not f.startswith(branch)]
 check(len(saved) == 9, "subagent sessions were not saved")
 # A subagent that would search for ever is told its limit, and on its last call to answer with what it has.
 loop = [r for r in REQUESTS if r["child"] and r["first"] == "LOOPCHILD"]
