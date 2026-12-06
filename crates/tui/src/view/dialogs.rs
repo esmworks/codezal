@@ -95,7 +95,7 @@ pub(super) fn draw_picker(
     stack: &[crate::picker::Screen],
     rows_drawn: &std::cell::Cell<usize>,
 ) {
-    use crate::picker::{Kind, Line as L};
+    use crate::picker::{Kind, Line as L, Listing};
     let Some(s) = stack.last() else {
         return;
     };
@@ -167,8 +167,18 @@ pub(super) fn draw_picker(
             "loading…".into()
         } else if !s.query.is_empty() {
             "nothing matches".into()
-        } else if s.kind == (Kind::Sessions { all: false }) {
+        } else if s.kind
+            == (Kind::Sessions {
+                list: Listing::Folder,
+            })
+        {
             "no sessions in this folder · Tab lists all folders".into()
+        } else if s.kind
+            == (Kind::Sessions {
+                list: Listing::Archived,
+            })
+        {
+            "nothing archived · Ctrl+A in the other lists archives a session".into()
         } else if s.kind == Kind::Model {
             "no models listed · type a model id and press Enter".into()
         } else if s.kind == Kind::Rewind {

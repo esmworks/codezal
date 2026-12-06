@@ -198,7 +198,9 @@ impl App {
                     self.info("new session");
                 }
             }
-            "/sessions" | "/resume" if arg.is_empty() => self.open_sessions(false),
+            "/sessions" | "/resume" if arg.is_empty() => {
+                self.open_sessions(crate::picker::Listing::Folder)
+            }
             "/rewind" => self.open_rewind(),
             "/redo" => self.redo(),
             "/branch" => self.open_branch(),

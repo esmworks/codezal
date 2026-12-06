@@ -18,9 +18,9 @@ pub enum Kind {
     Agents,
     /// The commands the session runs in the background, to see one's output or stop it.
     Jobs,
-    /// Sessions of this folder, or of every folder.
+    /// Stored sessions: of this folder, of every folder, or the archived ones.
     Sessions {
-        all: bool,
+        list: Listing,
     },
     Providers,
     /// The API key of `Screen::provider`.
@@ -37,6 +37,35 @@ pub enum Kind {
     Branch,
     /// The sessions branched from the same conversation as this one, to switch to one.
     Branches,
+}
+
+/// Which sessions the session picker lists; Tab goes on to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Listing {
+    /// Of this folder, unarchived.
+    Folder,
+    /// Of every folder, unarchived.
+    All,
+    /// The archived ones, of every folder.
+    Archived,
+}
+
+impl Listing {
+    pub fn next(self) -> Listing {
+        match self {
+            Listing::Folder => Listing::All,
+            Listing::All => Listing::Archived,
+            Listing::Archived => Listing::Folder,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Listing::Folder => "Sessions · this folder",
+            Listing::All => "Sessions · all folders",
+            Listing::Archived => "Sessions · archived",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +121,9 @@ pub enum Action {
     Back,
     Pick(String),
     Delete(String),
-    /// Tab: switch what is listed (this folder or all of them).
+    /// Ctrl+A on a session: into the archive, or back out of it in the archived list.
+    Archive(String),
+    /// Tab: switch what is listed (this folder, all of them, the archived sessions).
     Toggle,
     /// Tab in the model list: on to the providers.
     Providers,
@@ -284,6 +315,11 @@ impl Screen {
             }
             KeyCode::Tab if matches!(self.kind, Kind::Sessions { .. }) => return Action::Toggle,
             KeyCode::Tab if self.kind == Kind::Model => return Action::Providers,
+            KeyCode::Char('a') if ctrl && matches!(self.kind, Kind::Sessions { .. }) => {
+                if let Some(r) = self.selected_row() {
+                    return Action::Archive(r.id.clone());
+                }
+            }
             KeyCode::Char('k') if ctrl && self.kind == Kind::Providers => {
                 if let Some(r) = self.selected_row() {
                     return Action::NewKey(r.id.clone());
@@ -370,9 +406,18 @@ impl Screen {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }
             Kind::Key => "Enter check and save · Ctrl+U clear · Esc back".into(),
-            Kind::Sessions { all } => format!(
-                "↑↓ choose · Enter open · Ctrl+D delete · Tab {} · Esc back",
-                if all { "this folder" } else { "all folders" }
+            Kind::Sessions { list } => format!(
+                "↑↓ choose · Enter open · Ctrl+A {} · Ctrl+D delete · Tab {} · Esc back",
+                if list == Listing::Archived {
+                    "take out"
+                } else {
+                    "archive"
+                },
+                match list.next() {
+                    Listing::Folder => "this folder",
+                    Listing::All => "all folders",
+                    Listing::Archived => "archived",
+                }
             ),
             Kind::Rewind => "↑↓ choose · Enter go back to it · Esc back".into(),
             Kind::RewindHow { .. } => "↑↓ choose · Enter go back · Esc back".into(),
@@ -427,7 +472,12 @@ mod tests {
     }
 
     fn sessions() -> Screen {
-        let mut s = Screen::new(Kind::Sessions { all: false }, "Sessions");
+        let mut s = Screen::new(
+            Kind::Sessions {
+                list: Listing::Folder,
+            },
+            "Sessions",
+        );
         s.set_rows(vec![
             row("alpha", "Today", false),
             row("beta", "Today", true),
@@ -480,6 +530,31 @@ mod tests {
         s.key(key(KeyCode::Down), 5);
         assert_eq!(s.key(ctrl_d, 5), Action::None);
         assert_eq!(s.key(ctrl_d, 5), Action::Delete("gamma".into()));
+    }
+
+    #[test]
+    fn ctrl_a_archives_the_chosen_session_even_the_open_one_and_tab_goes_round_the_lists() {
+        let mut s = sessions();
+        let ctrl_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(s.key(ctrl_a, 5), Action::Archive("beta".into()));
+        assert_eq!(s.key(key(KeyCode::Tab), 5), Action::Toggle);
+        let order: Vec<Listing> = std::iter::successors(Some(Listing::Folder), |l| Some(l.next()))
+            .take(4)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                Listing::Folder,
+                Listing::All,
+                Listing::Archived,
+                Listing::Folder
+            ]
+        );
+        assert!(s.hints().contains("Ctrl+A archive"));
+        s.kind = Kind::Sessions {
+            list: Listing::Archived,
+        };
+        assert!(s.hints().contains("Ctrl+A take out"));
     }
 
     #[test]

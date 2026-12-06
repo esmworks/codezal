@@ -126,9 +126,11 @@ enum Done {
         /// The session left, to go back to if this one did not open.
         back: Option<Previous>,
     },
-    /// Sessions for the picker: of every folder, or of this one.
-    Listed(bool, Result<Value, RpcError>),
+    /// Sessions for the picker, for the list it asked for.
+    Listed(crate::picker::Listing, Result<Value, RpcError>),
     Deleted(String, Result<Value, RpcError>),
+    /// A session put in the archive or taken out, which leaves the list it was in either way.
+    Archived(String, Result<Value, RpcError>),
     /// Models of the connected providers, or of the one named.
     Models(Option<String>, Result<Value, RpcError>),
     Providers(Result<Value, RpcError>),
@@ -933,13 +935,13 @@ impl App {
                     }
                 }
             }
-            Done::Listed(all, r) => {
-                let rows = r.as_ref().ok().map(|v| self.session_rows(v, all));
+            Done::Listed(list, r) => {
+                let rows = r.as_ref().ok().map(|v| self.session_rows(v, list));
                 // The answer is for the picker on screen only if it still lists the same sessions.
                 let Some(top) = self
                     .picker
                     .last_mut()
-                    .filter(|t| t.kind == crate::picker::Kind::Sessions { all })
+                    .filter(|t| t.kind == crate::picker::Kind::Sessions { list })
                 else {
                     return;
                 };
@@ -952,7 +954,7 @@ impl App {
                     (None, Ok(_)) => top.loading = false,
                 }
             }
-            Done::Deleted(id, r) => {
+            Done::Deleted(id, r) | Done::Archived(id, r) => {
                 let top = self
                     .picker
                     .last_mut()

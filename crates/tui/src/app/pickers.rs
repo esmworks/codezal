@@ -425,38 +425,44 @@ impl App {
             .collect()
     }
 
-    /// Opens the session picker, or switches the open one between this folder and all of them.
-    pub(super) fn open_sessions(&mut self, all: bool) {
-        let kind = crate::picker::Kind::Sessions { all };
-        let title = if all {
-            "Sessions · all folders"
-        } else {
-            "Sessions · this folder"
-        };
-        let screen = crate::picker::Screen::new(kind, title);
+    /// Opens the session picker, or switches the open one to another list: this folder's sessions, every
+    /// folder's, or the archived ones.
+    pub(super) fn open_sessions(&mut self, list: crate::picker::Listing) {
+        let kind = crate::picker::Kind::Sessions { list };
+        let screen = crate::picker::Screen::new(kind, list.title());
         match self.picker.last_mut() {
             Some(top) if matches!(top.kind, crate::picker::Kind::Sessions { .. }) => *top = screen,
             _ => self.picker.push(screen),
         }
         let (client, tx) = (self.client.clone(), self.done_tx.clone());
-        let params = if all {
-            json!({})
-        } else {
+        let params = if list == crate::picker::Listing::Folder {
             json!({"cwd": self.cwd})
+        } else {
+            json!({})
         };
         tokio::spawn(async move {
             let r = client.request(method::SESSION_LIST, params).await;
-            let _ = tx.send(Done::Listed(all, r));
+            let _ = tx.send(Done::Listed(list, r));
         });
     }
 
-    pub(super) fn session_rows(&self, v: &Value, all: bool) -> Vec<crate::picker::Row> {
+    pub(super) fn session_rows(
+        &self,
+        v: &Value,
+        list: crate::picker::Listing,
+    ) -> Vec<crate::picker::Row> {
         let now = chrono::Local::now();
+        let archived_list = list == crate::picker::Listing::Archived;
+        let all = list != crate::picker::Listing::Folder;
         v["sessions"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
+            .filter(|s| {
+                let archived = s.pointer("/_meta/codezal/archived") == Some(&Value::Bool(true));
+                archived == archived_list
+            })
             .filter_map(|s| {
                 let id = s["sessionId"].as_str()?.to_string();
                 let when = s["updatedAt"]
@@ -512,9 +518,27 @@ impl App {
                 self.picker.pop();
             }
             Action::Toggle => {
-                if let Kind::Sessions { all } = kind {
-                    self.open_sessions(!all);
+                if let Kind::Sessions { list } = kind {
+                    self.open_sessions(list.next());
                 }
+            }
+            Action::Archive(id) => {
+                let archived = !matches!(
+                    kind,
+                    Kind::Sessions {
+                        list: crate::picker::Listing::Archived
+                    }
+                );
+                let (client, tx) = (self.client.clone(), self.done_tx.clone());
+                tokio::spawn(async move {
+                    let r = client
+                        .request(
+                            method::SESSION_ARCHIVE,
+                            json!({"sessionId": id, "archived": archived}),
+                        )
+                        .await;
+                    let _ = tx.send(Done::Archived(id, r));
+                });
             }
             Action::Delete(id) if kind == Kind::Jobs => self.stop_job(id),
             Action::Delete(id) if kind == Kind::Providers => {
