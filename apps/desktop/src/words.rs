@@ -56,6 +56,36 @@ pub fn open_in_terminal() -> &'static str {
     pick("Terminalde aç", "Open in terminal")
 }
 
+pub fn quota() -> &'static str {
+    pick("Kota", "Quota")
+}
+
+pub fn five_hours() -> &'static str {
+    pick("5 saat", "5 hours")
+}
+
+pub fn week() -> &'static str {
+    pick("Hafta", "Week")
+}
+
+pub fn month() -> &'static str {
+    pick("Ay", "Month")
+}
+
+/// A share written the way the language writes it: %18, 18%.
+pub fn percent(n: u32) -> String {
+    if tr() { format!("%{n}") } else { format!("{n}%") }
+}
+
+/// A limit window that is full, and when it opens again.
+pub fn quota_full(window: &str, at: &str) -> String {
+    if tr() {
+        format!("{window} doldu · açılış {at}")
+    } else {
+        format!("{window} is used up · opens {at}")
+    }
+}
+
 pub fn pick_project() -> &'static str {
     pick("Proje seç", "Select project")
 }

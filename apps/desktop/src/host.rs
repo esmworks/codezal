@@ -304,12 +304,14 @@ impl Host {
                     self.settled = true;
                 }
                 self.ask(Ask::List);
-                // The turn may have changed the folder's files.
+                // The turn may have changed the folder's files, and used some of the plan.
                 self.refresh_changes();
+                self.cards.quota.stale = true;
             }
             Incoming::Settings(answer) => crate::settings::take(self, answer),
             Incoming::Prepared { cwd, result } => crate::choices::prepared(self, cwd, result),
             Incoming::Models(result) => crate::models::listed(self, result),
+            Incoming::Quota { provider, result } => crate::cards::quota::taken(self, provider, result),
             Incoming::Configured {
                 session,
                 config,

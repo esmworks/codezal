@@ -52,6 +52,11 @@ pub mod method {
     pub const PROVIDERS_LOGIN: &str = "_codezal/providers/login";
     pub const PROVIDERS_LOGOUT: &str = "_codezal/providers/logout";
     pub const MODELS: &str = "_codezal/models";
+    /// How much of its plan a provider still allows, Codezal's own: `{providerId?}`, the provider in use without
+    /// one, gives `{providerId, name, supported, windows}`, each window `{id, percent, resetsAt, exceeded}` with `id`
+    /// fiveHour, weekly or monthly and `resetsAt` in epoch milliseconds or null. A provider that does not report
+    /// its limits is `supported: false`; one that fails to is an error.
+    pub const QUOTA: &str = "_codezal/quota";
     /// A subagent's work, Codezal's own: `{sessionId, subagentId}` gives `{updates}`, the `session/update`s that
     /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
     /// A `subagent` call names that session in `_meta.codezal.subagentSessionId` once it has one.

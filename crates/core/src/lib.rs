@@ -22,6 +22,7 @@ pub mod prices;
 pub mod project_mcp;
 pub mod prompt;
 pub mod question;
+pub mod quota;
 pub mod server;
 pub mod session;
 pub mod snapshot;

@@ -3,6 +3,7 @@
 //! message never runs under them, and they leave when the chat would get too narrow.
 
 mod env;
+pub mod quota;
 
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::Pal;
@@ -19,6 +20,8 @@ const ROOM: f32 = 980.0;
 #[derive(Default)]
 pub struct State {
     env_shut: bool,
+    quota_shut: bool,
+    pub quota: quota::Quota,
 }
 
 /// Whether the cards stand beside the chat, given the width the chat area has.
@@ -33,6 +36,7 @@ pub fn tick(s: &mut Host) {
         let cwd = s.cwd.clone();
         s.panel.changes.refresh(&cwd, wake.as_ref());
     }
+    quota::tick(s);
 }
 
 pub fn column(s: &Host, p: &Pal) -> El {
@@ -44,6 +48,7 @@ pub fn column(s: &Host, p: &Pal) -> El {
         .pr(18.0)
         .gap(10.0)
         .child(env::view(s, p))
+        .children(quota::view(s, p))
 }
 
 fn style(size: f32, weight: f32) -> TextStyle {

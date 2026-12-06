@@ -33,6 +33,10 @@ pub enum Ask {
     },
     /// The models of the connected providers, each with what codezal knows of it.
     Models,
+    /// How much of its plan `provider` (the one in use without it) still allows.
+    Quota {
+        provider: Option<String>,
+    },
     /// Sets one of a session's options (`model`, `thinking`, `mode`).
     Configure {
         session: String,
@@ -116,6 +120,11 @@ pub enum Incoming {
     },
     /// The answer to [`Ask::Models`].
     Models(Result<Value, String>),
+    /// The answer to [`Ask::Quota`].
+    Quota {
+        provider: Option<String>,
+        result: Result<Value, String>,
+    },
     /// An option was set, or why not; a set one comes with the session's options as they are now.
     Configured {
         session: String,
@@ -341,6 +350,17 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .await
                 .map_err(|e| e.message),
         ),
+        Ask::Quota { provider } => {
+            let params = match &provider {
+                Some(id) => json!({ "providerId": id }),
+                None => json!({}),
+            };
+            let result = client
+                .request(method::QUOTA, params)
+                .await
+                .map_err(|e| e.message);
+            Incoming::Quota { provider, result }
+        }
         Ask::Configure {
             session,
             config,
