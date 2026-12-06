@@ -86,6 +86,22 @@ pub enum Ask {
         session: String,
         archived: bool,
     },
+    /// The person's messages the session can go back to or branch from, by their place in its history.
+    Checkpoints {
+        session: String,
+    },
+    /// Goes back to the person's message at `index`: the history is cut before it, and the files are left as
+    /// they are. The agent replays what is left before it answers.
+    Rewind {
+        session: String,
+        index: usize,
+    },
+    /// Starts a new chat with the conversation before the person's message at `index`.
+    Fork {
+        session: String,
+        index: usize,
+        cwd: String,
+    },
     /// The work of the subagent whose own session is `sub`, run by `call`.
     /// One of the settings screen's calls.
     Settings(crate::settings::calls::Call),
@@ -152,6 +168,21 @@ pub enum Incoming {
         session: String,
         call: String,
         updates: Vec<SessionUpdate>,
+    },
+    /// The answer to [`Ask::Checkpoints`].
+    Checkpoints {
+        session: String,
+        result: Result<Value, String>,
+    },
+    /// The answer to [`Ask::Rewind`]: the message gone back to, to send again or change.
+    Rewound {
+        session: String,
+        result: Result<Value, String>,
+    },
+    /// The answer to [`Ask::Fork`]: the new chat and the message branched at.
+    Forked {
+        cwd: String,
+        result: Result<Value, String>,
     },
     Permission {
         request: RequestPermissionRequest,
@@ -456,6 +487,37 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 Ok(_) => Incoming::Changed,
                 Err(e) => Incoming::Refused(e.message),
             }
+        }
+        Ask::Checkpoints { session } => {
+            let result = client
+                .request(method::SESSION_CHECKPOINTS, json!({ "sessionId": session }))
+                .await
+                .map_err(|e| e.message);
+            Incoming::Checkpoints { session, result }
+        }
+        Ask::Rewind { session, index } => {
+            let result = client
+                .request(
+                    method::SESSION_REWIND,
+                    json!({ "sessionId": session, "index": index, "files": false }),
+                )
+                .await
+                .map_err(|e| e.message);
+            Incoming::Rewound { session, result }
+        }
+        Ask::Fork {
+            session,
+            index,
+            cwd,
+        } => {
+            let result = client
+                .request(
+                    method::SESSION_FORK,
+                    json!({ "sessionId": session, "index": index }),
+                )
+                .await
+                .map_err(|e| e.message);
+            Incoming::Forked { cwd, result }
         }
         Ask::Delete { session } => {
             match client

@@ -7,7 +7,7 @@ use codezal_protocol::{
     PermissionOption, PermissionOutcome, QuestionAnswer, QuestionResponse,
     RequestPermissionResponse,
 };
-use opencode_kit::model::{Field, FieldKind, FieldOption, Pending, Transcript};
+use opencode_kit::model::{Field, FieldKind, FieldOption, ModelRef, Pending, Transcript};
 use rune::{El, TextEdit, Tx};
 use rune_knobs::Knobs;
 use serde_json::Value;
@@ -18,7 +18,7 @@ use session_view::{TimelineHost, ViewState};
 use tokio::sync::oneshot;
 
 use crate::agent::{Agent, Ask, Incoming};
-use crate::fold::{Ended, Fold};
+use crate::fold::Fold;
 
 /// The id the timeline shows before a session is opened: the first message opens one.
 pub const DRAFT: &str = "draft";
@@ -51,6 +51,8 @@ pub struct Host {
     pub models: crate::models::State,
     pub cards: crate::cards::State,
     pub search: crate::search::State,
+    /// The row under each of the person's messages.
+    pub prompts: crate::prompts::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -100,6 +102,7 @@ impl Host {
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
             search: crate::search::State::default(),
+            prompts: crate::prompts::State::default(),
             art: None,
             name: None,
             waker: None,
@@ -119,6 +122,16 @@ impl Host {
         }
     }
 
+    /// The model the chat's next reply is written by, as its choices say.
+    fn model_now(&self) -> Option<ModelRef> {
+        let (_, c) = crate::choices::current(self)?;
+        let id = c.model.as_ref()?.current.clone();
+        (!id.is_empty()).then(|| ModelRef {
+            id,
+            ..ModelRef::default()
+        })
+    }
+
     pub fn session_id(&self) -> &str {
         self.session.as_deref().unwrap_or(DRAFT)
     }
@@ -133,7 +146,7 @@ impl Host {
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.leave();
         self.cwd = cwd.to_owned();
-        self.fold = RefCell::new(Fold::new(id));
+        self.fold = RefCell::new(Fold::replay(id));
         self.session = Some(id.to_owned());
         self.opening = true;
         self.ask(Ask::Load {
@@ -192,7 +205,11 @@ impl Host {
         }
         match self.session.clone() {
             Some(session) if !self.opening => {
-                self.fold.borrow_mut().user(&text, self.now_ms);
+                let model = self.model_now();
+                let mut fold = self.fold.borrow_mut();
+                fold.model = model;
+                fold.user(&text, self.now_ms);
+                drop(fold);
                 self.live = true;
                 self.ask(Ask::Prompt { session, text });
             }
@@ -247,6 +264,7 @@ impl Host {
                 self.settled = true;
                 // An answer on its way is lost with codezal; the card asks again once it is back.
                 self.cards.quota.waiting = false;
+                crate::prompts::gone(self);
             }
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
@@ -267,6 +285,8 @@ impl Host {
             Incoming::Woken { session } => {
                 if self.session.as_deref() == Some(session.as_str()) {
                     self.live = true;
+                    let model = self.model_now();
+                    self.fold.borrow_mut().model = model;
                 }
             }
             Incoming::Opened {
@@ -279,7 +299,7 @@ impl Host {
                 crate::choices::opened(self, &session, &state);
                 if self.session.as_deref() == Some(session.as_str()) {
                     // A loaded session: its history has been replayed.
-                    self.fold.borrow_mut().end(Ended::Done, now);
+                    self.fold.borrow_mut().replayed(now);
                     if self.queued.is_none() {
                         self.settled = true;
                     }
@@ -288,6 +308,7 @@ impl Host {
                     self.fold = RefCell::new(Fold::new(&session));
                     self.session = Some(session);
                 }
+                crate::prompts::changed(self);
                 if let Some(text) = self.queued.take() {
                     self.send(text);
                 }
@@ -307,6 +328,7 @@ impl Host {
                     self.pending.retain(|p| p.session() != session);
                     self.settled = true;
                 }
+                crate::prompts::changed(self);
                 self.ask(Ask::List);
                 // The turn may have changed the folder's files, and used some of the plan.
                 self.refresh_changes();
@@ -333,6 +355,11 @@ impl Host {
                 self.ask(Ask::List);
             }
             Incoming::Jobs { session, result } => self.panel.background.jobs_in(&session, result),
+            Incoming::Checkpoints { session, result } => {
+                crate::prompts::taken(self, session, result)
+            }
+            Incoming::Rewound { session, result } => crate::prompts::rewound(self, session, result),
+            Incoming::Forked { cwd, result } => crate::prompts::forked(self, cwd, result),
             Incoming::History {
                 session,
                 call,
@@ -472,11 +499,22 @@ impl TimelineHost for Host {
     fn reduced_motion(&self) -> bool {
         std::env::args().any(|a| a == "--reduced-motion")
     }
-    fn user_status(&self, _p: &Pal, _id: &str) -> Option<El> {
+    /// Copy lives in the row under the message, with going back and branching.
+    fn user_menu(&self, _p: &Pal, _s: &str, _id: &str, _body: &str, _pending: bool) -> Option<El> {
         None
     }
-    fn user_status_version(&self, _id: &str) -> u64 {
-        0
+    fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
+        crate::prompts::view(self, p, id)
+    }
+    fn user_status_version(&self, id: &str) -> u64 {
+        crate::prompts::version(self, id)
+    }
+    /// The model's name as the model list gives it, where the chat still lists it.
+    fn model_name(&self, model: &ModelRef) -> String {
+        crate::choices::current(self)
+            .and_then(|(_, c)| c.model.as_ref())
+            .and_then(|m| m.options.iter().find(|(v, _)| *v == model.id))
+            .map_or_else(|| model.id.clone(), |(_, name)| name.clone())
     }
     session_view::delegate_view_state!(view);
 }

@@ -1,0 +1,301 @@
+//! The row under each of the person's messages: Copy, Go back to here, and Branch from here.
+//!
+//! Going back and branching name a message by its place in codezal's history. That history holds messages the
+//! window shows otherwise or not at all (news the agent put in for the model), so the window's messages are matched
+//! to codezal's list by their words, in order. A message with no match, or one sent while its turn still runs,
+//! shows Copy alone: a wrong place would cut the conversation somewhere else.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use opencode_kit::model::Message;
+use rune::{El, TextEdit, Tx, icon, row};
+use serde_json::Value;
+use session_view::palette::Pal;
+use session_view::timeline::user_menu_button;
+
+use crate::agent::Ask;
+use crate::fold::Fold;
+use crate::host::Host;
+use crate::{icons, words};
+
+#[derive(Default)]
+pub struct State {
+    /// The session the places were read for, and each shown message's place in its history, by message id.
+    places: Option<(String, HashMap<String, usize>)>,
+    /// The history changed since the places were read.
+    stale: bool,
+    asking: bool,
+    /// Going back or branching is on its way; the buttons wait for it.
+    busy: bool,
+    /// Moves on whenever what the rows show changes, for the timeline to build them again.
+    version: u64,
+}
+
+/// The session's history changed (it opened, a turn ended): its places are read again.
+pub fn changed(s: &mut Host) {
+    s.prompts.stale = true;
+}
+
+/// The agent stopped: what was asked of it is not coming.
+pub fn gone(s: &mut Host) {
+    s.prompts.asking = false;
+    s.prompts.busy = false;
+    s.prompts.version += 1;
+}
+
+/// Asks for the open chat's places when they are not known, while nothing is running in it.
+pub fn tick(s: &mut Host) {
+    let Some(session) = s.session.clone() else {
+        return;
+    };
+    let known = s
+        .prompts
+        .places
+        .as_ref()
+        .is_some_and(|(id, _)| *id == session);
+    if s.opening || s.live || s.prompts.asking || s.prompts.busy || (known && !s.prompts.stale) {
+        return;
+    }
+    s.prompts.asking = true;
+    s.prompts.stale = false;
+    s.ask(Ask::Checkpoints { session });
+}
+
+/// Takes codezal's list of the person's messages and matches the shown ones to it.
+pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
+    s.prompts.asking = false;
+    if s.session.as_deref() != Some(session.as_str()) {
+        return;
+    }
+    let points: Vec<(usize, String)> = result
+        .ok()
+        .and_then(|v| v["checkpoints"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let index = c["index"].as_u64()?;
+            Some((usize::try_from(index).ok()?, c["text"].as_str()?.to_owned()))
+        })
+        .collect();
+    let shown: Vec<(String, String)> = s
+        .fold
+        .borrow()
+        .transcript
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User { id, text } => Some((id.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    s.prompts.places = Some((session, matched(&shown, &points)));
+    s.prompts.version += 1;
+}
+
+/// Each shown message's place: the next of codezal's messages, in order, that says the same words. One that
+/// matches none keeps no place, and the next shown message looks on from where the last match was.
+fn matched(shown: &[(String, String)], points: &[(usize, String)]) -> HashMap<String, usize> {
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut places = HashMap::new();
+    let mut from = 0;
+    for (id, text) in shown {
+        let text = words(text);
+        if let Some(n) = points[from..].iter().position(|(_, t)| words(t) == text) {
+            places.insert(id.clone(), points[from + n].0);
+            from += n + 1;
+        }
+    }
+    places
+}
+
+fn place(s: &Host, id: &str) -> Option<(String, usize)> {
+    let (session, places) = s.prompts.places.as_ref()?;
+    (s.session.as_deref() == Some(session.as_str()))
+        .then(|| places.get(id).map(|&i| (session.clone(), i)))
+        .flatten()
+}
+
+fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
+    let Some((session, index)) = place(s, id) else {
+        return;
+    };
+    // The agent sends what is left of the history before it answers, as it does when a chat opens.
+    s.fold = RefCell::new(Fold::replay(&session));
+    s.prompts.busy = true;
+    s.prompts.version += 1;
+    s.ask(Ask::Rewind { session, index });
+    tx.instant();
+}
+
+/// The answer to going back: the message gone back to goes into the composer, if nothing is typed there.
+pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
+    s.prompts.busy = false;
+    s.prompts.version += 1;
+    if s.session.as_deref() != Some(session.as_str()) {
+        return;
+    }
+    match result {
+        Ok(v) => {
+            s.fold.borrow_mut().replayed(s.now_ms);
+            put_back(s, v["text"].as_str().unwrap_or_default());
+            changed(s);
+            s.ask(Ask::List);
+        }
+        Err(why) => {
+            // The history was cleared for the one the agent would have sent; it is read again as it is.
+            let cwd = s.cwd.clone();
+            s.open_session(&session, &cwd);
+            s.choices.error = Some(format!("{}: {why}", words::cannot_rewind()));
+        }
+    }
+}
+
+fn fork(s: &mut Host, id: &str, tx: &mut Tx) {
+    let Some((session, index)) = place(s, id) else {
+        return;
+    };
+    s.prompts.busy = true;
+    s.prompts.version += 1;
+    let cwd = s.cwd.clone();
+    s.ask(Ask::Fork {
+        session,
+        index,
+        cwd,
+    });
+    tx.instant();
+}
+
+/// The answer to branching: the new chat opens, with the message branched at in the composer.
+pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
+    s.prompts.busy = false;
+    s.prompts.version += 1;
+    let opened = result.and_then(|v| {
+        let id = v["sessionId"].as_str().ok_or("no session")?.to_owned();
+        Ok((id, v["text"].as_str().unwrap_or_default().to_owned()))
+    });
+    match opened {
+        Ok((id, text)) => {
+            s.open_session(&id, &cwd);
+            put_back(s, &text);
+            s.ask(Ask::List);
+        }
+        Err(why) => s.choices.error = Some(format!("{}: {why}", words::cannot_fork())),
+    }
+}
+
+/// Puts `text` in the composer to send again or change, unless something is typed there already.
+fn put_back(s: &mut Host, text: &str) {
+    if s.edit.text.trim().is_empty() && !text.is_empty() {
+        s.edit = TextEdit::new(text);
+        s.edit.focused = true;
+    }
+}
+
+fn copy_key(id: &str) -> String {
+    format!("copy-u-{id}")
+}
+
+/// The row under message `id`: Copy, and Go back and Branch where it has a place and nothing runs.
+pub fn view(s: &Host, p: &Pal, id: &str) -> Option<El> {
+    let body = s
+        .fold
+        .borrow()
+        .transcript
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::User { id: i, text } if i == id => Some(text.clone()),
+            _ => None,
+        })?;
+    let key = copy_key(id);
+    let glyph = session_view::copied::glyph(s, &key, 14.0, p.icon_muted);
+    let copy = user_menu_button(p, format!("prompt-copy-{id}"), words::copy_message(), false)
+        .help(words::copy_message())
+        .child(glyph)
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            tx.copy(body.clone());
+            session_view::copied::mark_copied(s, key.clone(), tx);
+        });
+    let mut actions = row().gap(4.0).center_y().child(copy);
+    if place(s, id).is_some() && !s.live && !s.prompts.busy {
+        let (back, branch) = (id.to_owned(), id.to_owned());
+        actions = actions
+            .child(
+                user_menu_button(
+                    p,
+                    format!("prompt-rewind-{id}"),
+                    words::rewind_here(),
+                    false,
+                )
+                .help(words::rewind_here())
+                .child(icon(&icons::ROTATE_BACK, 14.0).color(p.icon_muted))
+                .on_press_tx(move |s: &mut Host, tx: &mut Tx| rewind(s, &back, tx)),
+            )
+            .child(
+                user_menu_button(p, format!("prompt-fork-{id}"), words::fork_here(), false)
+                    .help(words::fork_here())
+                    .child(icon(&icons::FORK, 14.0).color(p.icon_muted))
+                    .on_press_tx(move |s: &mut Host, tx: &mut Tx| fork(s, &branch, tx)),
+            );
+    }
+    Some(actions)
+}
+
+/// What [`view`] shows for message `id` turns on, for the timeline to know when to build it again.
+pub fn version(s: &Host, id: &str) -> u64 {
+    let copied = session_view::copied::is_copied(s, &copy_key(id));
+    (s.prompts.version << 3)
+        | (u64::from(s.live) << 2)
+        | (u64::from(s.prompts.busy) << 1)
+        | u64::from(copied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matched;
+
+    fn shown(texts: &[(&str, &str)]) -> Vec<(String, String)> {
+        texts
+            .iter()
+            .map(|(i, t)| ((*i).into(), (*t).into()))
+            .collect()
+    }
+
+    #[test]
+    fn messages_are_matched_to_their_places_by_their_words_in_order() {
+        // codezal's list holds news the window shows apart, and the same words twice.
+        let points = vec![
+            (0, "merhaba".into()),
+            (3, "[news] a command ended".into()),
+            (5, "devam\net".into()),
+            (9, "merhaba".into()),
+        ];
+        let places = matched(
+            &shown(&[
+                ("a", "merhaba"),
+                ("b", "devam et"),
+                ("c", "merhaba"),
+                ("d", "yok"),
+            ]),
+            &points,
+        );
+        assert_eq!(places.get("a"), Some(&0));
+        assert_eq!(places.get("b"), Some(&5));
+        assert_eq!(places.get("c"), Some(&9));
+        assert_eq!(places.get("d"), None);
+    }
+
+    #[test]
+    fn a_message_with_no_match_keeps_the_rest_in_order() {
+        let points = vec![(0, "bir".into()), (2, "iki".into())];
+        let places = matched(
+            &shown(&[("a", "sıfır"), ("b", "bir"), ("c", "iki")]),
+            &points,
+        );
+        assert_eq!(
+            (places.get("a"), places.get("b"), places.get("c")),
+            (None, Some(&0), Some(&2))
+        );
+    }
+}

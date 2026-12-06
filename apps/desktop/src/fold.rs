@@ -4,6 +4,10 @@
 //! a history replayed by `session/load` is a run of chunks with no message ids. So the person's words open a new
 //! exchange, the agent's first output after them opens the reply it goes to, and the app says when a turn or a
 //! replay is over. Times come in from outside, so the fold can be tried with fixed ones.
+//!
+//! A replayed history says neither when its messages were sent nor which model wrote each reply, so its messages
+//! carry no times and its replies no model: the footer under a reply then shows no made-up duration. Replies run in
+//! the window carry the model the chat had when the message went.
 
 use std::collections::HashMap;
 
@@ -11,7 +15,8 @@ use codezal_protocol::{
     ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use opencode_kit::model::{
-    Assistant, Message, Notice, NoticeKind, Part, ToolStatus, Transcript, set_user_created,
+    Assistant, Message, ModelRef, Notice, NoticeKind, Part, ToolStatus, Transcript,
+    set_user_created,
 };
 use serde_json::{Value, json};
 
@@ -32,6 +37,10 @@ pub struct Fold {
     next: u64,
     pub title: Option<String>,
     pub cost: Option<String>,
+    /// A history is being replayed into it: what comes has no times of its own.
+    replaying: bool,
+    /// The model the replies now coming are written by, as the chat had it when its message went.
+    pub model: Option<ModelRef>,
 }
 
 impl Fold {
@@ -46,19 +55,42 @@ impl Fold {
             next: 0,
             title: None,
             cost: None,
+            replaying: false,
+            model: None,
         }
+    }
+
+    /// A fold the agent replays a stored history into, as `session/load` and going back do.
+    pub fn replay(session: &str) -> Self {
+        Fold {
+            replaying: true,
+            ..Fold::new(session)
+        }
+    }
+
+    /// The replay is over: the last reply is finished, and what comes next runs now.
+    pub fn replayed(&mut self, now: i64) {
+        self.end(Ended::Done, now);
+        self.replaying = false;
     }
 
     fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
-        format!("{prefix}{}-{:05}", self.transcript.session, self.next)
+        // A replayed message's id is kept apart from those sent in the window, whose send times are recorded by id.
+        let replayed = if self.replaying { "r" } else { "" };
+        format!(
+            "{replayed}{prefix}{}-{:05}",
+            self.transcript.session, self.next
+        )
     }
 
     /// The person's words: they close the reply before them, and the agent's next output starts a new one.
     pub fn user(&mut self, text: &str, now: i64) {
         self.close(now);
         let id = self.id("u");
-        set_user_created(&id, now);
+        if !self.replaying {
+            set_user_created(&id, now);
+        }
         self.transcript.messages.push(Message::User {
             id,
             text: text.to_owned(),
@@ -106,9 +138,15 @@ impl Fold {
     fn reply(&mut self, now: i64) -> &mut Assistant {
         if self.open_reply().is_none() {
             let id = self.id("a");
+            let (created, model) = if self.replaying {
+                (0, None)
+            } else {
+                (now, self.model.clone())
+            };
             self.transcript.messages.push(Message::Assistant(Assistant {
                 id,
-                created: now,
+                created,
+                model,
                 ..Default::default()
             }));
             self.open = Some(self.transcript.messages.len() - 1);
@@ -410,6 +448,37 @@ mod tests {
             matches!(&f.transcript.messages[0], Message::User { text, .. } if text == "hello\n\nand more")
         );
         assert!(reply(&f, 1).completed.is_some() && reply(&f, 3).completed == Some(5000));
+    }
+
+    #[test]
+    fn a_replayed_history_has_no_times_and_a_new_message_has_its_own() {
+        let mut f = Fold::replay("s2");
+        f.model = Some(ModelRef {
+            id: "m".into(),
+            ..Default::default()
+        });
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Old answer."}}
+        "#,
+        );
+        f.replayed(5000);
+        let old = f.transcript.messages[0].id().to_owned();
+        assert_eq!(opencode_kit::model::user_created(&old), None);
+        assert_eq!((reply(&f, 1).created, &reply(&f, 1).model), (0, &None));
+        f.user("new", 6000);
+        feed(
+            &mut f,
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"New answer."}}"#,
+        );
+        let new = f.transcript.messages[2].id().to_owned();
+        assert_eq!(opencode_kit::model::user_created(&new), Some(6000));
+        assert_eq!(
+            reply(&f, 3).model.as_ref().map(|m| m.id.as_str()),
+            Some("m")
+        );
     }
 
     #[test]

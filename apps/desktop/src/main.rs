@@ -17,6 +17,7 @@ mod host;
 mod icons;
 mod models;
 mod panel;
+mod prompts;
 mod search;
 mod settings;
 mod sidebar;
@@ -133,6 +134,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | settings::poll(s, tx)
         | search::tick(s);
     choices::tick(s);
+    prompts::tick(s);
     cards::tick(s);
     if changed {
         tx.instant();

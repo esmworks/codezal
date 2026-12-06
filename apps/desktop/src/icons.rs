@@ -141,6 +141,18 @@ line_icon!(
 );
 
 line_icon!(
+    ROTATE_BACK,
+    "rotate-ccw",
+    r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#
+);
+
+line_icon!(
+    FORK,
+    "git-fork",
+    r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
+);
+
+line_icon!(
     RELOAD,
     "rotate-cw",
     r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#

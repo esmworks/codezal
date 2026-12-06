@@ -44,6 +44,32 @@ pub fn go_on() -> &'static str {
     pick("Devam et…", "Continue…")
 }
 
+pub fn copy_message() -> &'static str {
+    pick("Mesajı kopyala", "Copy message")
+}
+
+pub fn rewind_here() -> &'static str {
+    pick(
+        "Buraya geri sar: sonraki mesajlar kaldırılır, metin yazma kutusuna döner",
+        "Go back to here: the later messages are removed and the text returns to the composer",
+    )
+}
+
+pub fn fork_here() -> &'static str {
+    pick(
+        "Buradan dallan: bu mesajdan önceki konuşmayla yeni bir sohbet açılır",
+        "Branch from here: a new chat opens with the conversation before this message",
+    )
+}
+
+pub fn cannot_rewind() -> &'static str {
+    pick("Geri sarılamadı", "Could not go back")
+}
+
+pub fn cannot_fork() -> &'static str {
+    pick("Dallanılamadı", "Could not branch")
+}
+
 pub fn environment() -> &'static str {
     pick("Ortam bilgisi", "Environment")
 }
