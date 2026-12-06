@@ -30,6 +30,13 @@ follow it with bash_output, rather than letting it time out. Use question when a
 make (an unclear requirement, a choice between approaches), not for permission to run tools or for what you can \
 find out yourself. When you are done, answer briefly with what you changed and anything left open.";
 
+/// Added to the system prompt when the client starts a turn for news, so a wait need not hold the turn: a
+/// command that sleeps or polls for minutes keeps the turn busy, and stops at the command's timeout.
+pub const WAITING: &str = "To wait for something outside that takes minutes (CI, a publish, a deploy), do not \
+sleep or poll in a command that holds the turn: start a loop that polls for it with bash's run_in_background, \
+say what you are waiting for and end your turn; its end wakes you. When there is nothing to poll, set an alarm \
+with schedule_wakeup instead.";
+
 /// Added to the system prompt while the session is in plan mode.
 pub const PLAN_MODE: &str = "Plan mode is on. The user wants a plan before anything is changed: find out what \
 the task needs and propose how to do it, but do not do it. No file can be changed now (write and edit are \

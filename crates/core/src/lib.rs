@@ -542,13 +542,13 @@ mod tests {
         // No limit of its own: a turn's, and nothing said about it.
         assert_eq!(session(true, None).step_limit(&plain), 200);
         assert!(!session(true, None)
-            .system_prompt(&plain, false)
+            .system_prompt(&plain, false, false)
             .contains("at most"));
         // The config's, then the definition's, never past a turn's.
         assert_eq!(session(true, None).step_limit(&capped), 30);
         assert_eq!(session(true, Some(12)).step_limit(&capped), 12);
         assert!(session(true, Some(12))
-            .system_prompt(&capped, false)
+            .system_prompt(&capped, false, false)
             .contains("at most 12 model calls"));
         // The main session keeps a turn's limit whatever subagents get.
         assert_eq!(session(false, Some(12)).step_limit(&capped), 30);

@@ -476,7 +476,9 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   not stored. Only a client that can start a turn by itself lets the model set one: in the TUI it does, and the
   status line shows when it goes off (with the day when not today); `/jobs` lists it first, where Ctrl+D takes it
   back. `codezal exec` and other
-  ACP clients tell the model no alarm can be set. Subagents do not get the tool.
+  ACP clients tell the model no alarm can be set. Subagents do not get the tool. Where the client wakes, the system
+  prompt asks the model to wait for something outside (CI, a publish, a deploy) this way rather than sleeping or
+  polling in a command that holds the turn: a polling loop in the background, whose end wakes it, or an alarm.
 - **Web pages.** `web_fetch` reads an `http://` or `https://` address and gives the model HTML as Markdown,
   without scripts and styles (`format: "html"` keeps the HTML), in the character set the page names. It follows
   up to ten redirects on the same site and says where it landed; a redirect to another site is given back to the

@@ -61,6 +61,7 @@ pub fn items(
             explore(entries, u + 1..end, open, live, &mut out);
             continue;
         };
+        let mark = out.len();
         let item = Item::Steps {
             range: work.clone(),
             open: false,
@@ -79,6 +80,15 @@ pub fn items(
             out.extend(kept(entries, work.clone(), answered).map(Item::One));
         }
         explore(entries, work.end..end, open, false, &mut out);
+        // Each plan the model sent is the whole list as it stood; a finished turn shows the last one only.
+        let plan = (u + 1..end)
+            .rev()
+            .find(|&i| matches!(entries[i], Entry::Plan(_)));
+        let tail = out.split_off(mark);
+        out.extend(tail.into_iter().filter(|item| match item {
+            Item::One(i) => !matches!(entries[*i], Entry::Plan(_)) || Some(*i) == plan,
+            _ => true,
+        }));
     }
     out
 }
@@ -719,6 +729,35 @@ pub(crate) mod tests {
                 Item::One(3),
                 Item::One(4),
                 Item::One(6),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_turn_shows_one_plan_however_often_it_was_sent() {
+        // Plans sent after the last call, as the steps are marked done before the answer, are the turn's too.
+        let entries = vec![
+            Entry::User("release".into()),
+            Entry::Plan(Vec::new()),
+            read("a"),
+            call("x", ToolKind::Execute, "poll", ToolCallStatus::Failed),
+            read("b"),
+            Entry::Plan(Vec::new()),
+            Entry::Plan(Vec::new()),
+            Entry::Agent("Released.".into()),
+        ];
+        let shown = items(&entries, &HashSet::new(), false, Some(false));
+        assert_eq!(
+            shown,
+            [
+                Item::One(0),
+                Item::Steps {
+                    range: 1..5,
+                    open: false
+                },
+                Item::One(3),
+                Item::One(6),
+                Item::One(7),
             ]
         );
     }

@@ -243,13 +243,18 @@ impl Session {
         }
     }
 
-    /// The system prompt for this session's next model call.
-    pub(crate) fn system_prompt(&self, eng: &Engine, planning: bool) -> String {
+    /// The system prompt for this session's next model call; `wakes` when the client starts a turn for news.
+    pub(crate) fn system_prompt(&self, eng: &Engine, planning: bool, wakes: bool) -> String {
         let base = crate::prompt::system_prompt(&self.cwd, eng.home());
         let mut p = match &self.agent {
             Some(a) => a.system_prompt(&base),
             None => base,
         };
+        // A subagent's turn is its parent's call, which no news wakes again.
+        if wakes && self.parent.is_none() {
+            p.push_str("\n\n");
+            p.push_str(crate::prompt::WAITING);
+        }
         if planning {
             p.push_str("\n\n");
             p.push_str(if self.parent.is_some() {
@@ -738,7 +743,7 @@ impl Session {
             let planning = self.state.lock().await.mode == MODE_PLAN;
             let req = ModelRequest {
                 model: model.clone(),
-                system: self.system_prompt(eng, planning),
+                system: self.system_prompt(eng, planning, client.wakes()),
                 items: self.state.lock().await.items.clone(),
                 tools: offered(&registry, provider.as_ref(), eng.config.web_search),
                 max_tokens: eng.config.max_output_tokens,
@@ -1085,6 +1090,27 @@ mod tests {
             offered(&registry, p.as_ref(), Some(true)).len() + 1,
             registry.specs().len()
         );
+    }
+
+    #[test]
+    fn only_a_session_its_client_wakes_is_told_to_wait_off_the_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let eng = Engine::new(crate::Config::for_tests(home.path()), None).unwrap();
+        let mut s = Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        );
+        let told = |s: &Session, wakes| {
+            s.system_prompt(&eng, false, wakes)
+                .contains(crate::prompt::WAITING)
+        };
+        assert!(told(&s, true));
+        assert!(!told(&s, false), "nothing would wake it");
+        s.parent = Some("p".into());
+        assert!(!told(&s, true), "a subagent's turn is its parent's call");
     }
 
     #[tokio::test]
