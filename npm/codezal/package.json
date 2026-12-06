@@ -1,6 +1,6 @@
 {
   "name": "@esmworks/codezal",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "A coding agent for the terminal that speaks the Agent Client Protocol",
   "license": "MIT",
   "homepage": "https://github.com/esmworks/codezal",
@@ -19,10 +19,10 @@
   "os": ["darwin", "linux", "win32"],
   "cpu": ["arm64", "x64"],
   "optionalDependencies": {
-    "@esmworks/codezal-darwin-arm64": "0.5.0",
-    "@esmworks/codezal-darwin-x64": "0.5.0",
-    "@esmworks/codezal-linux-arm64": "0.5.0",
-    "@esmworks/codezal-linux-x64": "0.5.0",
-    "@esmworks/codezal-win32-x64": "0.5.0"
+    "@esmworks/codezal-darwin-arm64": "0.5.1",
+    "@esmworks/codezal-darwin-x64": "0.5.1",
+    "@esmworks/codezal-linux-arm64": "0.5.1",
+    "@esmworks/codezal-linux-x64": "0.5.1",
+    "@esmworks/codezal-win32-x64": "0.5.1"
   }
 }
