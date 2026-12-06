@@ -312,6 +312,11 @@ fn main() {
     // The menu is made before the window, so it takes the language and theme kept from the last run now.
     let prefs = settings::prefs::Prefs::load(settings::prefs::path().as_deref());
     opencode_i18n::set_locale(&settings::language(arg("--lang"), &prefs));
+    // Run from a bare binary there is no bundle to take an icon from, and the Dock would show a terminal's; this is
+    // the icon Codezal has always had.
+    if let Err(e) = rune::set_app_icon(&include_bytes!("../assets/app-icon.png")[..]) {
+        eprintln!("codezal-desktop: {e}");
+    }
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
