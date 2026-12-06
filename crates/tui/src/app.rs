@@ -159,8 +159,8 @@ enum Done {
     Diff(crate::gitdiff::Found),
     /// What `/status` asked the agent of the session, for that session.
     Status(String, Result<Value, RpcError>),
-    /// What a look for a newer release, at the start or later, found.
-    Newer(crate::Update),
+    /// What a look for a newer release found, and whether it was a later one than the look at the start.
+    Newer(crate::Update, bool),
     /// What `/update` came to.
     Updated(Result<crate::Update, String>),
 }
@@ -753,7 +753,7 @@ impl App {
             Done::Shell(d) => self.shell_done(d),
             Done::Diff(found) => self.diff_found(found),
             Done::Status(session, r) => self.status_answered(session, r),
-            Done::Newer(found) => self.found_newer(&found),
+            Done::Newer(found, later) => self.found_newer(&found, later),
             Done::Updated(r) => self.updated(r),
             Done::Prompt(r) => {
                 // A wake that found no news left (a turn took it meanwhile) did nothing: it leaves no time, notice

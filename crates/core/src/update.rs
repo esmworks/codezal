@@ -1,13 +1,13 @@
 //! Telling of a newer release, and `codezal update`.
 //!
-//! The terminal UI asks npm, where releases are published, for the latest version each time it starts and again
-//! every hour while it stays open, in the background so that starting is never held up. The answer is not kept
-//! from one start to the next: a release made an hour after the last look is then found at the next start, not a
-//! day later, and the request is one small JSON document. A newer one is installed then and there, the way this codezal was installed, so that keeping up needs no
-//! command to remember; the program running goes on as it is and the next start runs the new one. Each version is
-//! tried once on its own, so a package manager that keeps failing (no rights to the global folder, no network) is
-//! not run at every start; `/update` and `codezal update` try again. `"autoUpdate": false` keeps it to saying a
-//! newer one is out. Windows does not let a running program be written over, so there it only says.
+//! The terminal UI asks npm, where releases are published, for the latest version each time it starts and again every
+//! hour while it stays open, in the background so that starting is never held up. The answer is not kept from one start
+//! to the next: a release made an hour after the last look is then found at the next start, not a day later, and the
+//! request is one small JSON document. A newer one is installed then and there, the way this codezal was installed, so
+//! that keeping up needs no command to remember; the program running goes on as it is and the next start runs the new
+//! one. Each version is tried once on its own, so a package manager that keeps failing (no rights to the global folder,
+//! no network) is not run at every start; `/update` and `codezal update` try again. `"autoUpdate": false` keeps it to
+//! saying a newer one is out. Windows does not let a running program be written over, so there it only says.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,6 +29,11 @@ const LOG: &str = "logs/update.log";
 /// How long the package manager is given before the install is told as failed.
 const INSTALL_TIME: Duration = Duration::from_secs(10 * 60);
 const ASK_TIME: Duration = Duration::from_secs(5);
+/// Held while the package manager runs, so the hourly look and `/update` never run two installs of the package at
+/// once, which would write the same global folder together.
+static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// What 0.5.0 to 0.5.2 kept npm's answer in for 20 hours; nothing reads it any more.
+const OLD_CHECK: &str = "update-check.json";
 /// The version of this codezal.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -161,12 +166,20 @@ pub enum Found {
 /// The terminal UI's look, at the start and every hour after: a newer release than this one, installed unless
 /// `install` is off or this version was tried on its own before. `None` when there is none, or no answer to tell of.
 pub async fn look(home: &Path, install: bool) -> Option<Found> {
+    let _ = std::fs::remove_file(home.join(OLD_CHECK));
     let version = newer().await?;
-    Some(on_start(home, version, install).await)
+    let exe = this_exe().unwrap_or_default();
+    Some(on_start(home, &exe, version, install).await)
 }
 
-/// What starting does about `version`, a newer release than this one.
-async fn on_start(home: &Path, version: String, install: bool) -> Found {
+/// Where this codezal's program is, its links followed: where a package manager puts a new one.
+fn this_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+/// What a look does about `version`, a newer release than this one; `exe` is this codezal's program.
+async fn on_start(home: &Path, exe: &Path, version: String, install: bool) -> Found {
     if !install {
         return Found::Out {
             version,
@@ -175,9 +188,13 @@ async fn on_start(home: &Path, version: String, install: bool) -> Found {
     }
     let tried = std::fs::read_to_string(home.join(TRIED)).unwrap_or_default();
     if tried.trim() == version {
+        // Another codezal open meanwhile may have installed it since this one started.
+        if version_of(exe).await.ends_with(&version) {
+            return Found::Installed(version);
+        }
         return Found::Out {
             version,
-            how: "it was installed on its own already, or tried; /update tries again".into(),
+            how: "installing it on its own was tried and did not put it in place; /update tries again".into(),
         };
     }
     install_running(home, version).await
@@ -195,8 +212,8 @@ pub async fn update_now(home: &Path) -> Result<Found> {
 /// Installs `version` over the running codezal the way it was installed, with the package manager's output in
 /// the log rather than on the screen the terminal UI draws.
 async fn install_running(home: &Path, version: String) -> Found {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => std::fs::canonicalize(&exe).unwrap_or(exe),
+    let exe = match this_exe() {
+        Ok(exe) => exe,
         Err(e) => {
             return Found::Failed {
                 version,
@@ -215,6 +232,11 @@ async fn install_running(home: &Path, version: String) -> Found {
             version,
             how: format!("close every codezal, then run `{}`", command.join(" ")),
         };
+    }
+    let _one_at_a_time = INSTALLING.lock().await;
+    // An install that held the lock before this one may have put this very version in place.
+    if version_of(&exe).await.ends_with(&version) {
+        return Found::Installed(version);
     }
     if let Err(e) = std::fs::write(home.join(TRIED), &version) {
         tracing::debug!("cannot keep the version tried: {e}");
@@ -385,15 +407,45 @@ mod tests {
     async fn a_version_tried_on_its_own_is_not_installed_again_at_the_next_start() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(TRIED), "99.0.0").unwrap();
-        let found = on_start(home.path(), "99.0.0".into(), true).await;
+        let exe = home.path().join("no-codezal-here");
+        let found = on_start(home.path(), &exe, "99.0.0".into(), true).await;
         assert_eq!(
             found,
             Found::Out {
                 version: "99.0.0".into(),
-                how: "it was installed on its own already, or tried; /update tries again".into()
+                how: "installing it on its own was tried and did not put it in place; /update tries again".into()
             }
         );
-        let told = on_start(home.path(), "99.0.0".into(), false).await;
+        let told = on_start(home.path(), &exe, "99.0.0".into(), false).await;
         assert!(matches!(told, Found::Out { how, .. } if how.contains("codezal update")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_version_another_codezal_installed_meanwhile_is_told_as_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(TRIED), "99.0.0").unwrap();
+        let exe = home.path().join("codezal");
+        std::fs::write(&exe, "#!/bin/sh\necho codezal 99.0.0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = on_start(home.path(), &exe, "99.0.0".into(), true).await;
+        assert_eq!(found, Found::Installed("99.0.0".into()));
+    }
+
+    #[tokio::test]
+    async fn a_look_removes_the_answer_older_releases_kept() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(OLD_CHECK),
+            r#"{"checkedAt":1,"latest":"0.5.1"}"#,
+        )
+        .unwrap();
+        // A debug build with no address given does not ask npm, so this looks no further.
+        if std::env::var(URL_VAR).is_ok() {
+            return;
+        }
+        assert_eq!(look(home.path(), true).await, None);
+        assert!(!home.path().join(OLD_CHECK).exists());
     }
 }

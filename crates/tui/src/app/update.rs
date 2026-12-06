@@ -19,15 +19,17 @@ pub(super) async fn keep_looking(
     look: Arc<dyn Fn() -> NewerFuture + Send + Sync>,
     tx: mpsc::UnboundedSender<Done>,
 ) {
+    let mut later = false;
     loop {
         if let Some(found) = look().await {
-            let _ = tx.send(Done::Newer(found));
+            let _ = tx.send(Done::Newer(found, later));
             return;
         }
         if tx.is_closed() {
             return;
         }
         tokio::time::sleep(LOOK_EVERY).await;
+        later = true;
     }
 }
 
@@ -43,10 +45,17 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl App {
     /// What a look found. Once `/update` installed a release, what the banner says of it stays: a later look finds
-    /// the same release and would only say it was tried.
-    pub(super) fn found_newer(&mut self, found: &Update) {
-        if !matches!(self.updating, Some(Updating::Installed(_))) {
-            self.tell_newer(found);
+    /// the same release and has nothing to add. A look after the start is also said in the transcript, since by
+    /// then the banner has usually scrolled out of sight.
+    pub(super) fn found_newer(&mut self, found: &Update, later: bool) {
+        if matches!(self.updating, Some(Updating::Installed(_))) {
+            return;
+        }
+        self.tell_newer(found);
+        match (later, note(found)) {
+            (true, Some(n)) if matches!(found, Update::Failed { .. }) => self.error(n),
+            (true, Some(n)) => self.info(n),
+            _ => {}
         }
     }
 
@@ -172,7 +181,9 @@ mod tests {
         tokio::time::sleep(LOOK_EVERY * 2 + Duration::from_secs(1)).await;
         task.await.unwrap();
         assert_eq!(looks.load(Ordering::SeqCst), 3);
-        assert!(matches!(rx.try_recv(), Ok(Done::Newer(Update::Installed(v))) if v == "9.0.0"));
+        assert!(
+            matches!(rx.try_recv(), Ok(Done::Newer(Update::Installed(v), true)) if v == "9.0.0")
+        );
         assert!(rx.try_recv().is_err(), "it stops once it found one");
     }
 }
