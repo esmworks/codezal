@@ -42,8 +42,8 @@ pub enum Confirm {
 pub struct Sidebar {
     pub saved: Saved,
     path: Option<PathBuf>,
-    /// Chats archived by the window before the agent kept archive marks, handed to the agent with the first list.
-    handover: Vec<String>,
+    /// The marks kept here before the agent kept them were offered to it in this run, once.
+    handed: bool,
     /// The groups whose whole list of chats shows, not only their newest few.
     pub expanded: HashSet<String>,
     /// The chat being renamed in place, and what is typed.
@@ -66,7 +66,7 @@ impl Sidebar {
         let path = saved::path();
         let saved = Saved::load(path.as_deref());
         Sidebar {
-            handover: saved.archived.clone(),
+            handed: false,
             saved,
             path,
             expanded: HashSet::new(),
@@ -140,17 +140,29 @@ pub fn pick_folder(tx: &mut Tx) {
 /// The sidebar's side of a new list of chats: take the archive marks the agent lists, hand it the ones kept here
 /// before it kept them, and forget pins of chats that are gone.
 pub fn listed(s: &mut Host) {
-    let handover = std::mem::take(&mut s.sidebar.handover);
-    let to_hand: Vec<String> = s
+    // A mark handed over is dropped here once the agent lists the chat as archived, read before this window marks
+    // anything itself; one the agent did not take is offered again on the next start, not in a loop now.
+    let taken: Vec<String> = s
         .sessions
         .iter()
-        .filter(|v| !is_archived(v))
-        .filter_map(|v| v["sessionId"].as_str())
-        .filter(|id| handover.iter().any(|h| h == id))
-        .map(str::to_owned)
+        .filter(|v| is_archived(v))
+        .filter_map(|v| v["sessionId"].as_str().map(str::to_owned))
         .collect();
-    if !to_hand.is_empty() {
-        set_archived(s, &to_hand, true);
+    let before = s.sidebar.saved.handover.len();
+    s.sidebar.saved.handover.retain(|id| !taken.contains(id));
+    let mut changed = s.sidebar.saved.handover.len() != before;
+    if !s.sidebar.handed {
+        s.sidebar.handed = true;
+        let to_hand: Vec<String> = s
+            .sessions
+            .iter()
+            .filter_map(|v| v["sessionId"].as_str())
+            .filter(|id| s.sidebar.saved.handover.iter().any(|h| h == id))
+            .map(str::to_owned)
+            .collect();
+        if !to_hand.is_empty() {
+            set_archived(s, &to_hand, true);
+        }
     }
     s.sidebar.saved.archived = s
         .sessions
@@ -163,7 +175,8 @@ pub fn listed(s: &mut Host) {
         .iter()
         .filter_map(|v| v["sessionId"].as_str())
         .collect();
-    if s.sidebar.saved.prune(&ids) || !handover.is_empty() {
+    changed |= s.sidebar.saved.prune(&ids);
+    if changed {
         s.sidebar.save();
     }
     s.sidebar.marks.retain(|m| ids.contains(&m.as_str()));

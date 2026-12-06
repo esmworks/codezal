@@ -13,10 +13,13 @@ pub struct Saved {
     /// Project folders in the order the list shows them; a folder added by hand is here before its first chat.
     pub folders: Vec<String>,
     pub pinned: Vec<String>,
-    /// The archived chats as the agent last listed them. Read from a file written before the agent kept them, to
-    /// hand those over to it once, and never written again.
-    #[serde(skip_serializing)]
+    /// The archived chats as the agent last listed them.
+    #[serde(skip)]
     pub archived: Vec<String>,
+    /// Chats archived here before the agent kept the marks, kept under their old name until the agent lists each
+    /// as archived, so a mark the agent did not take is offered again on the next start rather than lost.
+    #[serde(rename = "archived", skip_serializing_if = "Vec::is_empty")]
+    pub handover: Vec<String>,
     /// The groups folded shut, by key: a folder's path, or one of the section keys.
     pub closed: Vec<String>,
     /// The archive section shows its chats.
@@ -98,10 +101,11 @@ impl Saved {
         if listed.is_empty() {
             return false;
         }
-        let before = (self.pinned.len(), self.archived.len());
+        let before = (self.pinned.len(), self.handover.len());
         self.pinned.retain(|id| listed.contains(&id.as_str()));
         self.archived.retain(|id| listed.contains(&id.as_str()));
-        before != (self.pinned.len(), self.archived.len())
+        self.handover.retain(|id| listed.contains(&id.as_str()));
+        before != (self.pinned.len(), self.handover.len())
     }
 }
 
@@ -128,12 +132,18 @@ mod tests {
         s.width = Some(300.0);
         s.store(Some(&path)).unwrap();
         assert_eq!(Saved::load(Some(&path)), s);
-        // Archive marks are the agent's: an older file's are read, to be handed over, and not written back.
+        // Archive marks are the agent's: an older file's are read to be handed over, and kept until they are.
         std::fs::write(&path, r#"{"archived":["x"]}"#).unwrap();
-        let old = Saved::load(Some(&path));
-        assert_eq!(old.archived, ["x"]);
+        let mut old = Saved::load(Some(&path));
+        assert_eq!(
+            (old.handover.as_slice(), old.archived.len()),
+            (&["x".to_string()][..], 0)
+        );
         old.store(Some(&path)).unwrap();
-        assert!(Saved::load(Some(&path)).archived.is_empty());
+        assert_eq!(Saved::load(Some(&path)).handover, ["x"]);
+        old.handover.clear();
+        old.store(Some(&path)).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("archived"));
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Saved::load(Some(&path)), Saved::default());
         std::fs::remove_dir_all(&dir).unwrap();

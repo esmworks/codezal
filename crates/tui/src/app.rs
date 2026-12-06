@@ -130,7 +130,7 @@ enum Done {
     Listed(crate::picker::Listing, Result<Value, RpcError>),
     Deleted(String, Result<Value, RpcError>),
     /// A session put in the archive or taken out, which leaves the list it was in either way.
-    Archived(String, Result<Value, RpcError>),
+    Archived(String, crate::picker::Listing, Result<Value, RpcError>),
     /// Models of the connected providers, or of the one named.
     Models(Option<String>, Result<Value, RpcError>),
     Providers(Result<Value, RpcError>),
@@ -954,22 +954,8 @@ impl App {
                     (None, Ok(_)) => top.loading = false,
                 }
             }
-            Done::Deleted(id, r) | Done::Archived(id, r) => {
-                let top = self
-                    .picker
-                    .last_mut()
-                    .filter(|t| matches!(t.kind, crate::picker::Kind::Sessions { .. }));
-                match (r, top) {
-                    (Ok(_), Some(top)) => {
-                        top.rows.retain(|row| row.id != id);
-                        let len = top.shown().len();
-                        top.selected = top.selected.min(len.saturating_sub(1));
-                    }
-                    (Ok(_), None) => {}
-                    (Err(e), Some(top)) => top.note = Some(error_text(&e)),
-                    (Err(e), None) => self.error(error_text(&e)),
-                }
-            }
+            Done::Deleted(id, r) => self.drop_session_row(id, r, None),
+            Done::Archived(id, list, r) => self.drop_session_row(id, r, Some(list)),
             Done::Models(provider, r) => {
                 let answer = r.as_ref().ok().map(|v| self.model_rows(v));
                 // The list may be under another picker by now (Tab went on to the providers).

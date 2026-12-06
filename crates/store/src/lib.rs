@@ -516,10 +516,16 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => unsaved,
             Err(e) => return Err(e.into()),
         };
-        for (child, e) in summaries::scan(&self.dir)? {
-            if e.parent.as_deref() == Some(id) {
-                let _ = fs::remove_file(self.dir.join(format!("{child}.jsonl")));
+        // The session is gone already: a folder that cannot be read for its subagents does not undo that.
+        match summaries::scan(&self.dir) {
+            Ok(all) => {
+                for (child, e) in all {
+                    if e.parent.as_deref() == Some(id) {
+                        let _ = fs::remove_file(self.dir.join(format!("{child}.jsonl")));
+                    }
+                }
             }
+            Err(e) => tracing::warn!("session {id}: cannot look for its subagents: {e:#}"),
         }
         let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
         let cleared = archive::set(&self.dir, id, false);
@@ -537,9 +543,10 @@ fn header(file: File) -> Header {
     let mut h = Header::default();
     for line in BufReader::new(file).split(b'\n') {
         let Ok(line) = line else { break };
-        // Records are written with their type first; an item needs no parsing to be counted.
+        // Records are written with their type first. An item is parsed only until one is whole, as `load` skips one
+        // cut short by a crash; any after it cannot change that there is history.
         if line.starts_with(br#"{"type":"item""#) {
-            h.has_items = true;
+            h.has_items = h.has_items || serde_json::from_slice::<Record>(&line).is_ok();
             continue;
         }
         // A broken line, as `load` skips it; the title may come after it.
@@ -572,8 +579,16 @@ fn tmp_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Writes `bytes` to `path` readable by the user alone, through `tmp` renamed into place, so a crash leaves the
-/// old file or the new one whole.
+/// old file or the new one whole. A `tmp` left by a failed write is removed.
 fn write_private(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let written = write_then_rename(tmp, path, bytes);
+    if written.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    written
+}
+
+fn write_then_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
     #[cfg(unix)]
@@ -850,6 +865,12 @@ mod tests {
             .unwrap();
         store.create("real", Path::new("/w"), None, None).unwrap();
         store.append_items("real", &[Item::user_text("a")]).unwrap();
+        // Cut short by a crash while its first message was written.
+        fs::write(
+            file(&store, "cut"),
+            "{\"type\":\"meta\",\"id\":\"cut\",\"cwd\":\"/w\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"version\":1}\n{\"type\":\"item\",\"item\":{\"ty",
+        )
+        .unwrap();
         let ids: Vec<String> = store
             .list(None)
             .unwrap()
@@ -918,6 +939,20 @@ mod tests {
             fs::set_permissions(&b, fs::Permissions::from_mode(0o600)).unwrap();
             assert_eq!(listed, after);
         }
+        // A temporary file left by a write that never finished goes once it is old; a fresh one may be in use.
+        let fresh = store.dir().join(".x.jsonl.1.0.tmp");
+        let old = store.dir().join(".x.jsonl.1.1.tmp");
+        fs::write(&fresh, "").unwrap();
+        fs::write(&old, "").unwrap();
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        store.list(None).unwrap();
+        assert!(fresh.exists() && !old.exists());
         // A cache entry that says a file has history it no longer has is not believed.
         store.rewrite("a", &[]).unwrap();
         assert!(!store.list(None).unwrap().iter().any(|s| s.id == "a"));
@@ -961,6 +996,13 @@ mod tests {
             "a new session under an old id starts unarchived"
         );
         assert!(store.set_archived("nope", true).is_err());
+        // A marks file that cannot be read is not written over: the marks in it are for the person to mend.
+        let marks = store.dir().join("archived.json");
+        fs::write(&marks, "[\"a\", \"b").unwrap();
+        assert!(store.set_archived("a", true).is_err());
+        assert_eq!(fs::read_to_string(&marks).unwrap(), "[\"a\", \"b");
+        assert!(store.list(None).unwrap().iter().all(|s| !s.archived));
+        fs::remove_file(&marks).unwrap();
 
         // Many marks set at once all stay.
         let ids: Vec<String> = (0..16).map(|i| format!("m{i}")).collect();

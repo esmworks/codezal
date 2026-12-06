@@ -500,6 +500,31 @@ impl App {
             .collect()
     }
 
+    /// Takes a session deleted or archived out of the session picker on screen. One archived goes only from the
+    /// list it was archived from: Tab may have gone on to a list that holds it as it is now.
+    pub(super) fn drop_session_row(
+        &mut self,
+        id: String,
+        r: Result<Value, RpcError>,
+        from: Option<crate::picker::Listing>,
+    ) {
+        let top = self.picker.last_mut().filter(|t| match (t.kind, from) {
+            (crate::picker::Kind::Sessions { list }, Some(from)) => list == from,
+            (crate::picker::Kind::Sessions { .. }, None) => true,
+            _ => false,
+        });
+        match (r, top) {
+            (Ok(_), Some(top)) => {
+                top.rows.retain(|row| row.id != id);
+                let len = top.shown().len();
+                top.selected = top.selected.min(len.saturating_sub(1));
+            }
+            (Ok(_), None) => {}
+            (Err(e), Some(top)) => top.note = Some(error_text(&e)),
+            (Err(e), None) => self.error(error_text(&e)),
+        }
+    }
+
     /// Keys while a picker is open: the picker takes them all.
     pub(super) async fn on_picker_key(&mut self, key: KeyEvent) {
         use crate::picker::{Action, Kind};
@@ -523,12 +548,10 @@ impl App {
                 }
             }
             Action::Archive(id) => {
-                let archived = !matches!(
-                    kind,
-                    Kind::Sessions {
-                        list: crate::picker::Listing::Archived
-                    }
-                );
+                let Kind::Sessions { list } = kind else {
+                    return;
+                };
+                let archived = list != crate::picker::Listing::Archived;
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
                     let r = client
@@ -537,7 +560,7 @@ impl App {
                             json!({"sessionId": id, "archived": archived}),
                         )
                         .await;
-                    let _ = tx.send(Done::Archived(id, r));
+                    let _ = tx.send(Done::Archived(id, list, r));
                 });
             }
             Action::Delete(id) if kind == Kind::Jobs => self.stop_job(id),

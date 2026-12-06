@@ -257,6 +257,8 @@ impl Host {
                 self.ask(Ask::List);
             }
             Incoming::Failed(why) => {
+                // A list asked for again may be what failed; the next news may ask once more.
+                self.relisting = false;
                 self.opening = false;
                 self.status = Some(why);
                 self.settled = true;

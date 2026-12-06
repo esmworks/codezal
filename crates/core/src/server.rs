@@ -434,9 +434,13 @@ async fn handle(
         method::SESSION_ARCHIVE => listing::archive(engine, params),
         method::SESSION_CLOSE => {
             let p: SessionIdParams = parse(params)?;
-            // One closed before anything was written in it leaves nothing to open again.
-            engine.store.discard_unsaved(&p.session_id);
-            if let Some(s) = engine.remove_session(&p.session_id) {
+            let open = engine.remove_session(&p.session_id);
+            // One closed before anything was written in it leaves nothing to open again. One with a turn still
+            // running keeps its start, so the message that turn writes still makes its file.
+            if !open.as_ref().is_some_and(|s| s.is_running()) {
+                engine.store.discard_unsaved(&p.session_id);
+            }
+            if let Some(s) = open {
                 s.cancel();
                 s.wake.close();
                 close_mcp(&s).await;
