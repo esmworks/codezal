@@ -39,6 +39,11 @@ pub fn what_now() -> &'static str {
     pick("Ne yapalım?", "What should we do?")
 }
 
+/// What an open chat's composer says while it is empty.
+pub fn go_on() -> &'static str {
+    pick("Devam et…", "Continue…")
+}
+
 pub fn pick_project() -> &'static str {
     pick("Proje seç", "Select project")
 }

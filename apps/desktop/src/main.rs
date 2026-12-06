@@ -210,7 +210,13 @@ fn chat(s: &Host, p: &Pal) -> El {
         .h_full()
         .child(body)
         .child(composer_dock(s, p));
-    let title = s.fold.borrow().title.clone().unwrap_or_default();
+    let title = s
+        .fold
+        .borrow()
+        .title
+        .clone()
+        .or_else(|| sidebar::title(s, session))
+        .unwrap_or_default();
     // A bar of its own above the timeline, so the panel's button never sits on a message.
     let head = row()
         .key("chat-head")
@@ -222,8 +228,8 @@ fn chat(s: &Host, p: &Pal) -> El {
         .center_y()
         .child(
             rune::text(title)
-                .font(rune::TextStyle::new(13.0, 500.0))
-                .color(p.muted)
+                .font(rune::TextStyle::new(15.0, 600.0))
+                .color(p.text)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),

@@ -109,6 +109,17 @@ pub fn folders(s: &Host) -> Vec<String> {
     layout(s).groups.into_iter().map(|g| g.path).collect()
 }
 
+/// The title the chat list shows for a chat, when it has one: what a chat that was opened again goes by
+/// until codezal sends a new one.
+pub fn title(s: &Host, id: &str) -> Option<String> {
+    s.sessions
+        .iter()
+        .find(|v| v["sessionId"].as_str() == Some(id))
+        .and_then(|v| v["title"].as_str())
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+}
+
 /// How many chats and projects there are to go back to, for the line under the home screen's composer.
 pub fn counts(s: &Host) -> (usize, usize) {
     let list = list::build(

@@ -498,7 +498,7 @@ impl ComposerHost for Host {
         if self.on_home() {
             crate::words::what_now().to_owned()
         } else {
-            opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+            crate::words::go_on().to_owned()
         }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
