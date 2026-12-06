@@ -99,6 +99,18 @@ impl Permission {
         }
     }
 
+    /// Why the agent asks, when it says: auto mode gives the reason its reviewer did not let the call run.
+    pub fn reason(&self) -> Option<String> {
+        self.request
+            .tool_call
+            .meta
+            .as_ref()?
+            .pointer("/codezal/askReason")?
+            .as_str()
+            .map(str::to_string)
+            .filter(|r| !r.trim().is_empty())
+    }
+
     pub fn option(&self, kind: &str) -> Option<&PermissionOption> {
         self.request.options.iter().find(|o| o.kind == kind)
     }

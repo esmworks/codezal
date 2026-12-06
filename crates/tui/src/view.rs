@@ -747,6 +747,27 @@ mod tests {
             ["  cd /a/long/folder && python3", "  … 2 more lines"]
         );
         assert_eq!(lines.len(), 9);
+        // Auto mode says why it asks, under what is asked about; the command gives up a row for it.
+        p.request.tool_call.meta = Some(serde_json::json!({
+            "codezal": { "askReason": "it pushes to the remote, which was not asked for" }
+        }));
+        let lines = texts(&permission_lines(&p, 30, 20));
+        assert_eq!(
+            lines[2..10],
+            [
+                "  cd /a/long/folder && python3",
+                "  -I tests/run.py --flag",
+                "  echo done",
+                "  Why: it pushes to the",
+                "  remote, which was not asked",
+                "  for",
+                "",
+                "  1. Yes",
+            ]
+        );
+        let lines = texts(&permission_lines(&p, 30, 12));
+        assert_eq!(lines.len(), 12);
+        assert_eq!(lines[3], "  … 2 more lines");
     }
 
     #[test]

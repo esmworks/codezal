@@ -6,7 +6,7 @@ The agent makes five calls in auto mode. The reviewer allows the first, which ru
 the second and gives an answer that cannot be read for the third, and both are put to the person (rejected here).
 A call reaching the saved API keys is asked about without a review, as in every mode, and a call a kept rule
 refuses is refused without a review or a question. The reviewer is shown what the person wrote and the call, never
-what tools returned or what the agent said.
+what tools returned or what the agent said. Each question says why it is asked.
 """
 
 import json
@@ -104,12 +104,15 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVer
 send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": project, "mcpServers": []}})
 modes = None
 asked = []
+reasons = {}
 result = None
 for line in agent.stdout:
     m = json.loads(line)
     method = m.get("method")
     if method == "session/request_permission":
-        asked.append(m["params"]["toolCall"].get("title", ""))
+        title = m["params"]["toolCall"].get("title", "")
+        asked.append(title)
+        reasons[title] = (m["params"]["toolCall"].get("_meta") or {}).get("codezal", {}).get("askReason")
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
     elif method:
         continue
@@ -143,6 +146,9 @@ check(all(not r.get("tools") for r in REVIEWS), "the reviewer was offered tools"
 check(os.path.exists(os.path.join(project, "safe.txt")), "the call the reviewer allowed did not run")
 check(not any("safe.txt" in a for a in asked), f"the allowed call was asked about: {asked}")
 check(sorted(asked) == sorted(["touch risky.txt", "touch garbled.txt", f"cat {KEYS}"]), f"asked about: {asked}")
+check(reasons["touch risky.txt"] == "it is not needed", f"reasons: {reasons}")
+check(reasons["touch garbled.txt"] == "the review gave no clear answer", f"reasons: {reasons}")
+check("every mode asks about" in (reasons[f"cat {KEYS}"] or ""), f"reasons: {reasons}")
 check(not os.path.exists(os.path.join(project, "risky.txt")), "the rejected risky call ran")
 check(not os.path.exists(os.path.join(project, "garbled.txt")), "the rejected garbled call ran")
 

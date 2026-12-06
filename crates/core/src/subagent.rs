@@ -202,7 +202,18 @@ impl Client for ChildClient {
     ) -> Result<RequestPermissionResponse, RpcError> {
         req.session_id = self.session_id.clone();
         req.tool_call.tool_call_id = self.id(&req.tool_call.tool_call_id);
-        req.tool_call.meta = Some(self.meta());
+        // Why the question is asked stays with it under the parent's call.
+        let reason = req
+            .tool_call
+            .meta
+            .as_ref()
+            .and_then(|m| m.pointer("/codezal/askReason"))
+            .cloned();
+        let mut meta = self.meta();
+        if let Some(r) = reason {
+            meta["codezal"]["askReason"] = r;
+        }
+        req.tool_call.meta = Some(meta);
         let _one_at_a_time = self.lock.lock().await;
         self.inner.request_permission(req).await
     }

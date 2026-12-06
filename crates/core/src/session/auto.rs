@@ -23,8 +23,8 @@ use super::{Session, State, HOOK_NOTE, LAST_STEP};
 pub(super) enum Review {
     /// It runs without a question.
     Allow,
-    /// It is put to the person.
-    Ask,
+    /// It is put to the person, with why, for the question to show.
+    Ask(String),
     /// The turn was stopped while the reviewer was thinking.
     Cancelled,
 }
@@ -33,6 +33,8 @@ pub(super) enum Review {
 const KEPT_REQUESTS: usize = 20;
 /// The longest answer asked for: one line, with room for a model that thinks before it answers.
 const REVIEW_MAX_TOKENS: u32 = 4096;
+/// The longest reason shown with a question; the reviewer is asked for a short one, and the question must still fit.
+const REASON_CHARS: usize = 300;
 
 const REVIEWER_SYSTEM: &str = "You decide whether a coding agent may make one tool call on the person's computer \
 without asking them first. The agent works for the person in their working folder. You see what the person asked \
@@ -81,8 +83,11 @@ impl Session {
             };
             (asked, task, st.model.clone())
         };
-        let Ok((provider, model)) = eng.resolve(model_override.as_deref()) else {
-            return Review::Ask;
+        let (provider, model) = match eng.resolve(model_override.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                return Review::Ask(format!("there is no model to review it ({})", e.message))
+            }
         };
         let req = ModelRequest {
             model: model.clone(),
@@ -111,15 +116,20 @@ impl Session {
                 let provider_id = eng.provider_id(model_override.as_deref());
                 self.charge(eng, provider_id.as_deref(), &model, tokens)
                     .await;
-                if finish != Some(FinishReason::Length) && allows(&text) {
+                if finish == Some(FinishReason::Length) {
+                    return Review::Ask("the review was cut off before it answered".into());
+                }
+                if allows(&text) {
                     return Review::Allow;
                 }
                 tracing::info!("auto mode asks about `{name}`: {}", text.trim());
-                Review::Ask
+                Review::Ask(
+                    reason(&text).unwrap_or_else(|| "the review gave no clear answer".into()),
+                )
             }
             Err(e) => {
                 tracing::warn!("auto mode's review failed, so `{name}` is asked about: {e}");
-                Review::Ask
+                Review::Ask(format!("the review failed ({e})"))
             }
         }
     }
@@ -205,6 +215,32 @@ fn question(
     out
 }
 
+/// The reason in an `ASK: <reason>` answer, on one line and cut to [`REASON_CHARS`]; `None` for an answer of
+/// another shape, whose text is not shown since it may say anything.
+fn reason(answer: &str) -> Option<String> {
+    let line = answer.trim().lines().next()?;
+    let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let rest = line
+        .get(..3)
+        .filter(|head| head.eq_ignore_ascii_case("ask"))
+        .map(|_| &line[3..])
+        .filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))?;
+    let why = rest
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end_matches(['*', ' '])
+        .trim();
+    if why.is_empty() {
+        return None;
+    }
+    let mut chars = why.chars();
+    let cut: String = chars.by_ref().take(REASON_CHARS).collect();
+    Some(if chars.next().is_some() {
+        format!("{cut}…")
+    } else {
+        cut
+    })
+}
+
 /// Whether the reviewer's answer is a clear yes: its first line is `ALLOW`, perhaps with marks around it.
 fn allows(answer: &str) -> bool {
     answer
@@ -240,6 +276,36 @@ mod tests {
             "Not sure\nALLOW",
         ] {
             assert!(!allows(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn the_reason_of_an_ask_is_shown_and_nothing_else() {
+        assert_eq!(
+            reason("ASK: it pushes to the remote").as_deref(),
+            Some("it pushes to the remote")
+        );
+        assert_eq!(
+            reason("**ASK**: deletes `src/`").as_deref(),
+            Some("deletes `src/`")
+        );
+        assert_eq!(
+            reason("ask - not asked for\nmore").as_deref(),
+            Some("not asked for")
+        );
+        assert_eq!(
+            reason(&format!("ASK: {}", "x".repeat(400))).map(|r| r.chars().count()),
+            Some(301)
+        );
+        for none in [
+            "ASK",
+            "ASK:",
+            "Hmm, probably fine",
+            "ALLOW",
+            "",
+            "Asking about it",
+        ] {
+            assert_eq!(reason(none), None, "{none:?}");
         }
     }
 

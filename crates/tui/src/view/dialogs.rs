@@ -460,8 +460,8 @@ fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
 /// The keys under a permission question. The "always" option names what it would allow (`git push *`), which
 /// is not always the whole tool, and is left out when the agent offers none.
 /// A question to allow a call, in `width` columns and at most `room` rows: the question, what it is about (a
-/// command with all of its lines, cut with a note when longer than there is room for), the answers numbered with
-/// the chosen one marked, and the keys.
+/// command with all of its lines, cut with a note when longer than there is room for), why it is asked when the
+/// agent says, the answers numbered with the chosen one marked, and the keys.
 pub(super) fn permission_lines(
     p: &crate::app::Permission,
     width: u16,
@@ -470,8 +470,12 @@ pub(super) fn permission_lines(
     let dim = fg(theme().dim);
     let width = width.max(8) as usize;
     let choices = p.choices();
-    // The question, a gap, a gap after the subject, the answers, a gap and the keys.
-    let fixed = 5 + choices.len();
+    let why: Vec<String> = p
+        .reason()
+        .map(|r| wrap_columns(&format!("Why: {}", clean(&r).trim()), width - 2))
+        .unwrap_or_default();
+    // The question, a gap, a gap after the subject, why, the answers, a gap and the keys.
+    let fixed = 5 + why.len() + choices.len();
     let mut lines = vec![
         Line::styled(p.question(), Style::default().add_modifier(Modifier::BOLD)),
         Line::raw(""),
@@ -490,6 +494,7 @@ pub(super) fn permission_lines(
     } else {
         lines.extend(subject.iter().map(|l| Line::raw(format!("  {l}"))));
     }
+    lines.extend(why.iter().map(|l| Line::styled(format!("  {l}"), dim)));
     lines.push(Line::raw(""));
     for (i, (label, _)) in choices.iter().enumerate() {
         let line = format!("{}. {label}", i + 1);

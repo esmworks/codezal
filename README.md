@@ -414,7 +414,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   sees what you wrote in the session and the call, not the agent's reasoning or what tools returned. A call it judges
   an ordinary step toward your request runs without a question; one that deletes or overwrites work, pushes,
   publishes, touches secrets, changes the system, runs downloaded code or goes beyond what you asked is put to you
-  as in `ask`, as is every call when the review fails or its answer is unclear. Its yes is never remembered, and each
+  as in `ask`, as is every call when the review fails or its answer is unclear. The question then says why it is
+  asked: the reviewer's reason, or that every mode asks about it. Its yes is never remembered, and each
   review is a model call that is paid for. A repository's own config may not choose it, since it asks less than
   `ask`.
   `plan` is for working out what to do before anything is changed. The model is told to look around, ask about

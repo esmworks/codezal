@@ -203,11 +203,19 @@ fn refused_in_plan(tool: &dyn Tool, name: &str) -> Option<String> {
     })
 }
 
-/// The labels of the answers that are kept beyond the call, when they are offered.
+/// The labels of the answers that are kept beyond the call, when they are offered, and why the call is asked
+/// about when the mode says.
 struct Kept {
     always: Option<String>,
     never: Option<String>,
+    why: Option<String>,
 }
+
+/// Why auto mode asks about a call it never shows the reviewer.
+const EVERY_MODE_REACH: &str =
+    "it may delete outside the project or reach the saved API keys, which every mode asks about";
+const EVERY_MODE_UNDECIDED: &str =
+    "a permission rule refuses some commands, and this one cannot be told apart from them";
 
 enum Permission {
     Allow,
@@ -326,14 +334,22 @@ impl Session {
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
         // In auto mode the reviewer may spare the question; what is asked about in every mode never goes to it.
-        if !allowed && mode == MODE_AUTO && !reaches_out && !undecided {
-            match self
-                .review(eng, tool.as_ref(), &c.name, &args, &req.outside, cancel)
-                .await
-            {
-                Review::Allow => allowed = true,
-                Review::Ask => {}
-                Review::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
+        // Either way the question says why it is asked, since in this mode most calls are not.
+        let mut why = None;
+        if !allowed && mode == MODE_AUTO {
+            if reaches_out {
+                why = Some(EVERY_MODE_REACH.to_string());
+            } else if undecided {
+                why = Some(EVERY_MODE_UNDECIDED.to_string());
+            } else {
+                match self
+                    .review(eng, tool.as_ref(), &c.name, &args, &req.outside, cancel)
+                    .await
+                {
+                    Review::Allow => allowed = true,
+                    Review::Ask(reason) => why = Some(reason),
+                    Review::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
+                }
             }
         }
         if !allowed {
@@ -355,7 +371,7 @@ impl Session {
                     tool.as_ref(),
                     c,
                     &args,
-                    Kept { always, never },
+                    Kept { always, never, why },
                     cancel,
                 )
                 .await
@@ -457,7 +473,7 @@ impl Session {
         kept: Kept,
         cancel: &CancellationToken,
     ) -> Permission {
-        let Kept { always, never } = kept;
+        let Kept { always, never, why } = kept;
         // The change an edit would make, so the question shows what is allowed.
         let content = tool.preview(args, &self.cwd).await.map(|d| {
             vec![ToolCallContent::Diff {
@@ -476,6 +492,7 @@ impl Session {
                 content,
                 locations: Some(tool.locations(args, &self.cwd)).filter(|l| !l.is_empty()),
                 raw_input: Some(args.clone()),
+                meta: why.map(|w| json!({ "codezal": { "askReason": w } })),
                 ..Default::default()
             },
             options: [

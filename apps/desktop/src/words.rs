@@ -572,6 +572,15 @@ pub fn confirm_remove_folder(name: &str) -> String {
     }
 }
 
+/// Why auto mode asks about a call, as the agent gave it, under the question.
+pub fn ask_reason(reason: &str) -> String {
+    format!(
+        "{} {}",
+        pick("Neden soruluyor:", "Why it asks:"),
+        reason.trim()
+    )
+}
+
 /// The permission mode's name, by codezal's id for it.
 pub fn mode_name(id: &str) -> String {
     match id {

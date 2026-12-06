@@ -233,7 +233,8 @@ pub struct ToolCallUpdate {
     pub raw_input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_output: Option<Value>,
-    /// Extra data: codezal puts `codezal.parentToolCallId` here for a subagent's calls.
+    /// Extra data: codezal puts `codezal.parentToolCallId` here for a subagent's calls, and in a permission
+    /// question `codezal.askReason`, why auto mode asks about the call, for the client to show with it.
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }

@@ -359,12 +359,21 @@ impl Host {
                     .map(|l| l.path.clone())
                     .collect();
                 let can_save = request.options.iter().any(|o| o.kind == "allow_always");
+                // Auto mode says why it asks, since in that mode most calls are not asked about.
+                let message = request
+                    .tool_call
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.pointer("/codezal/askReason"))
+                    .and_then(Value::as_str)
+                    .map(crate::words::ask_reason)
+                    .unwrap_or_default();
                 self.pending.push(Pending::Permission {
                     id: id.clone(),
                     session: request.session_id.clone(),
                     action,
                     resources,
-                    message: String::new(),
+                    message,
                     input: Vec::new(),
                     can_save,
                     required: true,
