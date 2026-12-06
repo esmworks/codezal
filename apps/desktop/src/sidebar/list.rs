@@ -87,6 +87,8 @@ pub fn build<'a>(
     now: chrono::DateTime<chrono::Utc>,
     keep: impl Fn(&str) -> bool,
 ) -> List<'a> {
+    // A chat open in a worktree puts the window there; the folder listed is the worktree's project.
+    let current = project_of(current);
     let mut list = List::default();
     let mut found: Vec<Group<'a>> = Vec::new();
     for v in sessions {
@@ -421,5 +423,23 @@ mod tests {
         // With no anchor on screen it counts from the open chat.
         let (m, _) = super::pick(&[], Some("gone"), Some("c"), &shown, "a", true);
         assert_eq!(m, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_window_in_a_worktree_lists_its_project_not_the_worktree() {
+        let list = vec![session(
+            "d",
+            "/p/app/.claude/worktrees/x-1",
+            Some("Try a branch"),
+        )];
+        let got = super::build(
+            &list,
+            &Saved::default(),
+            "/p/app/.claude/worktrees/x-1",
+            Some("d"),
+            now(),
+            |_| true,
+        );
+        assert_eq!(shape(&got), [("/p/app".into(), vec!["d".into()])]);
     }
 }

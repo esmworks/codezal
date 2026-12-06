@@ -273,8 +273,7 @@ fn delete(s: &mut Host, ids: &[String]) {
     s.sidebar.save();
 }
 
-/// Takes a folder off the list: its chats go to the archive, where nothing is lost, and it is no longer kept. The
-/// window, if it was on that folder with no chat open, moves to the next folder listed.
+/// Takes a folder off the list: its chats go to the archive, where nothing is lost, and it is no longer kept.
 fn remove_folder(s: &mut Host, path: &str) {
     let ids: Vec<String> = s
         .sessions
@@ -286,13 +285,19 @@ fn remove_folder(s: &mut Host, path: &str) {
     s.sidebar.saved.folders.retain(|f| f != path);
     s.sidebar.saved.set_closed(path, false);
     s.sidebar.save();
-    if s.cwd == path && s.session.is_none() {
+    // The window's folder is always listed, so while it is this one the group would stay, empty. The open chat,
+    // archived with the rest, gives way to a new one, and the window moves to the next folder listed; with none
+    // left, it stays where it is.
+    if project_of(&s.cwd) == path {
         let next = layout(s)
             .groups
             .iter()
             .map(|g| g.path.clone())
             .find(|p| p != path);
         if let Some(next) = next {
+            if s.session.is_some() {
+                s.new_session();
+            }
             s.cwd = next;
         }
     }
