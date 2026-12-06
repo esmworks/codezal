@@ -130,7 +130,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | s.panel.poll(&cwd, wake.as_ref())
         | panel::background::tick(s, tx)
         | panel::browser::tick(s, tx)
-        | settings::poll(s, tx);
+        | settings::poll(s, tx)
+        | search::tick(s);
     choices::tick(s);
     cards::tick(s);
     if changed {

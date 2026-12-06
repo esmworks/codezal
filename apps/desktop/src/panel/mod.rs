@@ -8,7 +8,7 @@ pub mod changes;
 pub mod files;
 mod git;
 pub mod terminal;
-mod work;
+pub mod work;
 
 use rune::{El, Icon, TextStyle, Tx, Waker, col, el, icon, row, text};
 use session_view::palette::Pal;
