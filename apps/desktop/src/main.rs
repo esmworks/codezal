@@ -156,7 +156,13 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     }
     if s.panel.open {
         let room = cx.window_size().0 - sidebar::WIDTH;
-        window = window.child(panel::view(s, p, panel::width(s, room)));
+        // Filling the window, the panel is as wide as the room it takes.
+        let width = if s.panel.full {
+            room
+        } else {
+            panel::width(s, room)
+        };
+        window = window.child(panel::view(s, p, width));
     }
     window
         // A paste while a terminal has the keyboard goes to its shell.

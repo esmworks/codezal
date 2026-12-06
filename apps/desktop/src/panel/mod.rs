@@ -404,35 +404,49 @@ fn menu(s: &Host, p: &Pal) -> El {
     list
 }
 
-/// With no tab open, the panel offers them as tiles.
-fn tiles(p: &Pal) -> El {
-    let mut grid = row().key("panel-tiles").gap(10.0).wrap().center();
-    for tab in Tab::ALL {
-        grid = grid.child(
-            col()
-                .key(format!("tile-{}", tab.key()))
-                .size(118.0, 104.0)
-                .gap(10.0)
-                .radius(12.0)
-                .center()
-                .fill(p.layer1)
-                .border(1.0, p.border_muted)
-                .hover(p.hover)
-                .child(icon(tab.icon(), 20.0).color(p.muted))
-                .child(text(tab.label()).font(style(13.0, 400.0)).color(p.text))
-                .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-                    let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
-                    s.panel.show(tab, &cwd, wake.as_ref());
-                    focus_terminal(s, tx);
-                    tx.instant();
-                }),
-        );
+const TILE_W: f32 = 118.0;
+const TILE_GAP: f32 = 10.0;
+const TILES_PAD: f32 = 16.0;
+
+/// How many tiles fit side by side in a panel `width` points wide; never fewer than one.
+fn tile_columns(width: f32) -> usize {
+    let room = width - 2.0 * TILES_PAD + TILE_GAP;
+    ((room / (TILE_W + TILE_GAP)).floor() as usize).clamp(1, Tab::ALL.len())
+}
+
+/// With no tab open, the panel offers them as tiles, in as many columns as its width holds.
+fn tiles(p: &Pal, width: f32) -> El {
+    let mut grid = col().key("panel-tiles").gap(TILE_GAP).center_y();
+    for line in Tab::ALL.chunks(tile_columns(width)) {
+        let mut row_el = row().gap(TILE_GAP);
+        for &tab in line {
+            row_el = row_el.child(
+                col()
+                    .key(format!("tile-{}", tab.key()))
+                    .size(TILE_W, 104.0)
+                    .gap(10.0)
+                    .radius(12.0)
+                    .center()
+                    .fill(p.layer1)
+                    .border(1.0, p.border_muted)
+                    .hover(p.hover)
+                    .child(icon(tab.icon(), 20.0).color(p.muted))
+                    .child(text(tab.label()).font(style(13.0, 400.0)).color(p.text))
+                    .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+                        let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+                        s.panel.show(tab, &cwd, wake.as_ref());
+                        focus_terminal(s, tx);
+                        tx.instant();
+                    }),
+            );
+        }
+        grid = grid.child(row_el);
     }
     el().key("panel-empty")
         .w_full()
         .grow(1.0)
         .center()
-        .px(16.0)
+        .px(TILES_PAD)
         .child(grid)
 }
 
@@ -466,7 +480,7 @@ pub fn width(s: &Host, room: f32) -> f32 {
 
 pub fn view(s: &Host, p: &Pal, width: f32) -> El {
     let body = match s.panel.active {
-        None => tiles(p),
+        None => tiles(p, width),
         Some(Tab::Changes) => changes::view(s, p),
         Some(Tab::Files) => files::view(s, p, width),
         Some(Tab::Background) => background::view(s, p),
@@ -484,6 +498,8 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                // Nothing a tab draws reaches over the chat beside it.
+                .clip_rounded(0.0)
                 .child(body),
         );
     panel = if s.panel.full {
@@ -512,4 +528,26 @@ pub fn toggle(p: &Pal, open: bool) -> El {
             s.toggle_panel();
             tx.instant();
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_fit_the_panel() {
+        // At its narrowest the panel still shows one tile per line.
+        assert_eq!(tile_columns(MIN_W), 1);
+        assert_eq!(tile_columns(WIDTH), 2);
+        // Wide enough, all five share a line, and never more.
+        assert_eq!(tile_columns(700.0), 5);
+        assert_eq!(tile_columns(4000.0), 5);
+        for w in [MIN_W, WIDTH, 500.0, 700.0] {
+            let n = tile_columns(w) as f32;
+            assert!(
+                n * TILE_W + (n - 1.0) * TILE_GAP + 2.0 * TILES_PAD
+                    <= w.max(TILE_W + 2.0 * TILES_PAD)
+            );
+        }
+    }
 }
