@@ -217,7 +217,7 @@ async fn on_start(home: &Path, version: String, install: bool) -> Found {
     if tried.trim() == version {
         return Found::Out {
             version,
-            how: "/update installs it".into(),
+            how: "it was installed on its own already, or tried; /update tries again".into(),
         };
     }
     install_running(home, version).await
@@ -273,12 +273,17 @@ async fn install(command: &[String], exe: &Path, version: String, log: &Path) ->
         Ok(o) => o,
         Err(e) => return failed(format!("cannot write {}: {e}", log.display())),
     };
-    let child = tokio::process::Command::new(&command[0])
+    let mut child = tokio::process::Command::new(&command[0]);
+    child
         .args(&command[1..])
         .stdin(std::process::Stdio::null())
         .stdout(output.0)
-        .stderr(output.1)
-        .status();
+        .stderr(output.1);
+    // A group of its own, so closing the terminal while it runs does not stop it halfway through writing the
+    // global package, which would leave no codezal that starts.
+    #[cfg(unix)]
+    child.process_group(0);
+    let child = child.status();
     match tokio::time::timeout(INSTALL_TIME, child).await {
         Err(_) => return failed(format!("`{shown}` did not finish in 10 minutes")),
         Ok(Err(e)) => return failed(format!("cannot run {}: {e}", command[0])),
@@ -427,7 +432,7 @@ mod tests {
             found,
             Found::Out {
                 version: "99.0.0".into(),
-                how: "/update installs it".into()
+                how: "it was installed on its own already, or tried; /update tries again".into()
             }
         );
         let told = on_start(home.path(), "99.0.0".into(), false).await;
