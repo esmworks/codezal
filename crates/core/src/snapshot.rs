@@ -810,31 +810,48 @@ mod tests {
         assert!(err.contains("no longer kept"), "{err}");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_restore_that_fails_half_way_leaves_the_files_as_they_were() {
-        use std::os::unix::fs::PermissionsExt;
         if !git_present() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let (repo, s) = repo(tmp.path());
         write(&repo.join("changed.txt"), "1");
-        std::fs::create_dir_all(repo.join("locked")).unwrap();
         let start = s.capture("s1", None, "start").await.unwrap();
         write(&repo.join("changed.txt"), "2");
-        write(&repo.join("a-made.txt"), "x");
-        write(&repo.join("locked/made.txt"), "y");
-        // The new file in this folder cannot be deleted.
-        std::fs::set_permissions(repo.join("locked"), std::fs::Permissions::from_mode(0o555))
+        write(&repo.join("made.txt"), "x");
+        write(&repo.join("folder/made.txt"), "y");
+        // The snapshot's copy of changed.txt is lost, so the restore fails after it has deleted the new files.
+        // A folder made read-only would not stop a run as root, which may delete in it all the same.
+        let blob = std::process::Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut git| {
+                use std::io::Write;
+                git.stdin.take().unwrap().write_all(b"1")?;
+                git.wait_with_output()
+            })
             .unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let object = tmp
+            .path()
+            .join("store/objects")
+            .join(&blob[..2])
+            .join(blob[2..].trim());
+        // Git writes its objects read-only, and Windows deletes no read-only file.
+        let mut permissions = std::fs::metadata(&object).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&object, permissions).unwrap();
+        std::fs::remove_file(&object).unwrap();
         let err = s.restore("s1", &start, &since(&start)).await.unwrap_err();
-        std::fs::set_permissions(repo.join("locked"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
         assert!(err.contains("left as they were"), "{err}");
         assert_eq!(read(&repo.join("changed.txt")).unwrap(), "2");
-        assert_eq!(read(&repo.join("a-made.txt")).unwrap(), "x");
-        assert_eq!(read(&repo.join("locked/made.txt")).unwrap(), "y");
+        assert_eq!(read(&repo.join("made.txt")).unwrap(), "x");
+        assert_eq!(read(&repo.join("folder/made.txt")).unwrap(), "y");
     }
 
     #[tokio::test]
