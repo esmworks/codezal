@@ -1,0 +1,476 @@
+//! ACP session updates folded into the transcript the timeline draws.
+//!
+//! ACP has no update that starts or ends a turn: a turn runs while its `session/prompt` request is unanswered, and
+//! a history replayed by `session/load` is a run of chunks with no message ids. So the person's words open a new
+//! exchange, the agent's first output after them opens the reply it goes to, and the app says when a turn or a
+//! replay is over. Times come in from outside, so the fold can be tried with fixed ones.
+
+use std::collections::HashMap;
+
+use codezal_protocol::{
+    ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
+};
+use opencode_kit::model::{
+    Assistant, Message, Notice, NoticeKind, Part, ToolStatus, Transcript, set_user_created,
+};
+use serde_json::{Value, json};
+
+/// How a turn ended, as the app learnt it from the prompt's answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ended {
+    Done,
+    Stopped,
+    Failed(String),
+}
+
+pub struct Fold {
+    pub transcript: Transcript,
+    /// The reply the agent's output goes to, by its place in the messages.
+    open: Option<usize>,
+    /// Each call's kind and title, which later updates of it may leave out.
+    calls: HashMap<String, (Option<ToolKind>, String)>,
+    next: u64,
+    pub title: Option<String>,
+    pub cost: Option<String>,
+}
+
+impl Fold {
+    pub fn new(session: &str) -> Self {
+        Fold {
+            transcript: Transcript {
+                session: session.into(),
+                messages: Vec::new(),
+            },
+            open: None,
+            calls: HashMap::new(),
+            next: 0,
+            title: None,
+            cost: None,
+        }
+    }
+
+    fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}{}-{:05}", self.transcript.session, self.next)
+    }
+
+    /// The person's words: they close the reply before them, and the agent's next output starts a new one.
+    pub fn user(&mut self, text: &str, now: i64) {
+        self.close(now);
+        let id = self.id("u");
+        set_user_created(&id, now);
+        self.transcript.messages.push(Message::User {
+            id,
+            text: text.to_owned(),
+        });
+    }
+
+    /// Ends the turn that ran: a reply still open is finished, its unfinished calls with it.
+    pub fn end(&mut self, how: Ended, now: i64) {
+        if let Some(a) = self.open_reply() {
+            match &how {
+                Ended::Done => {}
+                Ended::Stopped => stop_calls(a, "stopped"),
+                Ended::Failed(e) => {
+                    stop_calls(a, e);
+                    a.error = Some(e.clone());
+                }
+            }
+        } else if let Ended::Failed(e) = how {
+            // A turn that failed before any output still says why.
+            let id = self.id("n");
+            self.transcript.messages.push(Message::Notice(Notice {
+                id,
+                kind: NoticeKind::Text(e),
+            }));
+        }
+        self.close(now);
+    }
+
+    fn close(&mut self, now: i64) {
+        if let Some(a) = self.open_reply() {
+            finish_reasoning(a, now);
+            a.completed.get_or_insert(now);
+        }
+        self.open = None;
+    }
+
+    fn open_reply(&mut self) -> Option<&mut Assistant> {
+        match self.transcript.messages.get_mut(self.open?) {
+            Some(Message::Assistant(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The reply the agent's output goes to, opened at its first output.
+    fn reply(&mut self, now: i64) -> &mut Assistant {
+        if self.open_reply().is_none() {
+            let id = self.id("a");
+            self.transcript.messages.push(Message::Assistant(Assistant {
+                id,
+                created: now,
+                ..Default::default()
+            }));
+            self.open = Some(self.transcript.messages.len() - 1);
+        }
+        self.open_reply().expect("just opened")
+    }
+
+    pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
+        match update {
+            SessionUpdate::UserMessageChunk { content, meta, .. } => {
+                let text = block_text(content);
+                let news = meta
+                    .as_ref()
+                    .and_then(|m| m.pointer("/codezal/news"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if news {
+                    // News the agent put in for the model (a background command ended): not the person's words.
+                    let id = self.id("n");
+                    self.transcript.messages.push(Message::Notice(Notice {
+                        id,
+                        kind: NoticeKind::Text(text),
+                    }));
+                } else if self.open.is_none()
+                    && let Some(Message::User { text: last, .. }) =
+                        self.transcript.messages.last_mut()
+                {
+                    // One message replayed in several parts.
+                    last.push_str("\n\n");
+                    last.push_str(&text);
+                } else {
+                    self.user(&text, now);
+                }
+            }
+            SessionUpdate::AgentMessageChunk { content, .. } => {
+                let text = block_text(content);
+                let a = self.reply(now);
+                finish_reasoning(a, now);
+                if !matches!(a.parts.last(), Some(Part::Text { .. })) {
+                    a.parts.push(Part::Text {
+                        text: String::new(),
+                    });
+                }
+                if let Some(Part::Text { text: t }) = a.parts.last_mut() {
+                    t.push_str(&text);
+                }
+            }
+            SessionUpdate::AgentThoughtChunk { content, .. } => {
+                let text = block_text(content);
+                let a = self.reply(now);
+                match a.parts.last_mut() {
+                    Some(Part::Reasoning {
+                        text: t,
+                        completed: None,
+                        ..
+                    }) => t.push_str(&text),
+                    _ => a.parts.push(Part::Reasoning {
+                        text,
+                        started: now,
+                        completed: None,
+                    }),
+                }
+            }
+            SessionUpdate::ToolCall(call) => {
+                self.calls
+                    .insert(call.tool_call_id.clone(), (call.kind, call.title.clone()));
+                let raw = call.raw_input.clone().unwrap_or(Value::Null);
+                let (name, input) = crate::tool::shape(call.kind, &call.title, &raw);
+                let a = self.reply(now);
+                finish_reasoning(a, now);
+                a.parts.push(Part::Tool {
+                    id: call.tool_call_id.clone(),
+                    name,
+                    status: status(call.status),
+                    title: call.title.clone(),
+                    input,
+                    files: Vec::new(),
+                    metadata: json!({}),
+                });
+                let update = ToolCallUpdate {
+                    tool_call_id: call.tool_call_id.clone(),
+                    content: Some(call.content.clone()),
+                    ..Default::default()
+                };
+                self.update_call(&update);
+            }
+            SessionUpdate::ToolCallUpdate(u) => self.update_call(u),
+            SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t.clone()),
+            SessionUpdate::UsageUpdate { cost: Some(c), .. } => {
+                self.cost = Some(format!("{:.2} {}", c.amount, c.currency))
+            }
+            _ => {}
+        }
+    }
+
+    fn update_call(&mut self, u: &ToolCallUpdate) {
+        let (kind, title) = self
+            .calls
+            .get(&u.tool_call_id)
+            .cloned()
+            .unwrap_or((u.kind, String::new()));
+        let Some(Part::Tool {
+            name,
+            status: st,
+            title: t,
+            input,
+            metadata,
+            ..
+        }) = self.find_call(&u.tool_call_id)
+        else {
+            return;
+        };
+        if let Some(new) = &u.title {
+            *t = new.clone();
+        }
+        if let Some(raw) = &u.raw_input {
+            let shown = if title.is_empty() { t.clone() } else { title };
+            (*name, *input) = crate::tool::shape(kind.or(u.kind), &shown, raw);
+        }
+        if let Some(s) = u.status {
+            *st = status(Some(s));
+        }
+        let mut output = String::new();
+        for c in u.content.iter().flatten() {
+            match c {
+                ToolCallContent::Content { content } => output.push_str(&block_text(content)),
+                // The whole file before and after: the diff view draws it better than the replacements alone.
+                ToolCallContent::Diff {
+                    path,
+                    old_text,
+                    new_text,
+                } if name == "edit" || name == "write" => {
+                    *name = "edit".into();
+                    *input = json!({ "filePath": path, "oldString": old_text.clone().unwrap_or_default(), "newString": new_text });
+                }
+                _ => {}
+            }
+        }
+        if !output.is_empty() {
+            metadata["output"] = output.clone().into();
+            if *st == ToolStatus::Error {
+                set_error(metadata, &output);
+            }
+        }
+    }
+
+    fn find_call(&mut self, id: &str) -> Option<&mut Part> {
+        self.transcript
+            .messages
+            .iter_mut()
+            .rev()
+            .find_map(|m| match m {
+                Message::Assistant(a) => a
+                    .parts
+                    .iter_mut()
+                    .find(|p| matches!(p, Part::Tool { id: i, .. } if i == id)),
+                _ => None,
+            })
+    }
+}
+
+fn status(s: Option<ToolCallStatus>) -> ToolStatus {
+    match s {
+        Some(ToolCallStatus::Completed) => ToolStatus::Completed,
+        Some(ToolCallStatus::Failed) => ToolStatus::Error,
+        Some(ToolCallStatus::InProgress) => ToolStatus::Running,
+        Some(ToolCallStatus::Pending) | None => ToolStatus::Pending,
+    }
+}
+
+fn stop_calls(a: &mut Assistant, why: &str) {
+    for p in &mut a.parts {
+        if let Part::Tool {
+            status, metadata, ..
+        } = p
+            && matches!(status, ToolStatus::Pending | ToolStatus::Running)
+        {
+            *status = ToolStatus::Error;
+            set_error(metadata, why);
+        }
+    }
+}
+
+/// Keeps a failed call's message where the timeline's error card reads it.
+fn set_error(metadata: &mut Value, message: &str) {
+    if let Value::Object(m) = opencode_kit::model::tool_error_metadata(message) {
+        for (k, v) in m {
+            metadata[k] = v;
+        }
+    }
+}
+
+fn finish_reasoning(a: &mut Assistant, now: i64) {
+    for p in &mut a.parts {
+        if let Part::Reasoning {
+            completed: c @ None,
+            ..
+        } = p
+        {
+            *c = Some(now);
+        }
+    }
+}
+
+fn block_text(b: &ContentBlock) -> String {
+    match b {
+        ContentBlock::Text { text } => text.clone(),
+        ContentBlock::ResourceLink { name, uri, .. } => format!("[{name}]({uri})"),
+        ContentBlock::Image { .. } => "[image]".into(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Updates as the agent writes them, one JSON object a line, the way a recording keeps them.
+    fn feed(fold: &mut Fold, lines: &str) {
+        for (i, line) in lines.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+            let update: SessionUpdate =
+                serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+            fold.apply(&update, 1000 + i as i64);
+        }
+    }
+
+    fn reply(fold: &Fold, at: usize) -> &Assistant {
+        match &fold.transcript.messages[at] {
+            Message::Assistant(a) => a,
+            m => panic!("not a reply: {m:?}"),
+        }
+    }
+
+    #[test]
+    fn a_live_turn_streams_into_one_reply() {
+        let mut f = Fold::new("s1");
+        f.user("list the files", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Looking"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Let me "}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"look."}}
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress"}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt\n"}}]}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"One file."}}
+        "#,
+        );
+        f.end(Ended::Done, 2000);
+        assert_eq!(f.transcript.messages.len(), 2);
+        let a = reply(&f, 1);
+        assert_eq!(a.completed, Some(2000));
+        assert!(matches!(
+            &a.parts[0],
+            Part::Reasoning {
+                completed: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(&a.parts[1], Part::Text { text } if text == "Let me look."));
+        match &a.parts[2] {
+            Part::Tool {
+                name,
+                status,
+                metadata,
+                ..
+            } => {
+                assert_eq!((name.as_str(), status), ("bash", &ToolStatus::Completed));
+                assert_eq!(metadata["output"], "a.txt\n");
+            }
+            p => panic!("{p:?}"),
+        }
+        assert!(matches!(&a.parts[3], Part::Text { text } if text == "One file."));
+    }
+
+    #[test]
+    fn a_replayed_history_opens_a_reply_after_each_message() {
+        let mut f = Fold::new("s1");
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"and more"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi."}}
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"again"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Yes."}}
+        "#,
+        );
+        f.end(Ended::Done, 5000);
+        let kinds: Vec<_> = f
+            .transcript
+            .messages
+            .iter()
+            .map(|m| matches!(m, Message::User { .. }))
+            .collect();
+        assert_eq!(kinds, [true, false, true, false]);
+        assert!(
+            matches!(&f.transcript.messages[0], Message::User { text, .. } if text == "hello\n\nand more")
+        );
+        assert!(reply(&f, 1).completed.is_some() && reply(&f, 3).completed == Some(5000));
+    }
+
+    #[test]
+    fn a_stopped_turn_ends_its_running_calls() {
+        let mut f = Fold::new("s1");
+        f.user("sleep", 1);
+        feed(
+            &mut f,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"sleep 100","kind":"execute","status":"in_progress","rawInput":{"command":"sleep 100"}}"#,
+        );
+        f.end(Ended::Stopped, 9);
+        match &reply(&f, 1).parts[0] {
+            Part::Tool { status, .. } => assert_eq!(status, &ToolStatus::Error),
+            p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failure_before_any_output_is_still_shown() {
+        let mut f = Fold::new("s1");
+        f.user("hi", 1);
+        f.end(Ended::Failed("no provider".into()), 2);
+        assert!(
+            matches!(&f.transcript.messages[1], Message::Notice(Notice { kind: NoticeKind::Text(t), .. }) if t == "no provider")
+        );
+    }
+
+    #[test]
+    fn an_edit_takes_the_files_diff_when_it_comes() {
+        let mut f = Fold::new("s1");
+        f.user("fix", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.rs","kind":"edit","status":"pending","rawInput":{"path":"a.rs","edits":[{"oldText":"x","newText":"y"}]}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed","content":[{"type":"diff","path":"/w/a.rs","oldText":"let x;\n","newText":"let y;\n"}]}
+        "#,
+        );
+        match &reply(&f, 1).parts[0] {
+            Part::Tool { name, input, .. } => {
+                assert_eq!(name, "edit");
+                assert_eq!(input["oldString"], "let x;\n");
+                assert_eq!(input["filePath"], "/w/a.rs");
+            }
+            p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn the_title_and_cost_are_kept() {
+        let mut f = Fold::new("s1");
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"session_info_update","title":"Files"}
+            {"sessionUpdate":"usage_update","used":10,"size":100,"cost":{"amount":0.012,"currency":"USD"}}
+        "#,
+        );
+        assert_eq!(
+            (f.title.as_deref(), f.cost.as_deref()),
+            (Some("Files"), Some("0.01 USD"))
+        );
+    }
+}

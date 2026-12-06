@@ -1,0 +1,219 @@
+//! The agent, `codezal acp`, run as a child process and talked to over ACP, the way the terminal UI talks to it.
+//!
+//! The ACP client needs tokio, and the window runs on its own loop, so the agent lives on a runtime of its own.
+//! The window sends it [`Ask`]s; what comes back waits in an inbox, and the window is woken to read it.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use codezal_client::{AcpClient, Event};
+use codezal_protocol::{
+    QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
+    RpcError, SessionNotification, method,
+};
+use rune::Waker;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::fold::Ended;
+
+/// What the window asks of the agent.
+pub enum Ask {
+    New { cwd: String },
+    Load { session: String, cwd: String },
+    List,
+    Prompt { session: String, text: String },
+    Cancel { session: String },
+}
+
+/// What the agent sent back, in the order it came.
+pub enum Incoming {
+    /// The agent is running and has answered `initialize`.
+    Ready,
+    /// The agent could not be started, or its output ended.
+    Gone(String),
+    Update(SessionNotification),
+    /// A session was opened; a loaded one has replayed its history by now.
+    Opened {
+        session: String,
+        cwd: String,
+    },
+    Failed(String),
+    Ended {
+        session: String,
+        how: Ended,
+    },
+    Sessions(Vec<Value>),
+    Permission {
+        request: RequestPermissionRequest,
+        reply: oneshot::Sender<RequestPermissionResponse>,
+    },
+    Question {
+        request: QuestionRequest,
+        reply: oneshot::Sender<QuestionResponse>,
+    },
+}
+
+pub type Inbox = Arc<Mutex<VecDeque<Incoming>>>;
+
+pub struct Agent {
+    asks: mpsc::UnboundedSender<Ask>,
+    inbox: Inbox,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Agent {
+    /// Starts `exe acp` on a runtime of its own; `wake` is called whenever something lands in the inbox.
+    pub fn start(exe: PathBuf, wake: Waker) -> Agent {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let inbox: Inbox = Arc::default();
+        let (asks, rx) = mpsc::unbounded_channel();
+        let post = Post {
+            inbox: inbox.clone(),
+            wake,
+        };
+        runtime.spawn(run(exe, rx, post));
+        Agent {
+            asks,
+            inbox,
+            _runtime: runtime,
+        }
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        let _ = self.asks.send(ask);
+    }
+
+    pub fn drain(&self) -> Vec<Incoming> {
+        self.inbox
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone)]
+struct Post {
+    inbox: Inbox,
+    wake: Waker,
+}
+
+impl Post {
+    fn send(&self, m: Incoming) {
+        if let Ok(mut q) = self.inbox.lock() {
+            q.push_back(m);
+        }
+        (self.wake)();
+    }
+}
+
+fn log_file() -> PathBuf {
+    std::env::temp_dir().join("codezal-desktop-agent.log")
+}
+
+async fn run(exe: PathBuf, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
+    let (client, mut events) = match AcpClient::spawn(&exe, &["acp"], Some(&log_file())).await {
+        Ok(c) => c,
+        Err(e) => return post.send(Incoming::Gone(format!("{e:#}"))),
+    };
+    if let Err(e) = client.initialize(true).await {
+        return post.send(Incoming::Gone(e.message));
+    }
+    post.send(Incoming::Ready);
+    loop {
+        tokio::select! {
+            ask = asks.recv() => match ask {
+                Some(ask) => {
+                    let (client, post) = (client.clone(), post.clone());
+                    tokio::spawn(async move { answer(&client, ask, &post).await });
+                }
+                // The window is gone: stop the agent and its commands.
+                None => {
+                    client.shutdown().await;
+                    return;
+                }
+            },
+            event = events.recv() => match event {
+                Some(Event::Update(n)) => post.send(Incoming::Update(n)),
+                Some(Event::Permission { request, reply }) => post.send(Incoming::Permission { request, reply }),
+                Some(Event::Question { request, reply }) => post.send(Incoming::Question { request, reply }),
+                // News for an idle session starts a turn for it at once, as the terminal UI does when it is idle.
+                Some(Event::Wakeup { session_id }) => {
+                    let (client, post) = (client.clone(), post.clone());
+                    tokio::spawn(async move {
+                        let r = client.request(method::SESSION_WAKE, json!({ "sessionId": session_id })).await;
+                        post.send(Incoming::Ended { session: session_id, how: ended(r) });
+                    });
+                }
+                Some(Event::Closed) | None => {
+                    return post.send(Incoming::Gone(format!("the agent stopped; its log is {}", log_file().display())));
+                }
+            },
+        }
+    }
+}
+
+async fn answer(client: &AcpClient, ask: Ask, post: &Post) {
+    match ask {
+        Ask::New { cwd } => {
+            match client
+                .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
+                .await
+            {
+                Ok(v) => match v["sessionId"].as_str() {
+                    Some(id) => post.send(Incoming::Opened {
+                        session: id.to_owned(),
+                        cwd,
+                    }),
+                    None => post.send(Incoming::Failed("session/new gave no session id".into())),
+                },
+                Err(e) => post.send(Incoming::Failed(e.message)),
+            }
+        }
+        Ask::Load { session, cwd } => {
+            let r = client
+                .request(
+                    method::SESSION_LOAD,
+                    json!({ "sessionId": session, "cwd": cwd, "mcpServers": [] }),
+                )
+                .await;
+            match r {
+                Ok(_) => post.send(Incoming::Opened { session, cwd }),
+                Err(e) => post.send(Incoming::Failed(e.message)),
+            }
+        }
+        Ask::List => match client.request(method::SESSION_LIST, json!({})).await {
+            Ok(v) => post.send(Incoming::Sessions(
+                v["sessions"].as_array().cloned().unwrap_or_default(),
+            )),
+            Err(e) => post.send(Incoming::Failed(e.message)),
+        },
+        Ask::Prompt { session, text } => {
+            let r = client
+                .request(
+                    method::SESSION_PROMPT,
+                    json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
+                )
+                .await;
+            post.send(Incoming::Ended {
+                session,
+                how: ended(r),
+            });
+        }
+        Ask::Cancel { session } => client.cancel(&session),
+    }
+}
+
+/// How a turn ended, from the answer to the request that ran it.
+fn ended(r: Result<Value, RpcError>) -> Ended {
+    match r {
+        Ok(v) if v["stopReason"] == "cancelled" => Ended::Stopped,
+        Ok(_) => Ended::Done,
+        Err(e) => Ended::Failed(e.message),
+    }
+}

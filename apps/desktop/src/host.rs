@@ -1,0 +1,437 @@
+//! The window's state, and what the timeline, the composer and the dock ask of it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use codezal_protocol::{
+    PermissionOption, PermissionOutcome, QuestionAnswer, QuestionResponse,
+    RequestPermissionResponse,
+};
+use opencode_kit::model::{Field, FieldKind, FieldOption, Pending, Transcript};
+use rune::{El, TextEdit, Tx};
+use rune_knobs::Knobs;
+use serde_json::Value;
+use session_view::composer::ComposerHost;
+use session_view::dock::{Dock, DockHost};
+use session_view::palette::Pal;
+use session_view::{TimelineHost, ViewState};
+use tokio::sync::oneshot;
+
+use crate::agent::{Agent, Ask, Incoming};
+use crate::fold::{Ended, Fold};
+
+/// The id the timeline shows before a session is opened: the first message opens one.
+pub const DRAFT: &str = "draft";
+
+pub struct Host {
+    pub knobs: Knobs,
+    pub clock: f64,
+    pub now_ms: i64,
+    pub view: ViewState,
+    pub edit: TextEdit,
+    pub dock: Dock,
+    pub dark: bool,
+    pub agent: Option<Agent>,
+    /// What the agent is doing when it is not ready: starting, or why it stopped.
+    pub status: Option<String>,
+    pub cwd: String,
+    pub session: Option<String>,
+    pub fold: RefCell<Fold>,
+    /// A turn of the open session is running.
+    pub live: bool,
+    /// A session is being opened; what the person typed meanwhile waits for it.
+    pub opening: bool,
+    pub queued: Option<String>,
+    pub sessions: Vec<Value>,
+    pub pending: Vec<Pending>,
+    permissions: HashMap<
+        String,
+        (
+            oneshot::Sender<RequestPermissionResponse>,
+            Vec<PermissionOption>,
+        ),
+    >,
+    questions: HashMap<String, (oneshot::Sender<QuestionResponse>, usize)>,
+    /// Set once the first thing asked for at start (a prompt, or a session to open) is done, so a headless
+    /// capture waits for it.
+    pub settled: bool,
+}
+
+impl Host {
+    pub fn new(cwd: String, dark: bool) -> Self {
+        Host {
+            knobs: Knobs::default(),
+            clock: 0.0,
+            now_ms: now_ms(),
+            view: ViewState::default(),
+            edit: TextEdit::new(""),
+            dock: Dock::default(),
+            dark,
+            agent: None,
+            status: Some("Starting codezal…".into()),
+            cwd,
+            session: None,
+            fold: RefCell::new(Fold::new(DRAFT)),
+            live: false,
+            opening: false,
+            queued: None,
+            sessions: Vec::new(),
+            pending: Vec::new(),
+            permissions: HashMap::new(),
+            questions: HashMap::new(),
+            settled: false,
+        }
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        if let Some(a) = &self.agent {
+            a.ask(ask);
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        self.session.as_deref().unwrap_or(DRAFT)
+    }
+
+    /// An empty conversation in the current folder; the first message opens its session.
+    pub fn new_session(&mut self) {
+        self.leave();
+        self.fold = RefCell::new(Fold::new(DRAFT));
+    }
+
+    /// Opens a stored session: the agent replays its history into a fresh fold.
+    pub fn open_session(&mut self, id: &str, cwd: &str) {
+        self.leave();
+        self.cwd = cwd.to_owned();
+        self.fold = RefCell::new(Fold::new(id));
+        self.session = Some(id.to_owned());
+        self.opening = true;
+        self.ask(Ask::Load {
+            session: id.to_owned(),
+            cwd: cwd.to_owned(),
+        });
+    }
+
+    /// Stops what the session left had running and forgets its questions: their answers would go nowhere.
+    fn leave(&mut self) {
+        if let (Some(s), true) = (self.session.clone(), self.live) {
+            self.ask(Ask::Cancel { session: s });
+        }
+        self.session = None;
+        self.live = false;
+        self.opening = false;
+        self.pending.clear();
+        self.permissions.clear();
+        self.questions.clear();
+    }
+
+    pub fn send(&mut self, text: String) {
+        match self.session.clone() {
+            Some(session) if !self.opening => {
+                self.fold.borrow_mut().user(&text, self.now_ms);
+                self.live = true;
+                self.ask(Ask::Prompt { session, text });
+            }
+            _ => {
+                self.queued = Some(text);
+                if !self.opening {
+                    self.opening = true;
+                    self.ask(Ask::New {
+                        cwd: self.cwd.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Takes in what the agent sent; true when anything changed.
+    pub fn drain(&mut self) -> bool {
+        let Some(agent) = &self.agent else {
+            return false;
+        };
+        let news = agent.drain();
+        let changed = !news.is_empty();
+        for m in news {
+            self.take(m);
+        }
+        changed
+    }
+
+    fn take(&mut self, m: Incoming) {
+        let now = self.now_ms;
+        match m {
+            Incoming::Ready => {
+                self.status = None;
+                // Nothing was asked for at start: the window is as ready as it gets.
+                self.settled |= !self.opening && self.session.is_none();
+                self.ask(Ask::List);
+            }
+            Incoming::Gone(why) => {
+                self.status = Some(why);
+                self.live = false;
+                self.opening = false;
+                self.settled = true;
+            }
+            Incoming::Update(n) => {
+                if self.session.as_deref() == Some(n.session_id.as_str()) {
+                    self.fold.borrow_mut().apply(&n.update, now);
+                }
+            }
+            Incoming::Opened { session, cwd } => {
+                self.opening = false;
+                self.cwd = cwd;
+                if self.session.as_deref() == Some(session.as_str()) {
+                    // A loaded session: its history has been replayed.
+                    self.fold.borrow_mut().end(Ended::Done, now);
+                    if self.queued.is_none() {
+                        self.settled = true;
+                    }
+                } else {
+                    // A new one: the message that asked for it is sent into it below.
+                    self.fold = RefCell::new(Fold::new(&session));
+                    self.session = Some(session);
+                }
+                if let Some(text) = self.queued.take() {
+                    self.send(text);
+                }
+                self.ask(Ask::List);
+            }
+            Incoming::Failed(why) => {
+                self.opening = false;
+                self.status = Some(why);
+                self.settled = true;
+            }
+            Incoming::Ended { session, how } => {
+                if self.session.as_deref() == Some(session.as_str()) {
+                    self.fold.borrow_mut().end(how, now);
+                    self.live = false;
+                    self.pending.retain(|p| p.session() != session);
+                    self.settled = true;
+                }
+                self.ask(Ask::List);
+            }
+            Incoming::Sessions(list) => self.sessions = list,
+            Incoming::Permission { request, reply } => {
+                let id = request.tool_call.tool_call_id.clone();
+                let action = request
+                    .tool_call
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "Run a tool".into());
+                let resources = request
+                    .tool_call
+                    .locations
+                    .iter()
+                    .flatten()
+                    .map(|l| l.path.clone())
+                    .collect();
+                let can_save = request.options.iter().any(|o| o.kind == "allow_always");
+                self.pending.push(Pending::Permission {
+                    id: id.clone(),
+                    session: request.session_id.clone(),
+                    action,
+                    resources,
+                    message: String::new(),
+                    input: Vec::new(),
+                    can_save,
+                    required: true,
+                });
+                self.permissions.insert(id, (reply, request.options));
+            }
+            Incoming::Question { request, reply } => {
+                let id = request.tool_call_id.clone();
+                let fields = request
+                    .questions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| Field {
+                        key: format!("q{i}"),
+                        title: q.question.clone(),
+                        description: String::new(),
+                        kind: if q.multiple {
+                            FieldKind::Multi
+                        } else {
+                            FieldKind::Text
+                        },
+                        options: q
+                            .options
+                            .iter()
+                            .map(|o| FieldOption {
+                                value: o.label.clone(),
+                                label: o.label.clone(),
+                                description: o.description.clone().unwrap_or_default(),
+                            })
+                            .collect(),
+                        custom: true,
+                        required: true,
+                        min_items: None,
+                        max_items: None,
+                    })
+                    .collect();
+                let title = request
+                    .questions
+                    .first()
+                    .and_then(|q| q.header.clone())
+                    .unwrap_or_default();
+                self.pending.push(Pending::Form {
+                    id: id.clone(),
+                    session: request.session_id.clone(),
+                    directory: None,
+                    title,
+                    fields,
+                });
+                self.questions.insert(id, (reply, request.questions.len()));
+            }
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl TimelineHost for Host {
+    fn knobs(&self) -> &Knobs {
+        &self.knobs
+    }
+    fn clock(&self) -> f64 {
+        self.clock
+    }
+    fn now_ms(&self) -> i64 {
+        self.now_ms
+    }
+    fn active_session_id(&self) -> Option<&str> {
+        Some(self.session_id())
+    }
+    fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
+        let fold = self.fold.borrow();
+        (fold.transcript.session == session).then(|| f(&fold.transcript))
+    }
+    fn is_session_live(&self, session: &str) -> bool {
+        self.live && session == self.session_id()
+    }
+    fn session_directory(&self, _session: &str) -> Option<&str> {
+        Some(&self.cwd)
+    }
+    /// Text shows whole instead of being paced in; a headless capture asks for it, since its clock does not run.
+    fn reduced_motion(&self) -> bool {
+        std::env::args().any(|a| a == "--reduced-motion")
+    }
+    fn user_status(&self, _p: &Pal, _id: &str) -> Option<El> {
+        None
+    }
+    fn user_status_version(&self, _id: &str) -> u64 {
+        0
+    }
+    session_view::delegate_view_state!(view);
+}
+
+impl ComposerHost for Host {
+    fn composer_edit(&self) -> &TextEdit {
+        &self.edit
+    }
+    fn composer_edit_mut(&mut self) -> &mut TextEdit {
+        &mut self.edit
+    }
+    fn composer_send(&mut self, tx: &mut Tx) {
+        let typed = self.edit.text.trim().to_owned();
+        if typed.is_empty() || self.live {
+            return;
+        }
+        self.send(typed);
+        self.edit = TextEdit::new("");
+        self.edit.focused = true;
+        tx.instant();
+    }
+    fn composer_stop(&mut self, tx: &mut Tx) {
+        if let Some(s) = self.session.clone() {
+            self.ask(Ask::Cancel { session: s });
+        }
+        tx.instant();
+    }
+    fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
+        session_view::dock::face(self, p)
+    }
+    fn composer_face_transition(&self) -> rune::Transition {
+        session_view::dock::face_transition(&self.knobs)
+    }
+    fn composer_face_bare(&self) -> bool {
+        session_view::dock::bare(self)
+    }
+}
+
+impl DockHost for Host {
+    fn dock(&self) -> &Dock {
+        &self.dock
+    }
+    fn dock_mut(&mut self) -> &mut Dock {
+        &mut self.dock
+    }
+    fn dock_pending(&self, id: &str) -> Vec<Pending> {
+        self.pending
+            .iter()
+            .filter(|p| p.session() == id)
+            .cloned()
+            .collect()
+    }
+    fn dock_parent(&self, _id: &str) -> Option<String> {
+        None
+    }
+    /// The dock's choices ("once", "always", "reject") answered with the agent's option of that kind.
+    fn dock_reply_permission(&mut self, id: &str, decision: &str) {
+        self.pending.retain(|p| p.id() != id);
+        let Some((reply, options)) = self.permissions.remove(id) else {
+            return;
+        };
+        let kind = match decision {
+            "always" => "allow_always",
+            "once" => "allow_once",
+            _ => "reject_once",
+        };
+        let outcome = match options
+            .iter()
+            .find(|o| o.kind == kind)
+            .or_else(|| options.iter().find(|o| o.kind.starts_with(&kind[..5])))
+        {
+            Some(o) => PermissionOutcome::Selected {
+                option_id: o.option_id.clone(),
+            },
+            None => PermissionOutcome::Cancelled,
+        };
+        let _ = reply.send(RequestPermissionResponse { outcome });
+    }
+    fn dock_submit_form(&mut self, id: &str) {
+        self.pending.retain(|p| p.id() != id);
+        let Some((reply, count)) = self.questions.remove(id) else {
+            return;
+        };
+        let answers = (0..count)
+            .map(|i| {
+                let key = format!("{id}/q{i}");
+                let selected = self.dock.picks.get(&key).cloned().unwrap_or_default();
+                let text = self
+                    .dock
+                    .custom_on(&key)
+                    .then(|| self.dock.typed.get(&key).map(|t| t.text.trim().to_owned()))
+                    .flatten()
+                    .filter(|t| !t.is_empty());
+                QuestionAnswer { selected, text }
+            })
+            .collect();
+        self.dock.forget(id);
+        let _ = reply.send(QuestionResponse::Answered { answers });
+    }
+    fn dock_dismiss_form(&mut self, id: &str) {
+        self.pending.retain(|p| p.id() != id);
+        self.dock.forget(id);
+        if let Some((reply, _)) = self.questions.remove(id) {
+            let _ = reply.send(QuestionResponse::Cancelled);
+        }
+    }
+    fn dock_waiting(&self, id: &str) -> bool {
+        self.pending.iter().any(|p| p.id() == id)
+    }
+}

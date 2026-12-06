@@ -1,0 +1,6 @@
+[toolchain]
+# The session-view crates need Cargo 1.99 (a member of theirs sets `default-features = false` on a workspace
+# dependency), and this is the version they are built and tried with. The rest of the repository has its own.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

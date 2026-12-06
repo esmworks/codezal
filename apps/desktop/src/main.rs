@@ -1,0 +1,161 @@
+//! Codezal's desktop window: a conversation with the agent beside the folder's other conversations.
+//!
+//!   codezal-desktop [--cwd DIR] [--codezal PATH] [--session ID] [--prompt TEXT] [--theme light|dark]
+//!
+//! It runs `codezal acp` (from `--codezal`, `CODEZAL_BIN`, beside this program, or on the PATH) and talks to it
+//! over ACP, so it sees what an editor or the terminal UI sees. With `--snap FILE` it draws one frame without a
+//! window; `--settle` waits first for what `--prompt` or `--session` started, and `--replay FILE` draws recorded
+//! updates (one ACP `session/update` a line) without an agent.
+
+mod agent;
+mod fold;
+mod host;
+mod sidebar;
+mod theme;
+mod tool;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rune::{App, AppSpec, Cx, El, Tx, Waker, col, el, row};
+use session_view::TimelineHost;
+use session_view::composer::dock as composer_dock;
+use session_view::palette::{Pal, pal};
+
+use crate::agent::Agent;
+use crate::host::Host;
+
+fn arg(flag: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+/// The codezal to run: the one asked for, else one beside this program (as in a release), else the PATH's.
+fn codezal() -> PathBuf {
+    if let Some(p) = arg("--codezal").or_else(|| std::env::var("CODEZAL_BIN").ok()) {
+        return PathBuf::from(p);
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("codezal")));
+    beside
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("codezal"))
+}
+
+fn init() -> Host {
+    let cwd = arg("--cwd")
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|d| d.display().to_string())
+        })
+        .unwrap_or_else(|| "/".into());
+    let dark = arg("--theme").as_deref() != Some("light");
+    let mut s = Host::new(cwd, dark);
+    if let Some(path) = arg("--replay") {
+        replay(&mut s, &path);
+    }
+    s
+}
+
+/// Recorded updates drawn as one finished turn after the prompt that started them, so a capture does not depend
+/// on an agent or a provider.
+fn replay(s: &mut Host, path: &str) {
+    let lines = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut fold = fold::Fold::new("replay");
+    let mut at = s.now_ms;
+    if let Some(p) = arg("--prompt") {
+        fold.user(&p, at);
+    }
+    for line in lines.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        // A recording keeps whole notifications; a bare update works too.
+        let update = serde_json::from_value(v.get("update").cloned().unwrap_or(v))
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+        at += 400;
+        fold.apply(&update, at);
+    }
+    fold.end(fold::Ended::Done, at + 400);
+    s.session = Some("replay".into());
+    s.fold = std::cell::RefCell::new(fold);
+    s.status = None;
+    s.settled = true;
+}
+
+fn setup(s: &mut Host, waker: Waker) {
+    s.view.setup(waker.clone(), rune::is_headless());
+    theme::register();
+    if arg("--replay").is_some() {
+        return;
+    }
+    s.agent = Some(Agent::start(codezal(), waker));
+    if let Some(id) = arg("--session") {
+        let cwd = s.cwd.clone();
+        s.open_session(&id, &cwd);
+    }
+    if let Some(text) = arg("--prompt") {
+        s.send(text);
+    }
+}
+
+fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
+    s.clock = now;
+    s.now_ms = host::now_ms();
+    let changed = s.drain();
+    if changed {
+        tx.instant();
+    }
+    changed | session_view::poll(s, now, tx)
+}
+
+fn view(s: &Host, cx: &mut Cx<Host>) -> El {
+    session_view::scroller::set_device_scale(cx.env().scale);
+    theme::register();
+    session_view::themes::set_active(theme::ID);
+    let p: &Pal = pal(s.dark);
+    let session = s.session_id();
+    let body = s
+        .with_transcript(session, |t| {
+            session_view::timeline_area(s, p, session, Some(t), Vec::new(), None)
+        })
+        .unwrap_or_else(|| session_view::timeline_area(s, p, session, None, Vec::new(), None));
+    let chat = col()
+        .key("chat")
+        .w_full()
+        .max_w(860.0)
+        .h_full()
+        .child(body)
+        .child(composer_dock(s, p));
+    let main = el()
+        .key("main")
+        .grow(1.0)
+        .h_full()
+        .fill(p.bg_base)
+        .center()
+        .child(chat);
+    row()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(p.bg_base)
+        .child(sidebar::view(s, p))
+        .child(main)
+        .children(session_view::overlays(s, p, cx))
+}
+
+fn main() {
+    let spec = AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: ("Inter", "OpenMono"),
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::new("Codezal", (1200.0, 820.0), init, view)
+    };
+    App::new(spec)
+        .gpu_backend(rune::GpuBackend::Metal)
+        // A headless capture with --settle waits for the turn or the session asked for at start.
+        .settle_ready(Duration::from_secs(90), |s: &Host| s.settled)
+        .run();
+}
