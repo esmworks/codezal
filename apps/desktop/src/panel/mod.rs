@@ -3,6 +3,7 @@
 //! the tabs open from its "+" menu or, while none is open, from the tiles that fill it.
 
 pub mod background;
+pub mod browser;
 pub mod changes;
 pub mod files;
 mod git;
@@ -27,19 +28,21 @@ pub enum Tab {
     Changes,
     Files,
     Background,
+    Browser,
     /// A terminal by its number; 0 asks for a new one.
     Terminal(u32),
 }
 
 impl Tab {
     /// The tabs in the order the "+" menu offers them.
-    const ALL: [Tab; 4] = [Tab::Terminal(0), Tab::Files, Tab::Changes, Tab::Background];
+    const ALL: [Tab; 5] = [Tab::Browser, Tab::Terminal(0), Tab::Files, Tab::Changes, Tab::Background];
 
     fn label(self) -> String {
         match self {
             Tab::Changes => words::tab_changes().to_owned(),
             Tab::Files => words::tab_files().to_owned(),
             Tab::Background => words::tab_background().to_owned(),
+            Tab::Browser => words::tab_browser().to_owned(),
             Tab::Terminal(0) => words::tab_terminal().to_owned(),
             Tab::Terminal(n) => words::terminal(n),
         }
@@ -50,6 +53,7 @@ impl Tab {
             Tab::Changes => &icons::CHANGES,
             Tab::Files => &icons::FILE,
             Tab::Background => &icons::LIST,
+            Tab::Browser => &icons::GLOBE,
             Tab::Terminal(_) => &icons::TERMINAL,
         }
     }
@@ -59,6 +63,7 @@ impl Tab {
             Tab::Changes => "changes".into(),
             Tab::Files => "files".into(),
             Tab::Background => "background".into(),
+            Tab::Browser => "browser".into(),
             Tab::Terminal(0) => "terminal".into(),
             Tab::Terminal(n) => format!("terminal-{n}"),
         }
@@ -77,6 +82,7 @@ pub struct Panel {
     pub changes: changes::Changes,
     pub files: files::Files,
     pub background: background::Background,
+    pub browser: browser::Browser,
     pub terms: Vec<terminal::Term>,
     /// The number the next terminal takes.
     next_term: u32,
@@ -94,6 +100,7 @@ impl Default for Panel {
             changes: changes::Changes::default(),
             files: files::Files::default(),
             background: background::Background::default(),
+            browser: browser::Browser::default(),
             terms: Vec::new(),
             next_term: 1,
         }
@@ -128,8 +135,8 @@ impl Panel {
             Tab::Files => self.files.refresh(cwd, wake),
             // The tab's own tick asks the agent; a load only makes it ask now.
             Tab::Background => self.background.ask_now(),
-            // A terminal keeps the folder it started in, and its shell.
-            Tab::Terminal(_) => {}
+            // A terminal keeps the folder it started in, and its shell; a page stays on the page.
+            Tab::Terminal(_) | Tab::Browser => {}
         }
     }
 
@@ -139,6 +146,10 @@ impl Panel {
         if let Tab::Terminal(id) = tab {
             // Its shell, and what runs in it, ends with the tab.
             self.terms.retain(|t| t.id != id);
+        }
+        if tab == Tab::Browser {
+            // Its page goes out of the window with it.
+            self.browser = browser::Browser::default();
         }
         if self.active == Some(tab) {
             self.active = self.tabs.get(i.saturating_sub(1)).or(self.tabs.first()).copied();
@@ -170,7 +181,7 @@ impl Panel {
             let shown = match tab {
                 Tab::Changes => self.changes.cwd.as_deref(),
                 Tab::Files => self.files.cwd.as_deref(),
-                Tab::Background | Tab::Terminal(_) => Some(cwd),
+                Tab::Background | Tab::Terminal(_) | Tab::Browser => Some(cwd),
             };
             if shown != Some(cwd) {
                 self.load(tab, cwd, wake);
@@ -406,6 +417,7 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         Some(Tab::Files) => files::view(s, p, width),
         Some(Tab::Background) => background::view(s, p),
         Some(Tab::Terminal(id)) => terminal::view::view(s, p, id),
+        Some(Tab::Browser) => browser::view(s, p),
     };
     let mut panel = col()
         .key("panel")

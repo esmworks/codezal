@@ -355,3 +355,33 @@ pub fn shell_exited() -> &'static str {
 pub fn shell_failed() -> &'static str {
     pick("Kabuk başlatılamadı", "The shell could not start")
 }
+
+pub fn tab_browser() -> &'static str {
+    pick("Tarayıcı", "Browser")
+}
+
+pub fn address() -> &'static str {
+    pick("Adres", "Address")
+}
+
+pub fn address_hint() -> &'static str {
+    pick("Adres ya da arama (ör. localhost:3000)", "Address or search (e.g. localhost:3000)")
+}
+
+pub fn forward() -> &'static str {
+    pick("İleri", "Forward")
+}
+
+pub fn browser_hint() -> &'static str {
+    pick(
+        "Bir adres yazın: geliştirme sunucunuz (localhost:3000) ya da herhangi bir sayfa.",
+        "Type an address: your dev server (localhost:3000) or any page.",
+    )
+}
+
+pub fn browser_unavailable() -> &'static str {
+    pick(
+        "Sayfa yalnızca açık bir pencerede gösterilebilir.",
+        "A page can only be shown in an open window.",
+    )
+}
