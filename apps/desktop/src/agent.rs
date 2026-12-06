@@ -31,6 +31,8 @@ pub enum Ask {
     Prepare {
         cwd: String,
     },
+    /// The models of the connected providers, each with what codezal knows of it.
+    Models,
     /// Sets one of a session's options (`model`, `thinking`, `mode`).
     Configure {
         session: String,
@@ -112,6 +114,8 @@ pub enum Incoming {
         cwd: String,
         result: Result<(String, Value), String>,
     },
+    /// The answer to [`Ask::Models`].
+    Models(Result<Value, String>),
     /// An option was set, or why not; a set one comes with the session's options as they are now.
     Configured {
         session: String,
@@ -331,6 +335,12 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
             };
             Incoming::Prepared { cwd, result }
         }
+        Ask::Models => Incoming::Models(
+            client
+                .request(method::MODELS, json!({}))
+                .await
+                .map_err(|e| e.message),
+        ),
         Ask::Configure {
             session,
             config,

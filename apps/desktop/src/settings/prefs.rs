@@ -49,6 +49,8 @@ pub struct Prefs {
     pub greet: bool,
     /// The home screen offers ready-made tasks under the composer.
     pub cards: bool,
+    /// The models picked last, newest first, as `provider::model`, for the model list's first group.
+    pub recent_models: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -59,6 +61,7 @@ impl Default for Prefs {
             keep_awake: false,
             greet: true,
             cards: true,
+            recent_models: Vec::new(),
         }
     }
 }
@@ -102,13 +105,14 @@ mod tests {
             keep_awake: true,
             greet: false,
             cards: true,
+            recent_models: vec!["go::glm-5.1".into()],
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);
         std::fs::write(&path, r#"{"theme":"light"}"#).unwrap();
         let old = Prefs::load(Some(&path));
         assert_eq!(old.theme, Theme::Light);
-        assert!(old.greet && old.cards && !old.keep_awake);
+        assert!(old.greet && old.cards && !old.keep_awake && old.recent_models.is_empty());
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());
         std::fs::remove_dir_all(&dir).unwrap();

@@ -47,6 +47,8 @@ pub struct Host {
     /// The composer's mode, model and thinking for the chat it sends to, and the session opened ahead on the home
     /// screen.
     pub choices: crate::choices::State,
+    /// The model list that opens from the composer.
+    pub models: crate::models::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -93,6 +95,7 @@ impl Host {
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
             choices: crate::choices::State::default(),
+            models: crate::models::State::default(),
             art: None,
             name: None,
             waker: None,
@@ -304,6 +307,7 @@ impl Host {
             }
             Incoming::Settings(answer) => crate::settings::take(self, answer),
             Incoming::Prepared { cwd, result } => crate::choices::prepared(self, cwd, result),
+            Incoming::Models(result) => crate::models::listed(self, result),
             Incoming::Configured {
                 session,
                 config,

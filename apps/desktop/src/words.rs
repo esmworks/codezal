@@ -603,3 +603,51 @@ pub fn open_folder() -> &'static str {
 pub fn no_models() -> &'static str {
     pick("Model yok", "No model")
 }
+
+pub fn search_models() -> &'static str {
+    pick("Model ara…", "Search models…")
+}
+
+pub fn recent_models() -> &'static str {
+    pick("Son kullanılan", "Recent")
+}
+
+pub fn manage_models() -> &'static str {
+    pick("Modelleri yönet", "Manage models")
+}
+
+pub fn providers_connected(n: usize) -> String {
+    if tr() {
+        format!("{n} sağlayıcı bağlı")
+    } else if n == 1 {
+        "1 provider connected".into()
+    } else {
+        format!("{n} providers connected")
+    }
+}
+
+pub fn loading_models() -> &'static str {
+    pick("Modeller alınıyor…", "Getting the models…")
+}
+
+pub fn no_matching_model() -> &'static str {
+    pick("Eşleşen model yok.", "No model matches.")
+}
+
+/// A context window's size in tokens, short: `1,0M`, `202,8K`, `128K`.
+pub fn tokens(n: u64) -> String {
+    let (value, unit) = if n >= 1_000_000 {
+        (n as f64 / 1_000_000.0, "M")
+    } else if n >= 1_000 {
+        (n as f64 / 1_000.0, "K")
+    } else {
+        return n.to_string();
+    };
+    let shown = if unit == "K" && value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    };
+    let shown = if tr() { shown.replace('.', ",") } else { shown };
+    format!("{shown}{unit}")
+}

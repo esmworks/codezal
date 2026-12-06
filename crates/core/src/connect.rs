@@ -206,7 +206,7 @@ async fn models(engine: &Engine, params: &Value) -> Value {
     json!({ "providers": out, "current": engine.default_model() })
 }
 
-/// A provider's models as `{value, id, name}`: the config file's when it lists some, else `listed`.
+/// A provider's models as `{value, id, name, contextWindow}`: the config file's when it lists some, else `listed`.
 fn model_rows(engine: &Engine, id: &str, listed: &[ModelInfo]) -> Vec<Value> {
     let configured = engine.configured_models(id);
     let rows: Vec<(String, Option<String>)> = if configured.is_empty() {
@@ -218,7 +218,10 @@ fn model_rows(engine: &Engine, id: &str, listed: &[ModelInfo]) -> Vec<Value> {
         configured.into_iter().map(|m| (m, None)).collect()
     };
     rows.into_iter()
-        .map(|(m, name)| json!({"value": qualify(id, &m), "id": m, "name": name}))
+        .map(|(m, name)| {
+            let window = engine.known_window(id, &m);
+            json!({"value": qualify(id, &m), "id": m, "name": name, "contextWindow": window})
+        })
         .collect()
 }
 

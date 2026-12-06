@@ -201,6 +201,12 @@ pub fn toggle(s: &mut Host, tx: &mut Tx) {
     }
 }
 
+/// Opens the settings on `page`.
+pub fn open_at(s: &mut Host, page: Page, tx: &mut Tx) {
+    s.settings.page = page;
+    open(s, tx);
+}
+
 pub fn open(s: &mut Host, tx: &mut Tx) {
     s.settings.open = true;
     s.settings.search = TextEdit::new("");

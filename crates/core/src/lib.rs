@@ -269,15 +269,25 @@ impl Engine {
             Some((None, m)) => (None, Some(m)),
             None => (None, None),
         };
-        let own = id.and_then(|m| {
-            provider
-                .and_then(|p| self.config.context_windows.get(&qualify(p, m)))
-                .or_else(|| self.config.context_windows.get(m))
-                .copied()
-        });
+        let own = id.and_then(|m| self.own_window(provider, m));
         own.or(self.config.context_window)
             .or_else(|| id.and_then(|m| self.prices.window(provider, m)))
             .unwrap_or(config::DEFAULT_CONTEXT_WINDOW)
+    }
+
+    /// The context window the config gives `model` at `provider`, by its qualified id or its bare one.
+    fn own_window(&self, provider: Option<&str>, model: &str) -> Option<u64> {
+        provider
+            .and_then(|p| self.config.context_windows.get(&qualify(p, model)))
+            .or_else(|| self.config.context_windows.get(model))
+            .copied()
+    }
+
+    /// The context window known for `model` at `provider`, from the config or the lists codezal has; none when
+    /// only the default would give one, so a list of models shows no size it does not know.
+    pub fn known_window(&self, provider: &str, model: &str) -> Option<u64> {
+        self.own_window(Some(provider), model)
+            .or_else(|| self.prices.window(Some(provider), model))
     }
 
     /// The model new sessions use, naming its provider when one is in use.
@@ -515,6 +525,23 @@ mod tests {
         assert_eq!(set.context_window(Some("my-proxy::local-model")), 32_000);
         // The config's one window is for every model it says nothing else about, over the lists.
         assert_eq!(set.context_window(Some("openai::gpt-4.1")), 100_000);
+    }
+
+    #[test]
+    fn a_list_of_models_shows_only_the_windows_it_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = r#""provider":{"id":"openai","apiType":"openai","baseUrl":"http://o"}"#;
+        let set = engine(
+            dir.path(),
+            &format!(
+                r#"{{{provider},"contextWindow":100000,"contextWindows":{{"openai::gpt-4o":64000}}}}"#
+            ),
+            &[],
+        );
+        assert_eq!(set.known_window("openai", "gpt-4o"), Some(64_000));
+        assert!(set.known_window("openai", "gpt-4.1").unwrap() > 1_000_000);
+        // The config's one window and the default are guesses for a model nothing lists, not its size.
+        assert_eq!(set.known_window("openai", "not-a-model"), None);
     }
 
     #[test]

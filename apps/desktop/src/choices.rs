@@ -227,7 +227,7 @@ pub fn current(s: &Host) -> Option<(&str, &Choices)> {
     }
 }
 
-fn current_mut<'a>(s: &'a mut Host, session: &str) -> Option<&'a mut Choices> {
+pub fn current_mut<'a>(s: &'a mut Host, session: &str) -> Option<&'a mut Choices> {
     if let Some((open, c)) = &mut s.choices.open
         && open == session
     {
@@ -275,7 +275,7 @@ pub fn configured(
     }
 }
 
-fn set(s: &mut Host, session: &str, config: &str, value: &str) {
+pub fn set(s: &mut Host, session: &str, config: &str, value: &str) {
     s.choices.busy += 1;
     s.ask(Ask::Configure {
         session: session.to_owned(),
@@ -348,7 +348,13 @@ fn chip(
                 .min_w(0.0),
         )
         .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| pick(s, config, tx))
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            if config == "model" {
+                crate::models::toggle(s, tx);
+            } else {
+                pick(s, config, tx);
+            }
+        })
 }
 
 /// The amber that marks running tools without asking: a caution, not an error.

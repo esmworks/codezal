@@ -84,6 +84,7 @@ pub fn logged_in(s: &mut Host, provider: String, r: Result<Value, String>) {
             // The models offered change with the providers that have keys.
             s.settings.model.model = None;
             s.choices.stale = true;
+            crate::models::forget(s);
             enter(s);
         }
         Err(e) => st.error = Some(e),
@@ -96,6 +97,7 @@ pub fn logged_out(s: &mut Host, r: Result<Value, String>) {
     }
     s.settings.model.model = None;
     s.choices.stale = true;
+    crate::models::forget(s);
     enter(s);
 }
 

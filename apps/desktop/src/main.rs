@@ -14,6 +14,7 @@ mod fold;
 mod home;
 mod host;
 mod icons;
+mod models;
 mod panel;
 mod settings;
 mod sidebar;
@@ -191,6 +192,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         })
         .children(session_view::overlays(s, p, cx))
         .children(sidebar::overlays(s, p))
+        .children(models::overlay(s, p))
 }
 
 /// An open chat: its timeline above the composer.
