@@ -43,6 +43,8 @@ pub struct Host {
     pub opening: bool,
     pub queued: Option<String>,
     pub sessions: Vec<Value>,
+    /// The folder's whole list shows, not only its newest conversations.
+    pub all_sessions: bool,
     pub pending: Vec<Pending>,
     permissions: HashMap<
         String,
@@ -78,6 +80,7 @@ impl Host {
             opening: false,
             queued: None,
             sessions: Vec::new(),
+            all_sessions: false,
             pending: Vec::new(),
             permissions: HashMap::new(),
             questions: HashMap::new(),
@@ -169,8 +172,6 @@ impl Host {
         match m {
             Incoming::Ready => {
                 self.status = None;
-                // Nothing was asked for at start: the window is as ready as it gets.
-                self.settled |= !self.opening && self.session.is_none();
                 self.ask(Ask::List);
             }
             Incoming::Gone(why) => {
@@ -233,6 +234,8 @@ impl Host {
                     self.open_session(&id, &cwd);
                 }
                 self.sessions = list;
+                // Nothing was asked for at start: with the list in, the window is as ready as it gets.
+                self.settled |= !self.opening && self.session.is_none();
             }
             Incoming::Permission { request, reply } => {
                 let id = request.tool_call.tool_call_id.clone();
