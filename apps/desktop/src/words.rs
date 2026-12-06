@@ -86,6 +86,26 @@ pub fn quota_full(window: &str, at: &str) -> String {
     }
 }
 
+pub fn search() -> &'static str {
+    pick("Ara", "Search")
+}
+
+pub fn search_chats() -> &'static str {
+    pick("Sohbetlerde ara…", "Search chats…")
+}
+
+pub fn recent_chats() -> &'static str {
+    pick("Son sohbetler", "Recent chats")
+}
+
+pub fn matching_chats() -> &'static str {
+    pick("Sohbetler", "Chats")
+}
+
+pub fn no_matching_chat() -> &'static str {
+    pick("Bu başlıkta sohbet yok.", "No chat has that title.")
+}
+
 pub fn pick_project() -> &'static str {
     pick("Proje seç", "Select project")
 }

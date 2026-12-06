@@ -344,7 +344,33 @@ fn new_row(s: &Host, p: &Pal) -> El {
         .label(words::add_folder())
         .child(icon(&icons::FOLDER_PLUS, 15.0).color(p.muted))
         .on_press_tx(|_s: &mut Host, tx: &mut Tx| super::pick_folder(tx));
-    row().w_full().gap(4.0).child(new).child(add)
+    let search = row()
+        .key("search-chats")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(9.0)
+        .radius(7.0)
+        .center_y()
+        .hover(p.hover)
+        .child(icon(&icons::SEARCH, 14.0).color(p.muted))
+        .child(
+            text(words::search().to_owned())
+                .font(style(13.0, 400.0))
+                .color(p.text)
+                .grow(1.0),
+        )
+        .child(
+            text("⌘K".to_owned())
+                .font(style(11.0, 400.0))
+                .color(p.faint),
+        )
+        .on_press_tx(crate::search::toggle);
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(row().w_full().gap(4.0).child(new).child(add))
+        .child(search)
 }
 
 /// The column's right edge, dragged to widen or narrow it; a double press gives it its first width back.

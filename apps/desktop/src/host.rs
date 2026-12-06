@@ -50,6 +50,7 @@ pub struct Host {
     /// The model list that opens from the composer.
     pub models: crate::models::State,
     pub cards: crate::cards::State,
+    pub search: crate::search::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -98,6 +99,7 @@ impl Host {
             choices: crate::choices::State::default(),
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
+            search: crate::search::State::default(),
             art: None,
             name: None,
             waker: None,
@@ -243,6 +245,8 @@ impl Host {
                 self.live = false;
                 self.opening = false;
                 self.settled = true;
+                // An answer on its way is lost with codezal; the card asks again once it is back.
+                self.cards.quota.waiting = false;
             }
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {

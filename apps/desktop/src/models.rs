@@ -14,9 +14,9 @@ use crate::host::Host;
 use crate::settings::view::style;
 use crate::{choices, icons, words};
 
-const PANEL_W: f32 = 680.0;
-const PANEL_H: f32 = 400.0;
-const GROUPS_W: f32 = 230.0;
+const PANEL_W: f32 = 580.0;
+const PANEL_H: f32 = 330.0;
+const GROUPS_W: f32 = 200.0;
 /// How many picks the recent group keeps.
 const RECENT: usize = 8;
 
@@ -248,7 +248,7 @@ fn group_row(p: &Pal, g: &Group, lit: bool, holds_current: bool) -> El {
     let mut item = row()
         .key(key)
         .w_full()
-        .h(36.0)
+        .h(32.0)
         .px(10.0)
         .gap(8.0)
         .radius(8.0)
@@ -256,7 +256,7 @@ fn group_row(p: &Pal, g: &Group, lit: bool, holds_current: bool) -> El {
         .hover(p.hover)
         .child(
             text(g.name.clone())
-                .font(style(13.5, if lit { 500.0 } else { 400.0 }))
+                .font(style(13.0, if lit { 500.0 } else { 400.0 }))
                 .color(p.text)
                 .truncate()
                 .grow(1.0)
@@ -294,7 +294,7 @@ fn model_row(p: &Pal, m: &Model, current: bool) -> El {
     let mut item = row()
         .key(format!("model-{}", m.value))
         .w_full()
-        .h(38.0)
+        .h(33.0)
         .px(12.0)
         .gap(8.0)
         .radius(8.0)
@@ -302,7 +302,7 @@ fn model_row(p: &Pal, m: &Model, current: bool) -> El {
         .hover(p.hover)
         .child(
             text(m.label().to_owned())
-                .font(style(13.5, 400.0))
+                .font(style(13.0, 400.0))
                 .color(p.text)
                 .truncate()
                 .grow(1.0)
@@ -342,7 +342,8 @@ fn scroll(key: &str, child: El) -> El {
 }
 
 /// The list over the window, under the model button, while it is open.
-pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
+/// The panel, sized down to fit a small `window` (its width and height).
+pub fn overlay(s: &Host, p: &Pal, window: (f32, f32)) -> Vec<El> {
     if !s.models.open {
         return Vec::new();
     }
@@ -354,13 +355,13 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
     let search = row()
         .key("models-search")
         .w_full()
-        .h(46.0)
+        .h(40.0)
         .px(14.0)
         .gap(9.0)
         .center_y()
         .child(icon(&icons::SEARCH, 15.0).color(p.faint))
         .child(
-            text_input(&s.models.search, style(14.0, 400.0))
+            text_input(&s.models.search, style(13.5, 400.0))
                 .key("model-search")
                 .single_line()
                 .label(words::search_models())
@@ -432,14 +433,14 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
     let foot = row()
         .key("models-foot")
         .w_full()
-        .h(44.0)
+        .h(38.0)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .child(
             row()
                 .key("models-manage")
-                .h(32.0)
+                .h(28.0)
                 .px(8.0)
                 .gap(8.0)
                 .radius(8.0)
@@ -448,7 +449,7 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
                 .child(icon(&icons::SETTINGS, 14.0).color(p.muted))
                 .child(
                     text(words::manage_models().to_owned())
-                        .font(style(13.5, 400.0))
+                        .font(style(13.0, 400.0))
                         .color(p.text),
                 )
                 .on_press_tx(|s: &mut Host, tx: &mut Tx| {
@@ -466,8 +467,8 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
     let rule = || el().w_full().h(1.0).fill(p.border_muted);
     let panel = col()
         .key("models")
-        .w(PANEL_W)
-        .h(PANEL_H)
+        .w(PANEL_W.min(window.0 - 32.0))
+        .h(PANEL_H.min(window.1 * 0.6))
         .radius(12.0)
         .fill(p.layer2)
         .border(1.0, p.border)

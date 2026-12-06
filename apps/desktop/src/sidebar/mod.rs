@@ -120,6 +120,11 @@ pub fn title(s: &Host, id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The name of the project folder a chat in `cwd` is listed under.
+pub fn folder_of(cwd: &str) -> &str {
+    list::folder_name(list::project_of(cwd))
+}
+
 /// How many chats and projects there are to go back to, for the line under the home screen's composer.
 pub fn counts(s: &Host) -> (usize, usize) {
     let list = list::build(

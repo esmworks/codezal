@@ -19,7 +19,7 @@ const EVERY_MS: i64 = 60_000;
 pub struct Quota {
     /// The provider last asked about (`None`, the one in use), and when.
     asked: Option<(Option<String>, i64)>,
-    waiting: bool,
+    pub waiting: bool,
     /// A turn ended since the last report.
     pub stale: bool,
     /// The last report, of the provider it was asked about.
