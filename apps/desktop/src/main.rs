@@ -285,6 +285,10 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.instant();
         return true;
     }
+    if ev.is_command('o') {
+        sidebar::pick_folder(tx);
+        return true;
+    }
     if ev.is_command('k') {
         search::toggle(s, tx);
         return true;

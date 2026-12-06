@@ -341,7 +341,7 @@ fn new_row(s: &Host, p: &Pal) -> El {
     if s.on_home() {
         new = new.fill(p.layer1).shadow(1.0, 2.0, p.shadow);
     }
-    let add = action_row(p, "add-folder", &icons::FOLDER_PLUS, words::add_project(), None)
+    let add = action_row(p, "add-folder", &icons::FOLDER_PLUS, words::add_project(), Some("⌘O"))
         .on_press_tx(|_s: &mut Host, tx: &mut Tx| super::pick_folder(tx));
     let search = action_row(p, "search-chats", &icons::SEARCH, words::search(), Some("⌘K"))
         .on_press_tx(crate::search::toggle);

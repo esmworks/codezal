@@ -33,6 +33,8 @@ fn shortcut(p: &Pal, key: &str, label: &str, combo: &[&str]) -> El {
 pub fn view(p: &Pal) -> Vec<El> {
     let window = vec![
         shortcut(p, "new-chat", words::new_chat(), &["⌘", "N"]),
+        shortcut(p, "add-project", words::add_project(), &["⌘", "O"]),
+        shortcut(p, "search", words::search_chats(), &["⌘", "K"]),
         shortcut(p, "settings", words::open_settings(), &["⌘", ","]),
         shortcut(p, "panel", words::side_panel(), &["⌘", "G"]),
         shortcut(p, "changes", words::show_changes(), &["⇧", "⌘", "G"]),

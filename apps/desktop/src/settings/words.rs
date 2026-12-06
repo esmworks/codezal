@@ -196,6 +196,14 @@ pub fn new_chat() -> &'static str {
     pick("Yeni sohbet", "New chat")
 }
 
+pub fn add_project() -> &'static str {
+    pick("Proje ekle", "Add project")
+}
+
+pub fn search_chats() -> &'static str {
+    pick("Sohbetlerde ara", "Search chats")
+}
+
 pub fn open_settings() -> &'static str {
     pick("Ayarlar", "Settings")
 }

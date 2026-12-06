@@ -10,7 +10,7 @@ fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
 }
 
 pub fn new_chat() -> &'static str {
-    pick("Yeni", "New")
+    pick("Yeni sohbet", "New chat")
 }
 
 pub fn add_project() -> &'static str {
