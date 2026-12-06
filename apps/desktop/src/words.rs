@@ -445,3 +445,129 @@ pub fn committed(id: &str, message: &str) -> String {
         format!("Committed {id} {message}")
     }
 }
+
+pub fn more() -> &'static str {
+    pick("Diğer işlemler", "More")
+}
+
+pub fn pinned() -> &'static str {
+    pick("Sabitlenenler", "Pinned")
+}
+
+pub fn archived(n: usize) -> String {
+    if tr() {
+        format!("Arşiv ({n})")
+    } else {
+        format!("Archive ({n})")
+    }
+}
+
+pub fn pin() -> &'static str {
+    pick("Sabitle", "Pin")
+}
+
+pub fn unpin() -> &'static str {
+    pick("Sabitlemeyi kaldır", "Unpin")
+}
+
+pub fn unpin_all() -> &'static str {
+    pick("Hepsinin sabitlemesini kaldır", "Unpin all")
+}
+
+pub fn rename() -> &'static str {
+    pick("Yeniden adlandır", "Rename")
+}
+
+pub fn archive() -> &'static str {
+    pick("Arşivle", "Archive")
+}
+
+pub fn unarchive() -> &'static str {
+    pick("Arşivden çıkar", "Unarchive")
+}
+
+pub fn delete_chat() -> &'static str {
+    pick("Sohbeti sil…", "Delete chat…")
+}
+
+pub fn delete_chats(n: usize) -> String {
+    if tr() {
+        format!("{n} sohbeti sil…")
+    } else {
+        format!("Delete {n} chats…")
+    }
+}
+
+pub fn delete() -> &'static str {
+    pick("Sil", "Delete")
+}
+
+pub fn remove() -> &'static str {
+    pick("Kaldır", "Remove")
+}
+
+pub fn confirm_delete_chat(title: &str) -> String {
+    if tr() {
+        format!("“{title}” kalıcı olarak silinecek. Bu geri alınamaz.")
+    } else {
+        format!("“{title}” will be deleted for good. This cannot be undone.")
+    }
+}
+
+pub fn confirm_delete_chats(n: usize) -> String {
+    if tr() {
+        format!("{n} sohbet kalıcı olarak silinecek. Bu geri alınamaz.")
+    } else {
+        format!("{n} chats will be deleted for good. This cannot be undone.")
+    }
+}
+
+pub fn picked(n: usize) -> String {
+    if tr() {
+        format!("{n} sohbet seçili")
+    } else {
+        format!("{n} chats picked")
+    }
+}
+
+pub fn clear_picks() -> &'static str {
+    pick("Seçimi bırak", "Clear selection")
+}
+
+pub fn new_chat_here() -> &'static str {
+    pick("Yeni sohbet", "New chat")
+}
+
+pub fn move_up() -> &'static str {
+    pick("Yukarı taşı", "Move up")
+}
+
+pub fn move_down() -> &'static str {
+    pick("Aşağı taşı", "Move down")
+}
+
+pub fn fold() -> &'static str {
+    pick("Katla", "Collapse")
+}
+
+pub fn unfold() -> &'static str {
+    pick("Aç", "Expand")
+}
+
+pub fn open_terminal() -> &'static str {
+    pick("Terminalde aç", "Open in terminal")
+}
+
+pub fn remove_folder() -> &'static str {
+    pick("Listeden kaldır…", "Remove from list…")
+}
+
+pub fn confirm_remove_folder(name: &str) -> String {
+    if tr() {
+        format!("“{name}” listeden kaldırılacak. Sohbetleri silinmez, Arşiv'e taşınır.")
+    } else {
+        format!(
+            "“{name}” will leave the list. Its chats are not deleted; they move to the archive."
+        )
+    }
+}

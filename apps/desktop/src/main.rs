@@ -155,7 +155,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         window = window.child(main);
     }
     if s.panel.open {
-        let room = cx.window_size().0 - sidebar::WIDTH;
+        let room = cx.window_size().0 - s.sidebar.width();
         // Filling the window, the panel is as wide as the room it takes.
         let width = if s.panel.full {
             room
@@ -175,6 +175,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
             }
         })
         .children(session_view::overlays(s, p, cx))
+        .children(sidebar::overlays(s, p))
 }
 
 /// An open chat: its timeline above the composer.

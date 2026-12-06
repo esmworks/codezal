@@ -1,7 +1,7 @@
 //! The window's state, and what the timeline, the composer and the dock ask of it.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use codezal_protocol::{
     PermissionOption, PermissionOutcome, QuestionAnswer, QuestionResponse,
@@ -42,8 +42,7 @@ pub struct Host {
     pub opening: bool,
     pub queued: Option<String>,
     pub sessions: Vec<Value>,
-    /// The projects whose whole list of chats shows, not only their newest few.
-    pub expanded: HashSet<String>,
+    pub sidebar: crate::sidebar::Sidebar,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -85,7 +84,7 @@ impl Host {
             opening: false,
             queued: None,
             sessions: Vec::new(),
-            expanded: HashSet::new(),
+            sidebar: crate::sidebar::Sidebar::load(),
             art: None,
             name: None,
             waker: None,
@@ -260,6 +259,11 @@ impl Host {
                 // The turn may have changed the folder's files.
                 self.refresh_changes();
             }
+            Incoming::Changed => self.ask(Ask::List),
+            Incoming::Refused(why) => {
+                self.status = Some(why);
+                self.ask(Ask::List);
+            }
             Incoming::Jobs { session, result } => self.panel.background.jobs_in(&session, result),
             Incoming::History {
                 session,
@@ -277,6 +281,7 @@ impl Host {
                     self.open_session(&id, &cwd);
                 }
                 self.sessions = list;
+                crate::sidebar::listed(self);
                 // Nothing was asked for at start: with the list in, the window is as ready as it gets.
                 self.settled |= !self.opening && self.session.is_none();
             }

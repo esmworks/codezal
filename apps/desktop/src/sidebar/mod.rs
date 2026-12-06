@@ -1,0 +1,352 @@
+//! The column on the left: a new chat, the pinned chats, the chats kept for each project folder and the archived
+//! ones, so going back to one is a single press. Folders and chats each have a menu, from their "···" or a
+//! secondary press; ⌘ and ⇧ presses pick several chats at once.
+
+mod list;
+mod menus;
+mod saved;
+mod view;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use rune::{FileDialogOptions, TextEdit, Tx};
+
+pub use list::{folder_name, kept};
+pub use menus::overlays;
+pub use view::view;
+
+use crate::agent::Ask;
+use crate::host::Host;
+use list::{List, project_of};
+use saved::Saved;
+
+/// The column's first width, and the narrowest and widest it can be dragged to.
+pub const WIDTH: f32 = 290.0;
+const MIN_W: f32 = 220.0;
+const MAX_W: f32 = 440.0;
+
+/// Section keys for folding, apart from any folder's path.
+const PINNED: &str = "__pinned";
+
+/// A change that loses something, waiting for the person to say yes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Confirm {
+    /// Delete these chats for good: their ids and titles.
+    Delete(Vec<(String, String)>),
+    /// Take this folder off the list, its chats to the archive.
+    RemoveFolder(String),
+}
+
+pub struct Sidebar {
+    pub saved: Saved,
+    path: Option<PathBuf>,
+    /// The groups whose whole list of chats shows, not only their newest few.
+    pub expanded: HashSet<String>,
+    /// The chat being renamed in place, and what is typed.
+    pub renaming: Option<String>,
+    pub rename_edit: TextEdit,
+    pub confirm: Option<Confirm>,
+    /// Chats picked with ⌘ or ⇧, and the one a ⇧ press counts from.
+    pub marks: Vec<String>,
+    pub anchor: Option<String>,
+    /// A folder's group being dragged: where it was and where it would land.
+    pub drag: Option<(usize, usize)>,
+    /// Each group's top and height as last laid out, by folder, for the drag.
+    pub boxes: Vec<(String, f32, f32)>,
+}
+
+impl Sidebar {
+    pub fn load() -> Sidebar {
+        let path = saved::path();
+        Sidebar {
+            saved: Saved::load(path.as_deref()),
+            path,
+            expanded: HashSet::new(),
+            renaming: None,
+            rename_edit: TextEdit::new(""),
+            confirm: None,
+            marks: Vec::new(),
+            anchor: None,
+            drag: None,
+            boxes: Vec::new(),
+        }
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = self.saved.store(self.path.as_deref()) {
+            eprintln!("codezal-desktop: could not keep the sidebar's state: {e}");
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.saved.width.unwrap_or(WIDTH).clamp(MIN_W, MAX_W)
+    }
+}
+
+/// The list as it stands now.
+fn layout(s: &Host) -> List<'_> {
+    list::build(
+        &s.sessions,
+        &s.sidebar.saved,
+        &s.cwd,
+        s.session.as_deref(),
+        chrono::Utc::now(),
+        kept,
+    )
+}
+
+/// How many chats and projects there are to go back to, for the line under the home screen's composer.
+pub fn counts(s: &Host) -> (usize, usize) {
+    let list = list::build(
+        &s.sessions,
+        &s.sidebar.saved,
+        &s.cwd,
+        None,
+        chrono::Utc::now(),
+        kept,
+    );
+    let chats = list.pinned.len() + list.groups.iter().map(|g| g.rows.len()).sum::<usize>();
+    (
+        chats,
+        list.groups.iter().filter(|g| !g.rows.is_empty()).count(),
+    )
+}
+
+/// Asks for a folder, keeps it on the list and starts a new chat there.
+pub fn pick_folder(tx: &mut Tx) {
+    tx.open_folder(
+        FileDialogOptions::new(),
+        |s: &mut Host, picked, tx: &mut Tx| {
+            if let Ok(Some(dir)) = picked {
+                let dir = dir.display().to_string();
+                s.sidebar.saved.add_folder(&dir);
+                s.sidebar.saved.set_closed(&dir, false);
+                s.sidebar.save();
+                new_chat_in(s, &dir, tx);
+            }
+        },
+    );
+}
+
+/// The sidebar's side of a new list of chats: forget pins and archive marks of chats that are gone.
+pub fn listed(s: &mut Host) {
+    let ids: Vec<&str> = s
+        .sessions
+        .iter()
+        .filter_map(|v| v["sessionId"].as_str())
+        .collect();
+    if s.sidebar.saved.prune(&ids) {
+        s.sidebar.save();
+    }
+    s.sidebar.marks.retain(|m| ids.contains(&m.as_str()));
+}
+
+fn new_chat_in(s: &mut Host, path: &str, tx: &mut Tx) {
+    s.new_session();
+    s.cwd = path.to_owned();
+    tx.focus("composer", false);
+}
+
+fn set_pinned(s: &mut Host, ids: &[String], on: bool) {
+    for id in ids {
+        s.sidebar.saved.set_pinned(id, on);
+    }
+    s.sidebar.save();
+}
+
+fn set_archived(s: &mut Host, ids: &[String], on: bool) {
+    for id in ids {
+        s.sidebar.saved.set_archived(id, on);
+    }
+    s.sidebar.save();
+}
+
+fn set_closed(s: &mut Host, key: &str, on: bool) {
+    s.sidebar.saved.set_closed(key, on);
+    s.sidebar.save();
+}
+
+/// Starts renaming a chat in place, its title ready to type over.
+fn start_rename(s: &mut Host, id: &str, title: &str, tx: &mut Tx) {
+    s.sidebar.renaming = Some(id.to_owned());
+    s.sidebar.rename_edit = TextEdit::new(title);
+    tx.focus("rename", true);
+}
+
+/// Gives the chat being renamed what was typed; nothing typed, or the same title, changes nothing.
+fn finish_rename(s: &mut Host) {
+    let Some(id) = s.sidebar.renaming.take() else {
+        return;
+    };
+    let title = s.sidebar.rename_edit.text.trim().to_owned();
+    let Some(v) = s
+        .sessions
+        .iter_mut()
+        .find(|v| v["sessionId"].as_str() == Some(id.as_str()))
+    else {
+        return;
+    };
+    if title.is_empty() || v["title"].as_str() == Some(title.as_str()) {
+        return;
+    }
+    let cwd = v["cwd"].as_str().unwrap_or_default().to_owned();
+    // Shown at once; the list read after the agent answers confirms it.
+    v["title"] = title.clone().into();
+    let open = s.session.as_deref() == Some(id.as_str());
+    s.ask(Ask::Rename {
+        session: id,
+        cwd,
+        title,
+        open,
+    });
+}
+
+/// Deletes chats for good, after the person said yes. The open one gives way to a new chat first.
+fn delete(s: &mut Host, ids: &[String]) {
+    if s.session.as_ref().is_some_and(|open| ids.contains(open)) {
+        s.new_session();
+    }
+    for id in ids {
+        s.ask(Ask::Delete {
+            session: id.clone(),
+        });
+        s.sidebar.saved.set_pinned(id, false);
+        s.sidebar.saved.set_archived(id, false);
+    }
+    s.sessions.retain(|v| {
+        !v["sessionId"]
+            .as_str()
+            .is_some_and(|id| ids.iter().any(|d| d == id))
+    });
+    s.sidebar.marks.clear();
+    s.sidebar.save();
+}
+
+/// Takes a folder off the list: its chats go to the archive, where nothing is lost, and it is no longer kept. The
+/// window, if it was on that folder with no chat open, moves to the next folder listed.
+fn remove_folder(s: &mut Host, path: &str) {
+    let ids: Vec<String> = s
+        .sessions
+        .iter()
+        .filter(|v| v["cwd"].as_str().map(project_of) == Some(path))
+        .filter_map(|v| v["sessionId"].as_str().map(str::to_owned))
+        .collect();
+    for id in &ids {
+        s.sidebar.saved.set_archived(id, true);
+    }
+    s.sidebar.saved.folders.retain(|f| f != path);
+    s.sidebar.saved.set_closed(path, false);
+    s.sidebar.save();
+    if s.cwd == path && s.session.is_none() {
+        let next = layout(s)
+            .groups
+            .iter()
+            .map(|g| g.path.clone())
+            .find(|p| p != path);
+        if let Some(next) = next {
+            s.cwd = next;
+        }
+    }
+}
+
+/// Moves the group at `from` among those listed to `to`, and keeps that order.
+fn move_group(s: &mut Host, from: usize, to: usize) {
+    let shown: Vec<String> = layout(s).groups.iter().map(|g| g.path.clone()).collect();
+    if from >= shown.len() || from == to {
+        return;
+    }
+    s.sidebar.saved.folders = list::reorder(&shown, &s.sidebar.saved.folders, from, to);
+    s.sidebar.save();
+}
+
+/// The chats shown, top to bottom, for a ⇧ press to pick the run between two.
+fn shown_ids(s: &Host) -> Vec<String> {
+    let list = layout(s);
+    let open = s.session.as_deref();
+    let saved = &s.sidebar.saved;
+    let mut ids = Vec::new();
+    if !saved.is_closed(PINNED) {
+        let expanded = s.sidebar.expanded.contains(PINNED);
+        ids.extend(
+            list::visible(&list.pinned, expanded, open)
+                .iter()
+                .map(|r| r.id.to_owned()),
+        );
+    }
+    for g in &list.groups {
+        if !saved.is_closed(&g.path) {
+            let expanded = s.sidebar.expanded.contains(&g.path);
+            ids.extend(
+                list::visible(&g.rows, expanded, open)
+                    .iter()
+                    .map(|r| r.id.to_owned()),
+            );
+        }
+    }
+    if saved.archive_open {
+        ids.extend(list.archived.iter().map(|r| r.id.to_owned()));
+    }
+    ids
+}
+
+/// A press on a chat: with ⌘ it is picked or let go, with ⇧ the run from the last one picked (or the open one) is
+/// picked; a plain press lets every pick go and opens it.
+fn press_chat(s: &mut Host, id: &str, cwd: &str, mods: rune::Mods) {
+    if mods.cmd || mods.shift {
+        let marks = &mut s.sidebar.marks;
+        if mods.shift {
+            let from = s
+                .sidebar
+                .anchor
+                .clone()
+                .or_else(|| s.session.clone())
+                .unwrap_or_else(|| id.to_owned());
+            let ids = shown_ids(s);
+            let (a, b) = (
+                ids.iter().position(|x| *x == from),
+                ids.iter().position(|x| x == id),
+            );
+            let marks = &mut s.sidebar.marks;
+            if let (Some(a), Some(b)) = (a, b) {
+                for x in &ids[a.min(b)..=a.max(b)] {
+                    if !marks.contains(x) {
+                        marks.push(x.clone());
+                    }
+                }
+            } else if !marks.iter().any(|m| m == id) {
+                marks.push(id.to_owned());
+            }
+            return;
+        }
+        if marks.iter().any(|m| m == id) {
+            marks.retain(|m| m != id);
+        } else {
+            // A first ⌘ press keeps the open chat picked with it, as a list's selection would.
+            if marks.is_empty()
+                && let Some(open) = s.session.clone()
+                && open != id
+            {
+                marks.push(open);
+            }
+            marks.push(id.to_owned());
+        }
+        s.sidebar.anchor = Some(id.to_owned());
+        return;
+    }
+    s.sidebar.marks.clear();
+    s.sidebar.anchor = Some(id.to_owned());
+    if s.session.as_deref() != Some(id) {
+        // Opened in its own folder: the agent runs its tools there.
+        s.open_session(id, cwd);
+    }
+}
+
+/// Opens a terminal in the panel, in this folder.
+fn terminal_in(s: &mut Host, path: &str, tx: &mut Tx) {
+    let wake = s.waker.clone();
+    s.panel.open = true;
+    s.panel
+        .show(crate::panel::Tab::Terminal(0), path, wake.as_ref());
+    crate::panel::focus_terminal(s, tx);
+}

@@ -53,6 +53,18 @@ pub enum Ask {
     CancelAlarm {
         session: String,
     },
+    /// Names a chat. One not open in the window is opened for it and closed again, as the agent renames only
+    /// open sessions.
+    Rename {
+        session: String,
+        cwd: String,
+        title: String,
+        open: bool,
+    },
+    /// Deletes a stored chat for good.
+    Delete {
+        session: String,
+    },
     /// The work of the subagent whose own session is `sub`, run by `call`.
     History {
         session: String,
@@ -83,6 +95,10 @@ pub enum Incoming {
         how: Ended,
     },
     Sessions(Vec<Value>),
+    /// A chat was renamed or deleted: the list is to be read again.
+    Changed,
+    /// Renaming or deleting a chat failed, and why; nothing else is affected.
+    Refused(String),
     Jobs {
         session: String,
         result: Result<JobsResult, String>,
@@ -307,6 +323,49 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(method::SESSION_CLOSE, json!({ "sessionId": session }))
                 .await;
             return None;
+        }
+        Ask::Rename {
+            session,
+            cwd,
+            title,
+            open,
+        } => {
+            if !open {
+                // Its history comes back as updates for a session the window does not show, which it leaves be.
+                let r = client
+                    .request(
+                        method::SESSION_LOAD,
+                        json!({ "sessionId": session, "cwd": cwd, "mcpServers": [] }),
+                    )
+                    .await;
+                if let Err(e) = r {
+                    return Some(Incoming::Refused(e.message));
+                }
+            }
+            let r = client
+                .request(
+                    method::SESSION_RENAME,
+                    json!({ "sessionId": session, "title": title }),
+                )
+                .await;
+            if !open {
+                let _ = client
+                    .request(method::SESSION_CLOSE, json!({ "sessionId": session }))
+                    .await;
+            }
+            match r {
+                Ok(_) => Incoming::Changed,
+                Err(e) => Incoming::Refused(e.message),
+            }
+        }
+        Ask::Delete { session } => {
+            match client
+                .request(method::SESSION_DELETE, json!({ "sessionId": session }))
+                .await
+            {
+                Ok(_) => Incoming::Changed,
+                Err(e) => Incoming::Refused(e.message),
+            }
         }
         Ask::Jobs { session } => {
             let r = client

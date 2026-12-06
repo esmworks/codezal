@@ -657,6 +657,7 @@ dependencies = [
  "rune-kit",
  "rune-knobs",
  "rune-theme-opencode",
+ "serde",
  "serde_json",
  "session-view",
  "tokio",
