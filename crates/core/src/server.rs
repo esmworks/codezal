@@ -640,7 +640,7 @@ async fn handle(
                 }
                 "mode" => s.set_mode(value).await?,
                 "thinking" => {
-                    s.state.lock().await.thinking = match value {
+                    let level = match value {
                         THINKING_DEFAULT => None,
                         l if crate::config::THINKING_LEVELS.contains(&l) => Some(l.to_string()),
                         other => {
@@ -649,7 +649,10 @@ async fn handle(
                                 crate::config::THINKING_LEVELS.join(", ")
                             )))
                         }
-                    }
+                    };
+                    // What one session picks is what codezal starts with next time, as for the model.
+                    engine.remember_thinking(level.as_deref());
+                    s.state.lock().await.thinking = level;
                 }
                 other => {
                     return Err(RpcError::invalid_params(format!(
@@ -851,7 +854,8 @@ fn client_instructions(meta: Option<&Value>) -> Result<Option<String>, RpcError>
 /// Puts the MCP servers left out (from the config file, or that did not connect) and the other settings of the
 /// config file left out in the response's `_meta`, where codezal's terminal UI shows them; other clients ignore
 /// it, and the log has them too. They share the one list the terminal UI already reads.
-/// Puts a session opened in a project in the project's mode, model and thinking level
+/// Puts a session opened in a project in the project's mode, model and thinking level, or the thinking level picked
+/// last when the project names none
 /// ([`crate::config::project_settings`]), and says what of its settings was left out. A model no connected provider
 /// has is left out, since every turn would fail with it.
 fn apply_project(engine: &Engine, s: &mut Session) -> Vec<String> {
@@ -869,9 +873,10 @@ fn apply_project(engine: &Engine, s: &mut Session) -> Vec<String> {
             ));
         }
     }
-    if project.thinking.is_some() {
-        st.thinking = project.thinking;
-    }
+    // The project's level wins; otherwise the one picked last, so the level is not chosen anew for every session.
+    st.thinking = project
+        .thinking
+        .or_else(|| crate::config::last_thinking(engine.home()));
     problems
 }
 

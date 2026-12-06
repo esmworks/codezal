@@ -166,19 +166,41 @@ pub struct Stored {
 
 impl Stored {
     pub fn load(home: &Path) -> Stored {
-        let last_model = std::fs::read_to_string(home.join("state.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.get("model")?.as_str().map(str::to_string));
         Stored {
             keys: crate::auth::load(home),
-            last_model,
+            last_model: saved_text(home, "model"),
         }
     }
 }
 
+/// The thinking level picked last, in this run or an earlier one. Read anew for each session it is asked for, so
+/// a level picked in one session holds for the next without a restart.
+pub fn last_thinking(home: &Path) -> Option<String> {
+    saved_text(home, "thinking").filter(|l| THINKING_LEVELS.contains(&l.as_str()))
+}
+
+fn saved_text(home: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(home.join("state.json")).ok()?;
+    serde_json::from_str::<Value>(&text)
+        .ok()?
+        .get(key)?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// Remembers the model picked last, for the next start.
 pub fn save_last_model(home: &Path, model: &str) -> std::io::Result<()> {
+    save_state(home, "model", Some(model))
+}
+
+/// Remembers the thinking level picked last, for the sessions opened after; `None` forgets it, so the config's
+/// or the model's own applies again.
+pub fn save_last_thinking(home: &Path, level: Option<&str>) -> std::io::Result<()> {
+    save_state(home, "thinking", level)
+}
+
+/// Sets `key` in `state.json` to `value`, or takes it out, keeping the rest of the file.
+fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;
     let path = home.join("state.json");
     let mut state = std::fs::read_to_string(&path)
@@ -186,7 +208,13 @@ pub fn save_last_model(home: &Path, model: &str) -> std::io::Result<()> {
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    state["model"] = Value::String(model.into());
+    match (value, state.as_object_mut()) {
+        (Some(v), _) => state[key] = Value::String(v.into()),
+        (None, Some(map)) => {
+            map.remove(key);
+        }
+        (None, None) => {}
+    }
     let tmp = home.join(format!(".state.json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, format!("{state:#}\n"))?;
     std::fs::rename(&tmp, path)
@@ -662,6 +690,7 @@ impl Config {
                 THINKING_LEVELS.join(", ")
             ),
         };
+
         let (mcp_servers, mcp_problems) = mcp_servers(&file.mcp_servers, env);
         for p in &mcp_problems {
             tracing::warn!("{p}");

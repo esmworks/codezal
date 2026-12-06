@@ -111,7 +111,8 @@ finds, opens or deletes an earlier session; `/model` chooses a model from every 
 goes on to the next mode (full access, ask, plan; see Modes below). `/rewind`, or
 Esc twice on an empty input, goes back to one of your earlier messages (see Rewind below); `/branch` and
 `/branches` open and switch between branches of the conversation (see Branches below). `/thinking` sets how hard
-the model thinks in this session (shown next to the model once set); `/rename <title>` names the session as
+the model thinks in this session and in the ones opened after it, until `default` is picked (shown next to the model
+once set); `/rename <title>` names the session as
 `/sessions` lists it; `/copy` puts the last answer on the clipboard; `/export` saves the conversation as Markdown,
 with each edit's change and each command's output, to a new `codezal-<title>.md` in the working folder or to the
 file named after it (`~/` for the home folder), never over a file that is there. `/status` shows what the session
@@ -588,7 +589,9 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
 `codezal acp` implements ACP v1: `initialize`, `session/new`, `session/load` (replays the history),
 `session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`,
 `session/set_mode`, `session/set_config_option` (`model`, `mode`, and `thinking`, of the `thought_level` category:
-`default` or one of the `thinking` levels above, for the session until it is opened again, its subagents included),
+`default` or one of the `thinking` levels above, for the session until it is opened again, its subagents included;
+a session opened later starts with the level picked last, kept in `~/.codezal/state.json` beside the model, unless
+its project names one),
 `session/request_permission`, and the provider
 methods `providers/set`, `providers/list` and `providers/disable`. Rewind uses `_codezal/session/checkpoints`
 (`{sessionId}` → your messages, each with whether its files can be restored), `_codezal/session/rewind`

@@ -451,6 +451,14 @@ impl Engine {
         }
     }
 
+    /// Remembers `level` as the thinking level sessions opened from now on start with, or forgets it with `None`.
+    /// Sessions open now keep theirs.
+    pub fn remember_thinking(&self, level: Option<&str>) {
+        if let Err(e) = config::save_last_thinking(self.home(), level) {
+            tracing::warn!("cannot remember the thinking level: {e}");
+        }
+    }
+
     /// Cancels every running turn; used when the client goes away.
     pub fn cancel_all(&self) {
         for s in self.all_sessions() {
@@ -552,6 +560,34 @@ mod tests {
             .contains("at most 12 model calls"));
         // The main session keeps a turn's limit whatever subagents get.
         assert_eq!(session(false, Some(12)).step_limit(&capped), 30);
+    }
+
+    #[test]
+    fn a_thinking_level_picked_holds_for_the_sessions_after_until_default_is_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            dir.path(),
+            r#"{"provider":{"id":"go","apiType":"openai","baseUrl":"http://go"}}"#,
+            &[],
+        );
+        assert_eq!(config::last_thinking(dir.path()), None);
+        e.remember_model("go::kimi");
+        e.remember_thinking(Some("high"));
+        assert_eq!(config::last_thinking(dir.path()).as_deref(), Some("high"));
+        // The level sits beside the model; saving one keeps the other.
+        assert_eq!(
+            Stored::load(dir.path()).last_model.as_deref(),
+            Some("go::kimi")
+        );
+        e.remember_thinking(None);
+        assert_eq!(config::last_thinking(dir.path()), None);
+        assert_eq!(
+            Stored::load(dir.path()).last_model.as_deref(),
+            Some("go::kimi")
+        );
+        // A level this build does not know is not handed to a session.
+        std::fs::write(dir.path().join("state.json"), r#"{"thinking":"hihg"}"#).unwrap();
+        assert_eq!(config::last_thinking(dir.path()), None);
     }
 
     #[test]
