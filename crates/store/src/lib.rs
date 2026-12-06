@@ -1,14 +1,22 @@
 //! Sessions on disk: one JSON Lines file per session under `<home>/sessions/<id>.jsonl`.
 //!
+//! A session's file is made by its first record, not when the session starts: a session closed before anything
+//! happened in it leaves nothing behind, so starting the terminal UI and leaving does not add to the list.
+//!
 //! Files are appended to, so a crash loses at most the line being written; a broken last line is skipped on
 //! load. Compaction writes the file anew with only the history it kept, through a temporary file renamed over the
 //! old one, so a long session's file does not grow without end and a crash leaves one version or the other whole.
 //! Files from before that hold `replace` records, which are still read. Nothing secret is written here: provider
 //! headers and MCP server headers stay in memory.
 
+mod archive;
+mod summaries;
+
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use anyhow::{bail, Context, Result};
@@ -78,19 +86,26 @@ pub struct SessionSummary {
     pub title: Option<String>,
     pub updated_at: SystemTime,
     pub branch_of: Option<String>,
+    /// Kept out of the usual list until taken back out; see [`Store::set_archived`].
+    pub archived: bool,
 }
 
-/// What [`Store::header`] reads.
+/// What [`header`] reads.
 #[derive(Default)]
 struct Header {
     meta: Option<Record>,
     title: Option<String>,
     spent: Option<f64>,
+    /// The file holds some history: an item, or a non-empty `replace` record.
+    has_items: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    /// The meta records of sessions started and not yet written, by id. The first record a session writes puts its
+    /// meta record before it.
+    unsaved: Arc<Mutex<HashMap<String, Record>>>,
 }
 
 /// The user's home folder: `HOME` when it is set (as on Unix, and in Git for Windows' bash), else the profile
@@ -136,7 +151,10 @@ impl Store {
         private_dir(home)?;
         let dir = home.join("sessions");
         private_dir(&dir)?;
-        Ok(Store { dir })
+        Ok(Store {
+            dir,
+            unsaved: Default::default(),
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -150,11 +168,17 @@ impl Store {
         Ok(self.dir.join(format!("{id}.jsonl")))
     }
 
+    /// Whether session `id` was started: written, or started here and not written yet.
     pub fn exists(&self, id: &str) -> bool {
-        self.path(id).map(|p| p.exists()).unwrap_or(false)
+        self.path(id).is_ok_and(|p| p.exists()) || self.unsaved().contains_key(id)
     }
 
-    /// Starts a session file. A subagent's names the session that started it and the agent it runs as.
+    fn unsaved(&self) -> MutexGuard<'_, HashMap<String, Record>> {
+        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a session. Its file is written with its first record, so a session that never gets one leaves no
+    /// file. A subagent's names the session that started it and the agent it runs as.
     pub fn create(
         &self,
         id: &str,
@@ -163,7 +187,8 @@ impl Store {
         agent: Option<&str>,
     ) -> Result<()> {
         let path = self.path(id)?;
-        if path.exists() {
+        let mut unsaved = self.unsaved();
+        if path.exists() || unsaved.contains_key(id) {
             bail!("session {id} already exists");
         }
         let meta = Record::Meta {
@@ -175,7 +200,13 @@ impl Store {
             agent: agent.map(str::to_string),
             branch_of: None,
         };
-        self.append(id, &[meta])
+        unsaved.insert(id.into(), meta);
+        Ok(())
+    }
+
+    /// Forgets a session started here that was never written; one that was is left as it is.
+    pub fn discard_unsaved(&self, id: &str) {
+        self.unsaved().remove(id);
     }
 
     /// Starts session `id` as a branch of session `from`, with `items` as its history and the title `from` has.
@@ -191,7 +222,7 @@ impl Store {
             meta: Some(Record::Meta { cwd, .. }),
             title,
             ..
-        } = Self::header(file)
+        } = header(file)
         else {
             bail!("{} has no meta record", origin.display());
         };
@@ -215,10 +246,29 @@ impl Store {
         self.summary(id).ok().flatten()?.0.branch_of
     }
 
+    /// Appends records to session `id`'s file. The first of a session started here makes the file, its meta record
+    /// written first in the same write; the lock is held until then, so no other record can come before it.
     pub fn append(&self, id: &str, records: &[Record]) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }
+        let mut unsaved = self.unsaved();
+        let Some(meta) = unsaved.remove(id) else {
+            drop(unsaved);
+            return self.append_lines(id, records);
+        };
+        let r = self.append_lines(id, std::iter::once(&meta).chain(records));
+        if r.is_err() {
+            unsaved.insert(id.into(), meta);
+        }
+        r
+    }
+
+    fn append_lines<'a>(
+        &self,
+        id: &str,
+        records: impl IntoIterator<Item = &'a Record>,
+    ) -> Result<()> {
         let path = self.path(id)?;
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
@@ -252,7 +302,7 @@ impl Store {
         let path = self.path(id)?;
         let file = match File::open(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(self.load_unsaved(id)),
             Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
         };
         let updated_at = file
@@ -312,69 +362,88 @@ impl Store {
         Ok(Some(data))
     }
 
-    /// Sessions, most recently changed first; only those started in `cwd` when given. Subagent sessions are left
-    /// out.
+    /// A session started here and not written yet, as loading it would give it: no history.
+    fn load_unsaved(&self, id: &str) -> Option<SessionData> {
+        let Record::Meta {
+            cwd,
+            created_at,
+            parent,
+            agent,
+            branch_of,
+            ..
+        } = self.unsaved().get(id)?.clone()
+        else {
+            return None;
+        };
+        Some(SessionData {
+            id: id.into(),
+            cwd,
+            created_at,
+            parent,
+            agent,
+            branch_of,
+            title: None,
+            items: vec![],
+            spent: 0.0,
+            updated_at: SystemTime::now(),
+            skipped_lines: vec![],
+        })
+    }
+
+    /// Sessions, most recently changed first; only those started in `cwd` when given. Left out are subagent
+    /// sessions, which belong to their parent's conversation, and sessions without any history, such as one only
+    /// renamed before its first message. Archived ones are listed, marked.
     pub fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionSummary>> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".jsonl") else {
-                continue;
-            };
-            if !valid_id(id) {
-                continue;
-            }
-            let Some((s, parent)) = self.summary(id)? else {
-                continue;
-            };
-            if parent.is_some() {
-                continue;
-            }
-            if cwd.is_some_and(|c| c != s.cwd) {
-                continue;
-            }
-            out.push(s);
-        }
+        let archived = archive::read(&self.dir);
+        let mut out: Vec<SessionSummary> = summaries::scan(&self.dir)?
+            .into_iter()
+            .filter(|(_, e)| e.parent.is_none() && e.has_items)
+            .filter(|(_, e)| cwd.is_none_or(|c| c == e.cwd))
+            .map(|(id, e)| SessionSummary {
+                archived: archived.contains(&id),
+                updated_at: e.updated_at(),
+                id,
+                cwd: e.cwd,
+                title: e.title,
+                branch_of: e.branch_of,
+            })
+            .collect();
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
         Ok(out)
     }
 
-    /// The meta record, the last title and the last cost of an open session file, read without parsing the
-    /// history.
-    fn header(file: File) -> Header {
-        let mut h = Header::default();
-        for line in BufReader::new(file).split(b'\n') {
-            let Ok(line) = line else { break };
-            // A broken line, as `load` skips it; the title may come after it.
-            let Ok(line) = String::from_utf8(line) else {
-                continue;
-            };
-            if !["meta", "title", "spent"]
-                .iter()
-                .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
-            {
-                continue;
-            }
-            match serde_json::from_str::<Record>(&line) {
-                Ok(m @ Record::Meta { .. }) => h.meta = Some(m),
-                Ok(Record::Title { title }) => h.title = Some(title),
-                Ok(Record::Spent { usd }) => h.spent = Some(usd),
-                _ => {}
-            }
+    /// Archives session `id`, or takes it back out. Its file is left as it is, so archiving neither moves it up
+    /// the list nor is undone when compaction writes the file anew.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        if !self.path(id)?.exists() {
+            bail!("no session {id}");
         }
-        h
+        archive::set(&self.dir, id, archived)
     }
 
     /// Writes the session anew with `items` as its whole history, keeping its meta record, title and cost.
     pub fn rewrite(&self, id: &str, items: &[Item]) -> Result<()> {
+        let mut unsaved = self.unsaved();
+        if let Some(meta) = unsaved.get(id) {
+            // Nothing to keep but the meta record; an empty history still writes nothing.
+            if items.is_empty() {
+                return Ok(());
+            }
+            let records = std::iter::once(meta.clone())
+                .chain(items.iter().cloned().map(|item| Record::Item { item }));
+            self.write_whole(id, records)?;
+            unsaved.remove(id);
+            return Ok(());
+        }
+        drop(unsaved);
         let path = self.path(id)?;
         let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
         let Header {
             meta: Some(meta),
             title,
             spent,
-        } = Self::header(file)
+            ..
+        } = header(file)
         else {
             bail!("{} has no meta record", path.display());
         };
@@ -395,24 +464,10 @@ impl Store {
         }
         // A dot name ending in `.tmp` is not taken for a session by `list`.
         let tmp = self.dir.join(format!(".{id}.jsonl.tmp"));
-        let mut opts = OpenOptions::new();
-        opts.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts
-            .open(&tmp)
-            .with_context(|| format!("opening {}", tmp.display()))?;
-        f.write_all(&buf)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
+        write_private(&tmp, &path, &buf)
     }
 
-    /// Reads only the meta and title records, not the whole history.
+    /// Reads only the meta and title records of one file, not its history.
     fn summary(&self, id: &str) -> Result<Option<(SessionSummary, Option<String>)>> {
         let path = self.path(id)?;
         let Ok(file) = File::open(&path) else {
@@ -422,7 +477,7 @@ impl Store {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let Header { meta, title, .. } = Self::header(file);
+        let Header { meta, title, .. } = header(file);
         let Some(Record::Meta {
             cwd,
             parent,
@@ -439,6 +494,7 @@ impl Store {
                 title,
                 updated_at,
                 branch_of,
+                archived: false,
             },
             parent,
         )))
@@ -448,24 +504,74 @@ impl Store {
     /// on their own.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let path = self.path(id)?;
+        let unsaved = self.unsaved().remove(id).is_some();
         let deleted = match fs::remove_file(&path) {
             Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => unsaved,
             Err(e) => return Err(e.into()),
         };
-        for entry in fs::read_dir(&self.dir)?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(child) = name.strip_suffix(".jsonl").filter(|c| valid_id(c)) else {
-                continue;
-            };
-            if let Ok(Some((_, Some(parent)))) = self.summary(child) {
-                if parent == id {
-                    let _ = fs::remove_file(entry.path());
-                }
+        for (child, e) in summaries::scan(&self.dir)? {
+            if e.parent.as_deref() == Some(id) {
+                let _ = fs::remove_file(self.dir.join(format!("{child}.jsonl")));
             }
+        }
+        if let Err(e) = archive::set(&self.dir, id, false) {
+            tracing::warn!("session {id}: cannot clear its archive mark: {e:#}");
         }
         Ok(deleted)
     }
+}
+
+/// The meta record, the last title and the last cost of an open session file, and whether it holds any history,
+/// read without parsing the history.
+fn header(file: File) -> Header {
+    let mut h = Header::default();
+    for line in BufReader::new(file).split(b'\n') {
+        let Ok(line) = line else { break };
+        // Records are written with their type first; an item needs no parsing to be counted.
+        if line.starts_with(br#"{"type":"item""#) {
+            h.has_items = true;
+            continue;
+        }
+        // A broken line, as `load` skips it; the title may come after it.
+        let Ok(line) = String::from_utf8(line) else {
+            continue;
+        };
+        if !["meta", "title", "spent", "replace"]
+            .iter()
+            .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
+        {
+            continue;
+        }
+        match serde_json::from_str::<Record>(&line) {
+            Ok(m @ Record::Meta { .. }) => h.meta = Some(m),
+            Ok(Record::Title { title }) => h.title = Some(title),
+            Ok(Record::Spent { usd }) => h.spent = Some(usd),
+            Ok(Record::Replace { items }) => h.has_items = !items.is_empty(),
+            _ => {}
+        }
+    }
+    h
+}
+
+/// Writes `bytes` to `path` readable by the user alone, through `tmp` renamed into place, so a crash leaves the
+/// old file or the new one whole.
+fn write_private(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(tmp)
+        .with_context(|| format!("opening {}", tmp.display()))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -516,6 +622,7 @@ mod tests {
                 ],
             )
             .unwrap();
+        store.append_items("a", &[Item::user_text("x")]).unwrap();
         store.branch("a", "b", &[Item::user_text("x")]).unwrap();
         assert!(store.branch("a", "b", &[]).is_err(), "never over another");
         let b = store.load("b").unwrap().unwrap();
@@ -526,7 +633,7 @@ mod tests {
         assert_eq!(store.branch_of("b").as_deref(), Some("a"));
         assert_eq!(store.branch_of("a"), None);
         // Rewriting a branch, as going back does, keeps what it was branched from.
-        store.rewrite("b", &[]).unwrap();
+        store.rewrite("b", &[Item::user_text("y")]).unwrap();
         assert_eq!(store.branch_of("b").as_deref(), Some("a"));
         let listed = store.list(None).unwrap();
         assert_eq!(listed.len(), 2);
@@ -599,6 +706,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
         store.create("s4", Path::new("/w"), None, None).unwrap();
+        store.append("s4", &[Record::Spent { usd: 0.1 }]).unwrap();
         let mut f = OpenOptions::new()
             .append(true)
             .open(store.dir().join("s4.jsonl"))
@@ -613,7 +721,7 @@ mod tests {
         let d = store.load("s4").unwrap().unwrap();
         assert_eq!(d.items, [Item::user_text("a")]);
         assert_eq!(d.title.as_deref(), Some("T"));
-        assert_eq!(d.skipped_lines, [2]);
+        assert_eq!(d.skipped_lines, [3]);
         let listed = store.list(None).unwrap();
         assert_eq!(listed[0].title.as_deref(), Some("T"));
     }
@@ -622,8 +730,10 @@ mod tests {
     fn lists_by_cwd_and_rejects_bad_ids() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path()).unwrap();
-        store.create("a", Path::new("/one"), None, None).unwrap();
-        store.create("b", Path::new("/two"), None, None).unwrap();
+        for (id, cwd) in [("a", "/one"), ("b", "/two")] {
+            store.create(id, Path::new(cwd), None, None).unwrap();
+            store.append_items(id, &[Item::user_text("x")]).unwrap();
+        }
         assert_eq!(store.list(None).unwrap().len(), 2);
         let l = store.list(Some(Path::new("/two"))).unwrap();
         assert_eq!(l.len(), 1);
@@ -633,6 +743,7 @@ mod tests {
         store
             .create("c", Path::new("/two"), Some("b"), Some("explore"))
             .unwrap();
+        store.append_items("c", &[Item::user_text("y")]).unwrap();
         assert_eq!(store.list(None).unwrap().len(), 2);
         let c = store.load("c").unwrap().unwrap();
         assert_eq!(
@@ -646,5 +757,182 @@ mod tests {
         assert!(store.load("../x").is_err());
         assert!(store.delete("a").unwrap());
         assert!(store.load("a").unwrap().is_none());
+    }
+
+    fn file(store: &Store, id: &str) -> PathBuf {
+        store.dir().join(format!("{id}.jsonl"))
+    }
+
+    #[test]
+    fn a_session_is_written_by_its_first_record_and_not_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("s", Path::new("/w"), None, None).unwrap();
+        assert!(!file(&store, "s").exists());
+        assert!(store.exists("s"));
+        assert!(store.create("s", Path::new("/w"), None, None).is_err());
+        // Opened again before it has a record, it is there with no history.
+        let d = store.load("s").unwrap().unwrap();
+        assert_eq!((d.cwd, d.items.len()), (PathBuf::from("/w"), 0));
+        // A rewrite to nothing, as going back to before the first message does, still writes nothing.
+        store.rewrite("s", &[]).unwrap();
+        assert!(!file(&store, "s").exists());
+
+        store.append_items("s", &[Item::user_text("a")]).unwrap();
+        let text = fs::read_to_string(file(&store, "s")).unwrap();
+        assert!(text.starts_with(r#"{"type":"meta""#), "{text}");
+        store.append_items("s", &[Item::user_text("b")]).unwrap();
+        let d = store.load("s").unwrap().unwrap();
+        assert_eq!(d.items.len(), 2);
+        assert!(d.skipped_lines.is_empty());
+        assert_eq!(
+            fs::read_to_string(file(&store, "s"))
+                .unwrap()
+                .matches("\"type\":\"meta\"")
+                .count(),
+            1
+        );
+
+        // One never written is forgotten when it closes, and deleting one counts as deleting it.
+        store.create("t", Path::new("/w"), None, None).unwrap();
+        store.discard_unsaved("t");
+        assert!(!store.exists("t"));
+        store.create("u", Path::new("/w"), None, None).unwrap();
+        assert!(store.delete("u").unwrap());
+        assert!(!store.exists("u"));
+    }
+
+    #[test]
+    fn a_session_without_history_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        // Renamed before its first message: written, with a title and no history.
+        store.create("named", Path::new("/w"), None, None).unwrap();
+        store
+            .append("named", &[Record::Title { title: "T".into() }])
+            .unwrap();
+        // As an earlier version left a session started and left: the meta record alone.
+        fs::write(
+            file(&store, "old"),
+            r#"{"type":"meta","id":"old","cwd":"/w","createdAt":"2026-01-01T00:00:00Z","version":1}
+"#,
+        )
+        .unwrap();
+        // Compacted by an earlier version down to nothing.
+        store
+            .create("emptied", Path::new("/w"), None, None)
+            .unwrap();
+        store
+            .append_items("emptied", &[Item::user_text("a")])
+            .unwrap();
+        store
+            .append("emptied", &[Record::Replace { items: vec![] }])
+            .unwrap();
+        store.create("real", Path::new("/w"), None, None).unwrap();
+        store.append_items("real", &[Item::user_text("a")]).unwrap();
+        let ids: Vec<String> = store
+            .list(None)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["real"]);
+        assert!(store.load("old").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_list_is_the_same_with_a_missing_stale_or_damaged_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        for id in ["a", "b", "c"] {
+            store.create(id, Path::new("/w"), None, None).unwrap();
+            store.append_items(id, &[Item::user_text(id)]).unwrap();
+        }
+        store
+            .append(
+                "b",
+                &[Record::Title {
+                    title: "one".into(),
+                }],
+            )
+            .unwrap();
+        let first = store.list(None).unwrap();
+        let cache = store.dir().join(".summaries.json");
+        assert!(cache.exists());
+        assert_eq!(store.list(None).unwrap(), first);
+
+        // A change since the cache was written is seen: a new title, a deleted session, a new one.
+        store
+            .append(
+                "b",
+                &[Record::Title {
+                    title: "two".into(),
+                }],
+            )
+            .unwrap();
+        fs::remove_file(file(&store, "c")).unwrap();
+        store.create("d", Path::new("/w"), None, None).unwrap();
+        store.append_items("d", &[Item::user_text("d")]).unwrap();
+        let after = store.list(None).unwrap();
+        let titles: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|s| (s.id.as_str(), s.title.as_deref()))
+            .collect();
+        assert_eq!(titles.len(), 3);
+        assert!(titles.contains(&("b", Some("two"))));
+        assert!(!titles.iter().any(|(id, _)| *id == "c"));
+
+        for broken in ["", "{", r#"{"version":99,"entries":{}}"#, "[1,2]"] {
+            fs::write(&cache, broken).unwrap();
+            assert_eq!(store.list(None).unwrap(), after, "cache {broken:?}");
+        }
+        fs::remove_file(&cache).unwrap();
+        assert_eq!(store.list(None).unwrap(), after);
+        // A cache entry that says a file has history it no longer has is not believed.
+        store.rewrite("a", &[]).unwrap();
+        assert!(!store.list(None).unwrap().iter().any(|s| s.id == "a"));
+    }
+
+    #[test]
+    fn archiving_marks_a_session_and_survives_a_rewrite_but_not_a_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        for id in ["a", "b"] {
+            store.create(id, Path::new("/w"), None, None).unwrap();
+            store.append_items(id, &[Item::user_text(id)]).unwrap();
+        }
+        let before = fs::metadata(file(&store, "a")).unwrap().modified().unwrap();
+        store.set_archived("a", true).unwrap();
+        // The session's own file is left as it is.
+        assert_eq!(
+            fs::metadata(file(&store, "a")).unwrap().modified().unwrap(),
+            before
+        );
+        let archived = |store: &Store| -> Vec<String> {
+            store
+                .list(None)
+                .unwrap()
+                .into_iter()
+                .filter(|s| s.archived)
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(archived(&store), ["a"]);
+        store.rewrite("a", &[Item::summary("s")]).unwrap();
+        assert_eq!(archived(&store), ["a"]);
+        store.set_archived("a", false).unwrap();
+        assert!(archived(&store).is_empty());
+        store.set_archived("b", true).unwrap();
+        assert!(store.delete("b").unwrap());
+        store.create("b", Path::new("/w"), None, None).unwrap();
+        store.append_items("b", &[Item::user_text("b")]).unwrap();
+        assert!(
+            archived(&store).is_empty(),
+            "a new session under an old id starts unarchived"
+        );
+        assert!(store.set_archived("nope", true).is_err());
+        // One started and not written yet cannot be archived: it is not listed to be.
+        store.create("c", Path::new("/w"), None, None).unwrap();
+        assert!(store.set_archived("c", true).is_err());
     }
 }

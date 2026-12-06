@@ -37,6 +37,10 @@ pub mod method {
     /// Naming a session, Codezal's own: `{sessionId, title}` gives it that title in place of the one taken from
     /// its first message, said to the client as a `session_info_update`.
     pub const SESSION_RENAME: &str = "_codezal/session/rename";
+    /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
+    /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
+    /// the client. Only a session with some history can be archived, as only those are listed.
+    pub const SESSION_ARCHIVE: &str = "_codezal/session/archive";
     /// What a client's status view shows of a session as it is now, Codezal's own: `{sessionId}` gives
     /// `{instructionFiles, mcpServers}`, as `_meta.codezal` of the answer that opened the session holds them then.
     /// An `AGENTS.md` written since, by `/init` for one, is listed without opening the session again.
@@ -485,6 +489,14 @@ pub struct ForkParams {
 pub struct RenameParams {
     pub session_id: String,
     pub title: String,
+}
+
+/// Parameters of [`method::SESSION_ARCHIVE`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveParams {
+    pub session_id: String,
+    pub archived: bool,
 }
 
 /// Parameters of [`method::SESSION_REWIND`].

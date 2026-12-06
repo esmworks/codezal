@@ -16,9 +16,8 @@ use codezal_protocol::{
     method, Alarm, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
     McpServer, Message, NewSessionRequest, PromptRequest, QuestionRequest, QuestionResponse,
     RenameParams, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
-    SessionIdParams, SessionInfo, SessionNotification, SessionUpdate, SetConfigOptionRequest,
-    SetModeRequest, SetProviderRequest, SteeringRequest, StopJobParams, StopSubagentParams,
-    PROTOCOL_VERSION,
+    SessionIdParams, SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest,
+    SetProviderRequest, SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, ListResources, McpTool, ReadResource};
@@ -38,6 +37,8 @@ use crate::convert::replay;
 use crate::session::McpServerState;
 use crate::subagent::SubagentTool;
 use crate::{Asking, Client, Engine, Session};
+
+mod listing;
 
 /// The client end of the connection, as the engine sees it.
 pub struct Peer {
@@ -429,30 +430,12 @@ async fn handle(
             add_problems(&mut v, engine, problems);
             Ok(v)
         }
-        method::SESSION_LIST => {
-            let cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-            let list = engine
-                .store
-                .list(cwd.as_deref())
-                .map_err(|e| RpcError::internal(format!("{e:#}")))?;
-            let sessions: Vec<SessionInfo> = list
-                .into_iter()
-                .map(|s| SessionInfo {
-                    session_id: s.id,
-                    cwd: s.cwd.display().to_string(),
-                    title: s.title,
-                    updated_at: Some(
-                        chrono::DateTime::<chrono::Utc>::from(s.updated_at).to_rfc3339(),
-                    ),
-                    meta: s
-                        .branch_of
-                        .map(|from| json!({"codezal": {"branchOf": from}})),
-                })
-                .collect();
-            Ok(json!({ "sessions": sessions }))
-        }
+        method::SESSION_LIST => listing::list(engine, &params),
+        method::SESSION_ARCHIVE => listing::archive(engine, params),
         method::SESSION_CLOSE => {
             let p: SessionIdParams = parse(params)?;
+            // One closed before anything was written in it leaves nothing to open again.
+            engine.store.discard_unsaved(&p.session_id);
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
                 s.wake.close();
