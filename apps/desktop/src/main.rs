@@ -1,23 +1,28 @@
 //! Codezal's desktop window: a conversation with the agent beside the folder's other conversations.
 //!
-//!   codezal-desktop [--cwd DIR] [--codezal PATH] [--session ID] [--prompt TEXT] [--theme light|dark]
+//!   codezal-desktop [--cwd DIR] [--codezal PATH] [--session ID] [--prompt TEXT] [--theme light|dark] [--lang ID]
 //!
 //! It runs `codezal acp` (from `--codezal`, `CODEZAL_BIN`, beside this program, or on the PATH) and talks to it
 //! over ACP, so it sees what an editor or the terminal UI sees. With `--snap FILE` it draws one frame without a
 //! window; `--settle` waits first for what `--prompt` or `--session` started, and `--replay FILE` draws recorded
-//! updates (one ACP `session/update` a line) without an agent.
+//! updates (one ACP `session/update` a line) without an agent. The theme follows the system unless `--theme` says,
+//! and the language follows the system's unless `--lang` names one.
 
 mod agent;
 mod fold;
+mod home;
 mod host;
+mod icons;
 mod sidebar;
 mod theme;
 mod tool;
+mod words;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rune::{App, AppSpec, Cx, El, Tx, Waker, col, el, row};
+use chrono::Timelike;
+use rune::{App, AppSpec, Cx, El, KeyEvent, Tx, Waker, col, el, row};
 use session_view::TimelineHost;
 use session_view::composer::dock as composer_dock;
 use session_view::palette::{Pal, pal};
@@ -51,12 +56,19 @@ fn init() -> Host {
                 .map(|d| d.display().to_string())
         })
         .unwrap_or_else(|| "/".into());
-    let dark = arg("--theme").as_deref() != Some("light");
-    let mut s = Host::new(cwd, dark);
+    let mut s = Host::new(cwd);
+    s.name = first_name();
     if let Some(path) = arg("--replay") {
         replay(&mut s, &path);
     }
     s
+}
+
+/// The first word of the account's full name, as the system has it.
+fn first_name() -> Option<String> {
+    let out = std::process::Command::new("id").arg("-F").output().ok()?;
+    let full = String::from_utf8(out.stdout).ok()?;
+    full.split_whitespace().next().map(str::to_owned)
 }
 
 /// Recorded updates drawn as one finished turn after the prompt that started them, so a capture does not depend
@@ -87,6 +99,10 @@ fn replay(s: &mut Host, path: &str) {
 fn setup(s: &mut Host, waker: Waker) {
     s.view.setup(waker.clone(), rune::is_headless());
     theme::register();
+    // The composer's words and the window's own come from the same locale.
+    let lang = arg("--lang").unwrap_or_else(|| opencode_i18n::detect().to_owned());
+    opencode_i18n::set_locale(&lang);
+    s.art = Some(home::Art::load(waker.clone()));
     if arg("--replay").is_some() {
         return;
     }
@@ -113,7 +129,24 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     theme::register();
     session_view::themes::set_active(theme::ID);
-    let p: &Pal = pal(s.dark);
+    let p: &Pal = pal(cx.env().system_dark);
+    let main = if s.on_home() {
+        home::view(s, p, chrono::Local::now().hour())
+    } else {
+        chat(s, p)
+    };
+    row()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(p.bg_base)
+        .child(sidebar::view(s, p))
+        .child(main)
+        .children(session_view::overlays(s, p, cx))
+}
+
+/// An open chat: its timeline above the composer.
+fn chat(s: &Host, p: &Pal) -> El {
     let session = s.session_id();
     let body = s
         .with_transcript(session, |t| {
@@ -127,21 +160,23 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .h_full()
         .child(body)
         .child(composer_dock(s, p));
-    let main = el()
-        .key("main")
+    el().key("main")
         .grow(1.0)
         .h_full()
         .fill(p.bg_base)
         .center()
-        .child(chat);
-    row()
-        .key("window")
-        .w_full()
-        .h_full()
-        .fill(p.bg_base)
-        .child(sidebar::view(s, p))
-        .child(main)
-        .children(session_view::overlays(s, p, cx))
+        .child(chat)
+}
+
+/// ⌘N starts a new chat wherever the focus is.
+fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('n') {
+        s.new_session();
+        tx.focus("composer", false);
+        tx.instant();
+        return true;
+    }
+    false
 }
 
 fn main() {
@@ -150,6 +185,7 @@ fn main() {
         families: ("Inter", "OpenMono"),
         setup: Some(setup),
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new("Codezal", (1200.0, 820.0), init, view)
     };
     App::new(spec)

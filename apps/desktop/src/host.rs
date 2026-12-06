@@ -1,7 +1,7 @@
 //! The window's state, and what the timeline, the composer and the dock ask of it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use codezal_protocol::{
     PermissionOption, PermissionOutcome, QuestionAnswer, QuestionResponse,
@@ -30,7 +30,6 @@ pub struct Host {
     pub view: ViewState,
     pub edit: TextEdit,
     pub dock: Dock,
-    pub dark: bool,
     pub agent: Option<Agent>,
     /// What the agent is doing when it is not ready: starting, or why it stopped.
     pub status: Option<String>,
@@ -43,8 +42,12 @@ pub struct Host {
     pub opening: bool,
     pub queued: Option<String>,
     pub sessions: Vec<Value>,
-    /// The folder's whole list shows, not only its newest conversations.
-    pub all_sessions: bool,
+    /// The projects whose whole list of chats shows, not only their newest few.
+    pub expanded: HashSet<String>,
+    /// The logo and the home screen's texture, decoded once the window is set up.
+    pub art: Option<crate::home::Art>,
+    /// The person's first name, for the greeting.
+    pub name: Option<String>,
     pub pending: Vec<Pending>,
     permissions: HashMap<
         String,
@@ -62,7 +65,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(cwd: String, dark: bool) -> Self {
+    pub fn new(cwd: String) -> Self {
         Host {
             knobs: Knobs::default(),
             clock: 0.0,
@@ -70,7 +73,6 @@ impl Host {
             view: ViewState::default(),
             edit: TextEdit::new(""),
             dock: Dock::default(),
-            dark,
             agent: None,
             status: Some("Starting codezal…".into()),
             cwd,
@@ -80,7 +82,9 @@ impl Host {
             opening: false,
             queued: None,
             sessions: Vec::new(),
-            all_sessions: false,
+            expanded: HashSet::new(),
+            art: None,
+            name: None,
             pending: Vec::new(),
             permissions: HashMap::new(),
             questions: HashMap::new(),
@@ -133,6 +137,11 @@ impl Host {
         self.pending.clear();
         self.permissions.clear();
         self.questions.clear();
+    }
+
+    /// Nothing is open or on its way: the window shows the home screen.
+    pub fn on_home(&self) -> bool {
+        self.session.is_none() && self.queued.is_none() && !self.opening
     }
 
     pub fn send(&mut self, text: String) {
@@ -377,6 +386,13 @@ impl ComposerHost for Host {
             self.ask(Ask::Cancel { session: s });
         }
         tx.instant();
+    }
+    fn composer_placeholder(&self) -> String {
+        if self.on_home() {
+            crate::words::what_now().to_owned()
+        } else {
+            opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+        }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
         session_view::dock::face(self, p)
