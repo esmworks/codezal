@@ -217,6 +217,7 @@ impl Host {
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
+                    self.panel.background.note(&n.session_id, &n.update);
                 }
             }
             Incoming::Woken { session } => {
@@ -259,6 +260,12 @@ impl Host {
                 // The turn may have changed the folder's files.
                 self.refresh_changes();
             }
+            Incoming::Jobs { session, result } => self.panel.background.jobs_in(&session, result),
+            Incoming::History {
+                session,
+                call,
+                updates,
+            } => self.panel.background.history_in(&session, &call, updates),
             Incoming::Sessions(list) => {
                 if let Some(id) = self.wanted.take() {
                     let cwd = list

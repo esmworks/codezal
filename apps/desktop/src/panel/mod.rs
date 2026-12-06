@@ -2,6 +2,7 @@
 //! files, its background work, a terminal, a browser). ⌘G opens and closes it, its left edge sets its width, and
 //! the tabs open from its "+" menu or, while none is open, from the tiles that fill it.
 
+pub mod background;
 pub mod changes;
 pub mod files;
 mod git;
@@ -24,16 +25,18 @@ const HEAD_H: f32 = 40.0;
 pub enum Tab {
     Changes,
     Files,
+    Background,
 }
 
 impl Tab {
     /// The tabs in the order the "+" menu offers them.
-    const ALL: [Tab; 2] = [Tab::Files, Tab::Changes];
+    const ALL: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::Background];
 
     fn label(self) -> String {
         match self {
             Tab::Changes => words::tab_changes().to_owned(),
             Tab::Files => words::tab_files().to_owned(),
+            Tab::Background => words::tab_background().to_owned(),
         }
     }
 
@@ -41,6 +44,7 @@ impl Tab {
         match self {
             Tab::Changes => &icons::CHANGES,
             Tab::Files => &icons::FILE,
+            Tab::Background => &icons::LIST,
         }
     }
 
@@ -48,6 +52,7 @@ impl Tab {
         match self {
             Tab::Changes => "changes".into(),
             Tab::Files => "files".into(),
+            Tab::Background => "background".into(),
         }
     }
 }
@@ -63,6 +68,7 @@ pub struct Panel {
     pub menu: bool,
     pub changes: changes::Changes,
     pub files: files::Files,
+    pub background: background::Background,
 }
 
 impl Default for Panel {
@@ -76,6 +82,7 @@ impl Default for Panel {
             menu: false,
             changes: changes::Changes::default(),
             files: files::Files::default(),
+            background: background::Background::default(),
         }
     }
 }
@@ -97,6 +104,8 @@ impl Panel {
         match tab {
             Tab::Changes => self.changes.refresh(cwd, wake),
             Tab::Files => self.files.refresh(cwd, wake),
+            // The tab's own tick asks the agent; a load only makes it ask now.
+            Tab::Background => self.background.ask_now(),
         }
     }
 
@@ -128,6 +137,7 @@ impl Panel {
             let shown = match tab {
                 Tab::Changes => self.changes.cwd.as_deref(),
                 Tab::Files => self.files.cwd.as_deref(),
+                Tab::Background => Some(cwd),
             };
             if shown != Some(cwd) {
                 self.load(tab, cwd, wake);
@@ -152,7 +162,7 @@ fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon, label: &st
         .child(icon(glyph, 14.0).color(p.muted))
 }
 
-fn tab_chip(p: &Pal, tab: Tab, active: bool) -> El {
+fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
     let mut chip = row()
         .key(format!("tab-{}", tab.key()))
         .h(28.0)
@@ -168,7 +178,19 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool) -> El {
                 .font(style(12.5, if active { 500.0 } else { 400.0 }))
                 .color(if active { p.text } else { p.muted })
                 .truncate(),
-        )
+        );
+    if badge > 0 {
+        chip = chip.child(
+            el().h(16.0)
+                .min_w(16.0)
+                .px(5.0)
+                .radius(8.0)
+                .center()
+                .fill(p.layer3)
+                .child(text(badge.to_string()).font(style(10.5, 600.0)).color(p.text)),
+        );
+    }
+    chip = chip
         .child(
             icon_button(p, format!("close-{}", tab.key()), &icons::X, &words::close_tab(&tab.label()))
                 .size(20.0, 20.0)
@@ -191,7 +213,8 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool) -> El {
 fn head(s: &Host, p: &Pal) -> El {
     let mut tabs = row().key("panel-tabs").gap(4.0).grow(1.0).min_w(0.0).center_y();
     for &tab in &s.panel.tabs {
-        tabs = tabs.child(tab_chip(p, tab, s.panel.active == Some(tab)));
+        let badge = if tab == Tab::Background { s.panel.background.busy() } else { 0 };
+        tabs = tabs.child(tab_chip(p, tab, s.panel.active == Some(tab), badge));
     }
     tabs = tabs.child(
         icon_button(p, "panel-new-tab", &icons::PLUS, words::new_tab()).on_press_tx(|s: &mut Host, tx: &mut Tx| {
@@ -321,6 +344,7 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         None => tiles(p),
         Some(Tab::Changes) => changes::view(s, p),
         Some(Tab::Files) => files::view(s, p, width),
+        Some(Tab::Background) => background::view(s, p),
     };
     let mut panel = col()
         .key("panel")

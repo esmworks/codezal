@@ -122,7 +122,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     s.now_ms = host::now_ms();
     let wake = s.waker.clone();
     let cwd = s.cwd.clone();
-    let changed = s.drain() | s.panel.poll(&cwd, wake.as_ref());
+    let changed = s.drain() | s.panel.poll(&cwd, wake.as_ref()) | panel::background::tick(s, tx);
     if changed {
         tx.instant();
     }
@@ -135,14 +135,13 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     session_view::themes::set_active(theme::ID);
     let p: &Pal = pal(cx.env().system_dark);
     let main = if s.on_home() {
-        home::view(s, p, chrono::Local::now().hour())
+        home::view(s, p, chrono::Local::now().hour()).child(
+            el().pin(None, Some(8.0), Some(10.0), None)
+                .child(panel::toggle(p, s.panel.open)),
+        )
     } else {
         chat(s, p)
     };
-    let main = main.child(
-        el().pin(None, Some(8.0), Some(10.0), None)
-            .child(panel::toggle(p, s.panel.open)),
-    );
     let mut window = row()
         .key("window")
         .w_full()
@@ -174,12 +173,33 @@ fn chat(s: &Host, p: &Pal) -> El {
         .h_full()
         .child(body)
         .child(composer_dock(s, p));
-    el().key("main")
+    let title = s.fold.borrow().title.clone().unwrap_or_default();
+    // A bar of its own above the timeline, so the panel's button never sits on a message.
+    let head = row()
+        .key("chat-head")
+        .w_full()
+        .h(44.0)
+        .pl(20.0)
+        .pr(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            rune::text(title)
+                .font(rune::TextStyle::new(13.0, 500.0))
+                .color(p.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(panel::toggle(p, s.panel.open));
+    col()
+        .key("main")
         .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .fill(p.bg_base)
-        .center()
-        .child(chat)
+        .child(head)
+        .child(el().w_full().grow(1.0).min_h(0.0).center().child(chat))
 }
 
 /// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes.
@@ -206,7 +226,7 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn main() {
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
-        families: ("Inter", "OpenMono"),
+        families: rune_theme_opencode::FAMILIES,
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

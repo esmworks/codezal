@@ -228,3 +228,106 @@ pub fn copy_path() -> &'static str {
 pub fn file_cut() -> String {
     pick("Dosya kısaltıldı (512 KB).", "The file was cut short (512 KB).").to_owned()
 }
+
+pub fn tab_background() -> &'static str {
+    pick("Arka plan işleri", "Background")
+}
+
+pub fn running() -> &'static str {
+    pick("Çalışıyor", "Running")
+}
+
+pub fn finished() -> &'static str {
+    pick("Bitti", "Finished")
+}
+
+pub fn stop() -> &'static str {
+    pick("Durdur", "Stop")
+}
+
+pub fn cancel() -> &'static str {
+    pick("İptal", "Cancel")
+}
+
+pub fn back() -> &'static str {
+    pick("Geri", "Back")
+}
+
+pub fn waiting() -> &'static str {
+    pick("sırada", "waiting")
+}
+
+pub fn working() -> &'static str {
+    pick("çalışıyor", "working")
+}
+
+pub fn done() -> &'static str {
+    pick("bitti", "done")
+}
+
+pub fn failed() -> &'static str {
+    pick("başarısız", "failed")
+}
+
+pub fn calls(n: usize) -> String {
+    if tr() {
+        format!("{n} çağrı")
+    } else if n == 1 {
+        "1 call".into()
+    } else {
+        format!("{n} calls")
+    }
+}
+
+pub fn no_output() -> &'static str {
+    pick("Henüz çıktı yok.", "No output yet.")
+}
+
+pub fn no_chat_yet() -> &'static str {
+    pick(
+        "Bir sohbet açıldığında arka planda çalışan komutlar ve alt ajanlar burada görünür.",
+        "Commands and subagents running in the background show here once a chat is open.",
+    )
+}
+
+pub fn nothing_background() -> &'static str {
+    pick(
+        "Bu sohbette arka planda çalışan komut ya da alt ajan yok.",
+        "Nothing runs in the background in this chat.",
+    )
+}
+
+/// A span of seconds in a few characters: 12 sn, 3 dk 4 sn, 2 sa 5 dk.
+pub fn duration(secs: f64) -> String {
+    let (s_, m_, h_) = if tr() { ("sn", "dk", "sa") } else { ("s", "m", "h") };
+    let t = secs.max(0.0).round() as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h} {h_} {m} {m_}")
+    } else if m > 0 {
+        format!("{m} {m_} {s} {s_}")
+    } else {
+        format!("{s} {s_}")
+    }
+}
+
+/// A size in bytes, with a decimal comma in Turkish.
+pub fn bytes(n: u64) -> String {
+    let f = |v: f64, unit: &str| {
+        let s = format!("{v:.1} {unit}");
+        if tr() { s.replace('.', ",") } else { s }
+    };
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => f(n as f64 / 1024.0, "KB"),
+        _ => f(n as f64 / 1_048_576.0, "MB"),
+    }
+}
+
+pub fn alarm_in(secs: f64) -> String {
+    if tr() {
+        format!("Uyandırma {} sonra", duration(secs))
+    } else {
+        format!("Wake-up in {}", duration(secs))
+    }
+}

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use codezal_client::{AcpClient, Event};
 use codezal_protocol::{
-    QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
-    RpcError, SessionNotification, method,
+    JobsResult, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+    RequestPermissionResponse, RpcError, SessionNotification, SessionUpdate, method,
 };
 use rune::Waker;
 use serde_json::{Value, json};
@@ -26,6 +26,13 @@ pub enum Ask {
     Prompt { session: String, text: String },
     Cancel { session: String },
     Close { session: String },
+    /// The commands the session runs in the background, and its alarm.
+    Jobs { session: String },
+    StopJob { session: String, id: String },
+    StopSubagent { session: String, call: String },
+    CancelAlarm { session: String },
+    /// The work of the subagent whose own session is `sub`, run by `call`.
+    History { session: String, sub: String, call: String },
 }
 
 /// What the agent sent back, in the order it came.
@@ -50,6 +57,15 @@ pub enum Incoming {
         how: Ended,
     },
     Sessions(Vec<Value>),
+    Jobs {
+        session: String,
+        result: Result<JobsResult, String>,
+    },
+    History {
+        session: String,
+        call: String,
+        updates: Vec<SessionUpdate>,
+    },
     Permission {
         request: RequestPermissionRequest,
         reply: oneshot::Sender<RequestPermissionResponse>,
@@ -265,6 +281,49 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(method::SESSION_CLOSE, json!({ "sessionId": session }))
                 .await;
             return None;
+        }
+        Ask::Jobs { session } => {
+            let r = client
+                .request(method::SESSION_JOBS, json!({ "sessionId": session }))
+                .await;
+            let result = r
+                .map_err(|e| e.message)
+                .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()));
+            Incoming::Jobs { session, result }
+        }
+        Ask::StopJob { session, id } => {
+            let _ = client
+                .request(method::SESSION_STOP_JOB, json!({ "sessionId": session, "id": id }))
+                .await;
+            return None;
+        }
+        Ask::StopSubagent { session, call } => {
+            let _ = client
+                .request(
+                    method::SESSION_STOP_SUBAGENT,
+                    json!({ "sessionId": session, "toolCallId": call }),
+                )
+                .await;
+            return None;
+        }
+        Ask::CancelAlarm { session } => {
+            let _ = client
+                .request(method::SESSION_CANCEL_ALARM, json!({ "sessionId": session }))
+                .await;
+            return None;
+        }
+        Ask::History { session, sub, call } => {
+            let r = client
+                .request(
+                    method::SESSION_HISTORY,
+                    json!({ "sessionId": session, "subagentId": sub }),
+                )
+                .await;
+            let updates = r
+                .ok()
+                .and_then(|v| serde_json::from_value(v["updates"].clone()).ok())
+                .unwrap_or_default();
+            Incoming::History { session, call, updates }
         }
     })
 }
