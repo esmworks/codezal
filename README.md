@@ -690,6 +690,15 @@ system, once `rustup target add x86_64-pc-windows-msvc` has added that target. T
    A version already on npm is skipped, so a run that fails halfway can be run again.
 3. Tag the commit `v<version>` and open the GitHub release.
 
+The desktop app (`apps/desktop`) is released on its own, for macOS, with its own version:
+
+1. Set the version in `apps/desktop/Cargo.toml` and commit to `main`.
+2. Run `apps/desktop/scripts/package-macos.sh` on a Mac with a Developer ID certificate and a notarytool keychain
+   profile (`xcrun notarytool store-credentials codezal-notary --team-id <team>`, once). It builds the window and
+   the `codezal` agent from the same checkout, puts the agent inside `Codezal.app`, signs and notarizes both the
+   app and its disk image, and leaves `apps/desktop/dist/Codezal-<version>-<arch>.dmg`.
+3. Tag the commit `desktop-v<version>` and open a GitHub release with the disk image attached.
+
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

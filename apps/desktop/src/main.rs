@@ -15,6 +15,7 @@ mod fold;
 mod home;
 mod host;
 mod icons;
+mod launch;
 mod models;
 mod panel;
 mod prompts;
@@ -63,7 +64,9 @@ fn init() -> Host {
                 .map(|d| d.display().to_string())
         })
         .unwrap_or_else(|| "/".into());
-    let mut s = Host::new(cwd);
+    let kept = sidebar::saved::Saved::load(sidebar::saved::path().as_deref()).folders;
+    let home = std::env::var("HOME").ok();
+    let mut s = Host::new(launch::folder(&cwd, &kept, home.as_deref()));
     s.name = first_name();
     if let Some(path) = arg("--replay") {
         replay(&mut s, &path);
@@ -311,6 +314,13 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    // Opened from Finder or the Dock, the window has the system's bare PATH; codezal's tools need the shell's.
+    if launch::from_bundle()
+        && let Some(path) = launch::shell_path()
+    {
+        // SAFETY: nothing else runs yet: the window, the agent's runtime and their threads start after this.
+        unsafe { std::env::set_var("PATH", path) };
+    }
     // The menu is made before the window, so it takes the language and theme kept from the last run now.
     let prefs = settings::prefs::Prefs::load(settings::prefs::path().as_deref());
     opencode_i18n::set_locale(&settings::language(arg("--lang"), &prefs));
