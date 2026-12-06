@@ -23,6 +23,7 @@ codezal-core.workspace = true
 codezal-client.workspace = true
 codezal-tui.workspace = true
 codezal-protocol.workspace = true
+mimalloc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
