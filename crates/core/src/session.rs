@@ -29,12 +29,13 @@ use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
 use crate::convert::title_from;
 use crate::prices::Tokens;
 use crate::snapshot::Snapshots;
 use crate::{Client, Engine};
 
+mod auto;
 mod calls;
 mod checkpoints;
 mod compaction;
@@ -98,6 +99,9 @@ pub struct State {
     /// What the session's model calls have cost, in US dollars, its subagents' included; only calls whose
     /// model's price is known count.
     pub spent: f64,
+    /// For a subagent, what the person asked in the session that started it, which auto mode's reviewer weighs
+    /// its calls against: the subagent's own messages come from the agent, not the person. `None` elsewhere.
+    pub person_asked: Option<Vec<String>>,
 }
 
 impl State {
@@ -119,6 +123,7 @@ impl State {
             nested_instructions: HashSet::new(),
             redo: None,
             thinking: None,
+            person_asked: None,
         }
     }
 }
@@ -186,6 +191,8 @@ pub const REFUSED_BY_HOOK: &str = "A hook refused this call:";
 /// How often `afterTurn` hooks may send the model back to work in one turn, so two that disagree cannot keep it
 /// going for ever.
 const HOOK_CONTINUES: u32 = 3;
+/// How the message that sends the model back to work for an `afterTurn` hook starts.
+const HOOK_NOTE: &str = "[A hook did not let the turn end yet. It said:]";
 /// What a call refused by a kept rule gets, followed by the rule.
 pub const REFUSED_BY_RULE: &str =
     "The user's permission rules refuse this call; do not try to get around them. The rule:";
@@ -929,9 +936,7 @@ impl Session {
                                 hook_continues += 1;
                                 self.push(
                                     eng,
-                                    vec![Item::user_text(format!(
-                                        "[A hook did not let the turn end yet. It said:]\n{why}"
-                                    ))],
+                                    vec![Item::user_text(format!("{HOOK_NOTE}\n{why}"))],
                                 )
                                 .await;
                                 continue;
@@ -974,7 +979,7 @@ impl Session {
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<(), RpcError> {
-        if ![MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN].contains(&mode) {
+        if ![MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN].contains(&mode) {
             return Err(RpcError::invalid_params(format!("unknown mode `{mode}`")));
         }
         self.state.lock().await.mode = mode.into();

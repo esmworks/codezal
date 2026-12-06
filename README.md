@@ -303,7 +303,7 @@ Scrolled up, a "Jump to latest" bar names its key, and a click on the bar goes t
 | `historySearch` | `ctrl+r` | find an earlier message by its words (again: an older one) |
 | `openEditor` | `ctrl+g` | write the message in `$VISUAL` or `$EDITOR` |
 | `pastePicture` | `ctrl+v` | paste a picture from the clipboard |
-| `cycleMode` | `shift+tab` | next mode: full access, ask, plan |
+| `cycleMode` | `shift+tab` | next mode: full access, auto, ask, plan |
 | `stop` | `esc` | stop the turn, or clear the input; twice on an empty input, go back |
 | `interrupt` | `ctrl+c` | stop the turn, clear the input, or quit |
 | `quit` | `ctrl+d` | quit when the input is empty |
@@ -410,13 +410,20 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   and `..`; the skill folders and the folder of saved command output count as inside. "Always" then also covers
   that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
+  `auto` asks about the same calls as `ask`, but first shows each to a reviewer, the session's own model, which
+  sees what you wrote in the session and the call, not the agent's reasoning or what tools returned. A call it judges
+  an ordinary step toward your request runs without a question; one that deletes or overwrites work, pushes,
+  publishes, touches secrets, changes the system, runs downloaded code or goes beyond what you asked is put to you
+  as in `ask`, as is every call when the review fails or its answer is unclear. Its yes is never remembered, and each
+  review is a model call that is paid for. A repository's own config may not choose it, since it asks less than
+  `ask`.
   `plan` is for working out what to do before anything is changed. The model is told to look around, ask about
   choices that are yours, and end with a plan between `<proposed_plan>` lines. `write` and `edit` are refused, as
   is the to-do list. A shell command runs unasked only when every command in it only reads (`ls`, `cat`, `rg`,
   `git log`, `git diff` and the like, with arguments that cannot make them write or run another program). Any
   other command, a build or a test included, is asked about as in `ask`. Subagents take the mode of the session
   that started them. In the terminal UI, Shift+Tab goes through the modes, and once a turn ends with a plan you are
-  asked whether to carry it out: in the mode you were in before planning, in the other one, or not yet.
+  asked whether to carry it out: in the mode you were in before planning, in another one, or not yet.
   In every mode a recursive or forced `rm` (`-r`, `-R`, `-f`, also through `sudo`, `sh -c`, `$(...)` or `xargs`) is
   asked about each time, never with "always", unless every path it names lies inside the working folder or its
   repository, or inside the temporary folder: `rm -rf target`, `rm -rf */dist` and `cd app && rm -rf dist` run

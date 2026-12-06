@@ -13,10 +13,11 @@ use codezal_tools::{parse_args, Approval, Registry, SessionModel, Tool, ToolCont
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
 use crate::folders::{self, Folders};
 use crate::{Client, Engine};
 
+use super::auto::Review;
 use super::calls::Ready;
 use super::{
     Session, State, ToolCallItem, CANCELLED_RESULT, REFUSED_BY_HOOK, REFUSED_BY_RULE,
@@ -217,8 +218,8 @@ enum Permission {
 }
 
 impl Session {
-    /// Everything before a call runs: its arguments, the question in the asking modes, and the context it runs
-    /// with. An error is the call's result, and the call does not run.
+    /// Everything before a call runs: its arguments, the review and the question in the asking modes, and the
+    /// context it runs with. An error is the call's result, and the call does not run.
     pub(super) async fn prepare(
         &self,
         eng: &Arc<Engine>,
@@ -321,9 +322,20 @@ impl Session {
         if undecided {
             req = self.request(eng, tool.as_ref(), &args);
         }
-        let allowed = !reaches_out
+        let mut allowed = !reaches_out
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
+        // In auto mode the reviewer may spare the question; what is asked about in every mode never goes to it.
+        if !allowed && mode == MODE_AUTO && !reaches_out && !undecided {
+            match self
+                .review(eng, tool.as_ref(), &c.name, &args, &req.outside, cancel)
+                .await
+            {
+                Review::Allow => allowed = true,
+                Review::Ask => {}
+                Review::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
+            }
+        }
         if !allowed {
             let offer = if reaches_out || undecided {
                 None

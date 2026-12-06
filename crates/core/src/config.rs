@@ -42,7 +42,7 @@ pub struct Config {
     /// Model calls a subagent gets for its task when one is set, the last of them spent on its answer. None by
     /// default: a subagent works as long as a turn may, since one stopped midway leaves its task undone.
     pub subagent_max_iterations: Option<u32>,
-    /// `full-access` or `ask`.
+    /// `full-access`, `auto`, `ask` or `plan`.
     pub default_mode: String,
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
     /// every later request fail.
@@ -446,14 +446,14 @@ impl FileProjectSettings {
         }
         match self.default_mode.as_deref() {
             None => {}
-            Some(MODE_FULL_ACCESS) if !trusted => problems.push(format!(
-                "{from}: `defaultMode` `{MODE_FULL_ACCESS}` was left out; a project may ask more, not less"
+            Some(mode @ (MODE_FULL_ACCESS | MODE_AUTO)) if !trusted => problems.push(format!(
+                "{from}: `defaultMode` `{mode}` was left out; a project may ask more, not less"
             )),
-            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_FULL_ACCESS)) => {
+            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_AUTO | MODE_FULL_ACCESS)) => {
                 out.default_mode = Some(mode.to_string())
             }
             Some(other) => problems.push(format!(
-                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
             )),
         }
         if let Some(v) = self.permissions {
@@ -565,6 +565,9 @@ fn projects(
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
 pub const MODE_ASK: &str = "ask";
+/// Auto mode: a call `ask` would put to the person goes first to a reviewer model, which lets it run when it plainly
+/// serves what the person asked; anything else is put to the person as in `ask` ([`crate::session`]'s `auto`).
+pub const MODE_AUTO: &str = "auto";
 /// Plan mode: the model looks around and proposes a plan, and nothing is changed. Files are not written,
 /// commands that only read run, and every other tool is asked about as in `ask`.
 pub const MODE_PLAN: &str = "plan";
@@ -678,10 +681,11 @@ impl Config {
         let default_mode = match file.default_mode.as_deref() {
             Some(MODE_ASK) => MODE_ASK.to_string(),
             Some(MODE_PLAN) => MODE_PLAN.to_string(),
+            Some(MODE_AUTO) => MODE_AUTO.to_string(),
             Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
             Some(other) => {
                 anyhow::bail!(
-                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
                 )
             }
         };
@@ -1245,6 +1249,25 @@ mod tests {
         );
         let c = Config::from_parts(Path::new("/h"), file(r#"{"thinking":"high"}"#), &env).unwrap();
         assert_eq!(c.thinking.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_repository_may_not_choose_a_mode_that_asks_less() {
+        for mode in [MODE_FULL_ACCESS, MODE_AUTO] {
+            let read = |trusted| {
+                let f: FileProjectSettings =
+                    serde_json::from_value(serde_json::json!({ "defaultMode": mode })).unwrap();
+                let mut problems = Vec::new();
+                (
+                    f.read("repo", trusted, &mut problems).default_mode,
+                    problems,
+                )
+            };
+            let (opened, problems) = read(false);
+            assert_eq!(opened, None, "{mode}");
+            assert!(problems[0].contains("ask more, not less"), "{problems:?}");
+            assert_eq!(read(true).0.as_deref(), Some(mode));
+        }
     }
 
     fn stored(keys: &[(&str, &str)], last: Option<&str>) -> Stored {

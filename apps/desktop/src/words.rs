@@ -576,6 +576,7 @@ pub fn confirm_remove_folder(name: &str) -> String {
 pub fn mode_name(id: &str) -> String {
     match id {
         "full-access" => pick("Tam erişim", "Full access").into(),
+        "auto" => pick("Otomatik", "Auto").into(),
         "ask" => pick("Sor", "Ask").into(),
         "plan" => pick("Plan", "Plan").into(),
         other => other.into(),

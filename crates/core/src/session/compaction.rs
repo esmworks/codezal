@@ -78,7 +78,7 @@ fn compaction_due(
 }
 
 /// The text of a model call's answer, why it ended, and the tokens it took.
-async fn collect_text(
+pub(super) async fn collect_text(
     provider: &dyn codezal_providers::Provider,
     req: &ModelRequest,
 ) -> Result<(String, Option<FinishReason>, Tokens), ProviderError> {

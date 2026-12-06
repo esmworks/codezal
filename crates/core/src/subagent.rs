@@ -422,6 +422,7 @@ impl Session {
             let parent = self.state.lock().await;
             let mut st = child.state.lock().await;
             st.mode = parent.mode.clone();
+            st.person_asked = Some(parent.person_requests());
             // It thinks as hard as the session that gave it the task was told to.
             st.thinking = parent.thinking.clone();
             st.always_allow.extend(parent.always_allow.iter().cloned());

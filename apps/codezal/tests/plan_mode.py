@@ -2,7 +2,7 @@
 
 Usage: plan_mode.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
-The session offers plan mode beside the other two. In it, the model is told it is planning; write and the to-do
+The session offers plan mode beside the others. In it, the model is told it is planning; write and the to-do
 list are refused; `ls` runs unasked as a command that only reads, and `touch` is asked about (and rejected
 here), also when it is to run in the background.
 Back in full access, the same write runs and the model is no longer told it is planning.
@@ -129,7 +129,7 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check([x["id"] for x in modes["availableModes"]] == ["full-access", "ask", "plan"], f"modes offered: {modes}")
+check([x["id"] for x in modes["availableModes"]] == ["full-access", "auto", "ask", "plan"], f"modes offered: {modes}")
 check(results[4].get("stopReason") == "end_turn", f"the planning turn ended with {results[4]}")
 planning = BODIES[0]["messages"][0]
 check(planning["role"] == "system" and "Plan mode is on" in planning["content"], "the model was not told it plans")

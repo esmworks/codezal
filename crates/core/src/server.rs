@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::{ConfiguredMcp, MODE_ASK, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{ConfiguredMcp, MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
 
 /// How long a session waits for its MCP servers to start and list their tools.
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1199,6 +1199,7 @@ async fn session_state(engine: &Engine, s: &Session) -> Value {
             "currentModeId": mode,
             "availableModes": [
                 {"id": MODE_FULL_ACCESS, "name": "Full access", "description": "Run tools without asking"},
+                {"id": MODE_AUTO, "name": "Auto", "description": "Let a reviewer model allow safe steps; ask about the rest"},
                 {"id": MODE_ASK, "name": "Ask", "description": "Ask before running commands, editing files or calling MCP tools"},
                 {"id": MODE_PLAN, "name": "Plan", "description": "Look around and propose a plan without changing anything"}
             ]

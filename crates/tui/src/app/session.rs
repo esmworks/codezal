@@ -526,8 +526,8 @@ impl App {
                 .any(|e| matches!(e, Entry::Agent(t) if t.contains("<proposed_plan>")))
     }
 
-    /// Asks whether to carry the plan out: in the mode the session was in before planning (offered first), in
-    /// the other, or not yet.
+    /// Asks whether to carry the plan out: in the mode the session was in before planning (marked), in another,
+    /// or not yet.
     pub(super) fn offer_plan(&mut self) {
         let before = self
             .before_plan
@@ -538,6 +538,7 @@ impl App {
             crate::picker::Screen::new(crate::picker::Kind::Plan, "Carry out the plan?");
         let rows = [
             ("ask", "Yes, asking before changes", "ask mode"),
+            ("auto", "Yes, asking only about risky steps", "auto mode"),
             ("full-access", "Yes, with full access", "full-access mode"),
             (PLAN, "No, keep planning", "say what to change"),
         ];

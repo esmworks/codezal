@@ -83,7 +83,7 @@ pub const ACTIONS: &[Info] = &[
         action: Action::CycleMode,
         name: "cycleMode",
         defaults: &["shift+tab"],
-        help: "next mode: full access, ask, plan",
+        help: "next mode: full access, auto, ask, plan",
     },
     Info {
         action: Action::Stop,
