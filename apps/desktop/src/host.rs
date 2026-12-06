@@ -49,6 +49,7 @@ pub struct Host {
     pub choices: crate::choices::State,
     /// The model list that opens from the composer.
     pub models: crate::models::State,
+    pub cards: crate::cards::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -96,6 +97,7 @@ impl Host {
             settings: crate::settings::Settings::load(),
             choices: crate::choices::State::default(),
             models: crate::models::State::default(),
+            cards: crate::cards::State::default(),
             art: None,
             name: None,
             waker: None,

@@ -44,6 +44,18 @@ pub fn go_on() -> &'static str {
     pick("Devam et…", "Continue…")
 }
 
+pub fn environment() -> &'static str {
+    pick("Ortam bilgisi", "Environment")
+}
+
+pub fn no_git() -> &'static str {
+    pick("git yok", "no git")
+}
+
+pub fn open_in_terminal() -> &'static str {
+    pick("Terminalde aç", "Open in terminal")
+}
+
 pub fn pick_project() -> &'static str {
     pick("Proje seç", "Select project")
 }

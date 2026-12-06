@@ -152,7 +152,7 @@ impl Changes {
         self.committing = Some(Pending::spawn(wake, move || git::commit(&cwd, &message)));
     }
 
-    fn totals(&self) -> (usize, usize) {
+    pub fn totals(&self) -> (usize, usize) {
         self.doc
             .files()
             .iter()

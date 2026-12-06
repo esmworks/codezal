@@ -176,6 +176,8 @@ impl Panel {
     /// The folder's changes may have moved: after the agent's turn, or when asked.
     pub fn stale(&mut self, cwd: &str, wake: Option<&Waker>) {
         if !self.open {
+            // The card beside the chat counts the changes while the panel is closed.
+            self.changes.refresh(cwd, wake);
             return;
         }
         for tab in self.tabs.clone() {

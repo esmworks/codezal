@@ -9,6 +9,7 @@
 //! and the language follows the system's unless `--lang` names one.
 
 mod agent;
+mod cards;
 mod choices;
 mod fold;
 mod home;
@@ -130,6 +131,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | panel::browser::tick(s, tx)
         | settings::poll(s, tx);
     choices::tick(s);
+    cards::tick(s);
     if changed {
         tx.instant();
     }
@@ -158,7 +160,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
                 .child(panel::toggle(p, s.panel.open)),
         )
     } else {
-        chat(s, p)
+        chat(s, p, cx.window_size().0 - s.sidebar.width())
     };
     let mut window = row()
         .key("window")
@@ -195,8 +197,8 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(models::overlay(s, p))
 }
 
-/// An open chat: its timeline above the composer.
-fn chat(s: &Host, p: &Pal) -> El {
+/// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.
+fn chat(s: &Host, p: &Pal, room: f32) -> El {
     let session = s.session_id();
     let body = s
         .with_transcript(session, |t| {
@@ -242,7 +244,14 @@ fn chat(s: &Host, p: &Pal) -> El {
         .h_full()
         .fill(p.bg_base)
         .child(head)
-        .child(el().w_full().grow(1.0).min_h(0.0).center().child(chat))
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(el().grow(1.0).min_w(0.0).h_full().center().child(chat))
+                .children(cards::shown(s, room).then(|| cards::column(s, p))),
+        )
 }
 
 /// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes,
