@@ -43,6 +43,7 @@ mod session;
 mod shell;
 mod status;
 mod subagents;
+mod update;
 mod wake;
 
 pub use commands::start_line;
@@ -158,8 +159,10 @@ enum Done {
     Diff(crate::gitdiff::Found),
     /// What `/status` asked the agent of the session, for that session.
     Status(String, Result<Value, RpcError>),
-    /// A newer release is out.
-    Newer(String),
+    /// What the look for a newer release at the start came to.
+    Newer(crate::Update),
+    /// What `/update` came to.
+    Updated(Result<crate::Update, String>),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -211,8 +214,12 @@ pub struct App {
     pub show_thoughts: bool,
     /// The file the TUI keeps its own choices in.
     prefs: std::path::PathBuf,
-    /// A newer release than this one, told of under the banner.
+    /// What became of a newer release, told of under the banner.
     newer: Option<String>,
+    /// Looks for a newer release and installs it, for `/update`.
+    update_now: Arc<dyn Fn() -> crate::UpdateFuture + Send + Sync>,
+    /// `/update` is looking or installing, or a newer one was installed already: nothing to start again.
+    updating: Option<update::Updating>,
     /// When each running tool call started.
     tool_started: HashMap<String, Instant>,
     /// How long each turn of this TUI ran, by its message's place in `entries`; a session read back has none.
@@ -355,6 +362,8 @@ pub async fn run(opts: Options) -> Result<()> {
         show_thoughts: crate::prefs::Prefs::load(&opts.home.join("tui.json")).show_thoughts,
         prefs: opts.home.join("tui.json"),
         newer: None,
+        update_now: opts.update_now.clone(),
+        updating: None,
         tool_started: HashMap::new(),
         turn_took: HashMap::new(),
         turn_from: Vec::new(),
@@ -417,8 +426,8 @@ pub async fn run(opts: Options) -> Result<()> {
     if let Some(check) = opts.newer {
         let tx = app.done_tx.clone();
         tokio::spawn(async move {
-            if let Some(v) = check.await {
-                let _ = tx.send(Done::Newer(v));
+            if let Some(found) = check.await {
+                let _ = tx.send(Done::Newer(found));
             }
         });
     }
@@ -749,15 +758,8 @@ impl App {
             Done::Shell(d) => self.shell_done(d),
             Done::Diff(found) => self.diff_found(found),
             Done::Status(session, r) => self.status_answered(session, r),
-            Done::Newer(v) => {
-                self.newer = Some(v);
-                let banner = self.banner();
-                for e in &mut self.entries {
-                    if matches!(e, Entry::Banner(_)) {
-                        *e = banner.clone();
-                    }
-                }
-            }
+            Done::Newer(found) => self.tell_newer(&found),
+            Done::Updated(r) => self.updated(r),
             Done::Prompt(r) => {
                 // A wake that found no news left (a turn took it meanwhile) did nothing: it leaves no time, notice
                 // or notification behind.

@@ -41,7 +41,8 @@ pub enum Entry {
         about: String,
     },
     Plan(Vec<PlanEntry>),
-    /// The logo, the version and the help at the top of the transcript, and a newer release when one is out.
+    /// The logo, the version and the help at the top of the transcript, and a line on a newer release when one is
+    /// out.
     Banner(Option<String>),
     /// The `/help` list: a row per key or command, cut at the screen's edge rather than wrapped, so a long
     /// description cannot push the next name out of its column.

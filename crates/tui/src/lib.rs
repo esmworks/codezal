@@ -28,7 +28,10 @@ mod term;
 mod theme;
 mod view;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 
 use anyhow::Result;
 
@@ -46,9 +49,27 @@ pub struct Options {
     /// The `tui` object of the config file, read here: its colours (`theme`), keys (`keys`) and when to notify
     /// (`notifications`). Mistakes in it are said in the transcript and leave the defaults in their place.
     pub tui: serde_json::Value,
-    /// Finds a newer release than this one, to tell of under the banner; it runs beside the TUI, which does not
-    /// wait for it.
-    pub newer: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>>,
+    /// Looks for a newer release than this one, installing it unless the config says not to, to tell of under the
+    /// banner; it runs beside the TUI, which does not wait for it.
+    pub newer: Option<Pin<Box<dyn Future<Output = Option<Update>> + Send>>>,
+    /// Looks for a newer release now and installs it, for `/update`; an error says why it could not look.
+    pub update_now: Arc<dyn Fn() -> UpdateFuture + Send + Sync>,
+}
+
+/// `/update`'s look for a newer release and its install.
+pub type UpdateFuture = Pin<Box<dyn Future<Output = Result<Update, String>> + Send>>;
+
+/// What looking for a newer release came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    /// This is the latest.
+    Latest,
+    /// A newer one is out and was not installed; `how` says how to get it.
+    Out { version: String, how: String },
+    /// A newer one was installed; the next start runs it.
+    Installed(String),
+    /// Installing a newer one failed, for `why`.
+    Failed { version: String, why: String },
 }
 
 pub async fn run(opts: Options) -> Result<()> {

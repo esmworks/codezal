@@ -856,10 +856,13 @@ mod tests {
 
     #[test]
     fn a_newer_release_is_told_under_the_help() {
-        let lines: Vec<String> = banner_lines(200, Some("9.0.0"))
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        let lines: Vec<String> = banner_lines(
+            200,
+            Some("codezal 9.0.0 is out: quit and run `codezal update`"),
+        )
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
         assert_eq!(lines.len(), WORDMARK.len() + 3);
         assert_eq!(
             lines.last().unwrap().trim(),

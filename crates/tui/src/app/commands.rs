@@ -223,19 +223,7 @@ impl App {
                 }
             }
             "/export" => self.export(&arg),
-            // A running codezal does not replace itself: on Windows its program cannot be written over while it
-            // runs, and a session should not change under the person using it.
-            "/update" => match &self.newer {
-                Some(v) => self.info(format!(
-                    "codezal {v} is out (this is {}): quit and run `codezal update`, which installs it the way \
-                     codezal was installed",
-                    env!("CARGO_PKG_VERSION")
-                )),
-                None => self.info(format!(
-                    "this is codezal {}; quit and run `codezal update` to look for a newer one and install it",
-                    env!("CARGO_PKG_VERSION")
-                )),
-            },
+            "/update" => self.update(),
             "/mode" if arg.is_empty() => self.open_modes(),
             "/thinking" if arg.is_empty() => self.open_thinking(),
             "/thinking" => self.set_thinking(arg.to_lowercase()).await,

@@ -2,8 +2,9 @@
 /thinking <level> sets it, /rename names the session where /sessions lists it, /export writes the conversation as
 Markdown next to the work, /copy takes the last answer, /status shows the model, mode and thinking level, and /diff
 shows the working tree's change against HEAD and its untracked files, without sending anything to the model. A
-newer release, which npm is played here to tell of, is shown under the banner, and /update says how to get it. The
-provider is played here: it echoes the last message.
+newer release, which npm is played here to tell of, is installed on its own with the package manager that put codezal
+where it is (a stand-in npm here, in a copy of codezal laid out as npm lays it out), the banner says so, and /update
+does not install it twice. The provider is played here: it echoes the last message.
 
 Usage: tui_commands.py <codezal executable> <scratch folder>. Prints a line per check and exits non-zero on the
 first that fails.
@@ -15,6 +16,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -88,6 +90,18 @@ with open(os.path.join(home, ".codezal", "config.json"), "w") as f:
 # The clipboard commands are stand-ins that keep what they are given, so the test leaves your clipboard alone.
 bin_dir, clip = os.path.join(SCRATCH, "bin"), os.path.join(SCRATCH, "clip.txt")
 os.makedirs(bin_dir)
+# Codezal where npm puts it, so it updates itself with npm; the stand-in npm keeps what it was asked and puts a
+# "new release" in its place, as a program that says it is 99.0.0. The running one goes on as it was.
+installed = os.path.join(SCRATCH, "npm", "lib", "node_modules", "@esmworks", "codezal", "node_modules", "@esmworks",
+                         "codezal-test", "bin", "codezal")
+os.makedirs(os.path.dirname(installed))
+shutil.copy2(EXE, installed)
+npm_args = os.path.join(SCRATCH, "npm-args.txt")
+with open(os.path.join(bin_dir, "npm"), "w") as f:
+    f.write(f"#!/bin/sh\necho \"$@\" > '{npm_args}'\necho added 1 package\n"
+            f"printf '#!/bin/sh\\necho codezal 99.0.0\\n' > '{installed}.new'\n"
+            f"chmod 755 '{installed}.new' && mv '{installed}.new' '{installed}'\n")
+os.chmod(os.path.join(bin_dir, "npm"), 0o755)
 for name in ("pbcopy", "xclip", "xsel", "wl-copy"):
     path = os.path.join(bin_dir, name)
     with open(path, "w") as f:
@@ -106,7 +120,7 @@ env = {
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
-    os.execve(EXE, [EXE], env)
+    os.execve(installed, [installed], env)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
 out = b""
 
@@ -162,10 +176,15 @@ def check(name, ok):
 ESC, ENTER, UP, DOWN = "\x1b", "\r", "\x1b[A", "\x1b[B"
 
 pump(1.5)
-check("a newer release is told under the banner", wait_for("codezal 99.0.0 is out: quit and run `codezal update`", 0))
+check("a newer release is installed and the banner says so",
+      wait_for("codezal 99.0.0 is installed: start codezal again to use it", 0))
+check("with the package manager that installed codezal",
+      open(npm_args).read().strip() == "install -g @esmworks/codezal@latest")
+check("whose output is kept out of the screen",
+      "added 1 package" in open(os.path.join(home, ".codezal", "logs", "update.log")).read())
 mark = len(out)
 send("/update" + ENTER, 0.8)
-check("/update says how to get it", wait_for("installs it the way codezal was installed", mark))
+check("/update does not install it twice", wait_for("codezal 99.0.0 is installed; start codezal again", mark))
 check("the answer is kept for the next start",
       json.load(open(os.path.join(home, ".codezal", "update-check.json")))["latest"] == "99.0.0")
 

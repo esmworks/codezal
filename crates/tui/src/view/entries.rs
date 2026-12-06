@@ -78,7 +78,7 @@ pub(super) const WORDMARK: [&str; 4] = [
 
 /// The word, the version at its foot and the help below, each in the middle of the screen. A screen too narrow
 /// for the word gets it as plain text; a help line too long for `width` is cut short rather than wrapped.
-pub(super) fn banner_lines(width: u16, newer: Option<&str>) -> Vec<Line<'static>> {
+pub(super) fn banner_lines(width: u16, note: Option<&str>) -> Vec<Line<'static>> {
     let dim = fg(theme().dim);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let version = env!("CARGO_PKG_VERSION");
@@ -117,11 +117,8 @@ pub(super) fn banner_lines(width: u16, newer: Option<&str>) -> Vec<Line<'static>
         Span::raw(" ".repeat(help_pad)),
         Span::styled(help, dim),
     ]));
-    if let Some(v) = newer {
-        let note = cut(
-            &format!("codezal {v} is out: quit and run `codezal update`"),
-            width,
-        );
+    if let Some(note) = note {
+        let note = cut(note, width);
         let pad = width.saturating_sub(note.chars().count()) / 2;
         lines.push(Line::from(vec![
             Span::raw(" ".repeat(pad)),

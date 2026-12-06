@@ -42,12 +42,7 @@ pub async fn run(check_only: bool) -> Result<()> {
         Err(e) => bail!("cannot run {}: {e}; run {shown} yourself", command[0]),
     }
     // The new program is in the same place; it says which version it is.
-    let now = std::process::Command::new(&exe)
-        .arg("--version")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+    let now = update::version_of(&exe).await;
     if now.ends_with(&latest) {
         println!(
             "Updated: {now}. Sessions open now go on with {VERSION} until they are started again."

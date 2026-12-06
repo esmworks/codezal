@@ -237,9 +237,25 @@ fn main() -> Result<()> {
                     model: cli.model,
                     resume: cli.resume,
                     newer: config.check_for_updates.then(|| {
-                        let home = home.clone();
-                        Box::pin(async move { codezal_core::update::newer(&home).await }) as _
+                        let (home, install) = (home.clone(), config.auto_update);
+                        Box::pin(async move {
+                            codezal_core::update::daily(&home, install)
+                                .await
+                                .map(tui_update)
+                        }) as _
                     }),
+                    update_now: {
+                        let home = home.clone();
+                        std::sync::Arc::new(move || {
+                            let home = home.clone();
+                            Box::pin(async move {
+                                codezal_core::update::update_now(&home)
+                                    .await
+                                    .map(tui_update)
+                                    .map_err(|e| format!("{e:#}"))
+                            }) as _
+                        })
+                    },
                     home,
                     tui: config.tui,
                 })
@@ -250,6 +266,17 @@ fn main() -> Result<()> {
     // Blocking reads of stdin can keep runtime threads alive; do not wait for them.
     rt.shutdown_timeout(std::time::Duration::from_millis(500));
     result
+}
+
+/// The terminal UI's word for what looking for a newer release came to; it does not depend on the agent's crate.
+fn tui_update(found: codezal_core::update::Found) -> codezal_tui::Update {
+    use codezal_core::update::Found;
+    match found {
+        Found::Latest => codezal_tui::Update::Latest,
+        Found::Out { version, how } => codezal_tui::Update::Out { version, how },
+        Found::Installed(v) => codezal_tui::Update::Installed(v),
+        Found::Failed { version, why } => codezal_tui::Update::Failed { version, why },
+    }
 }
 
 /// Asks, before the screen is taken over, whether the project's `.mcp.json` may start its servers, when it has
