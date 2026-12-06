@@ -129,7 +129,11 @@ pub fn new_tab() -> &'static str {
 }
 
 pub fn close_tab(tab: &str) -> String {
-    if tr() { format!("{tab} sekmesini kapat") } else { format!("Close {tab}") }
+    if tr() {
+        format!("{tab} sekmesini kapat")
+    } else {
+        format!("Close {tab}")
+    }
 }
 
 pub fn close_panel() -> &'static str {
@@ -157,7 +161,10 @@ pub fn loading() -> &'static str {
 }
 
 pub fn not_git() -> &'static str {
-    pick("Bu klasör bir git deposu değil.", "This folder is not a git repository.")
+    pick(
+        "Bu klasör bir git deposu değil.",
+        "This folder is not a git repository.",
+    )
 }
 
 pub fn clean() -> &'static str {
@@ -183,7 +190,10 @@ pub fn discard_all() -> &'static str {
 }
 
 pub fn confirm_discard() -> &'static str {
-    pick("Geri alınsın mı? Bu geri alınamaz", "Discard? This can't be undone")
+    pick(
+        "Geri alınsın mı? Bu geri alınamaz",
+        "Discard? This can't be undone",
+    )
 }
 
 pub fn files() -> &'static str {
@@ -203,7 +213,11 @@ pub fn no_results() -> &'static str {
 }
 
 pub fn list_cut(n: usize) -> String {
-    if tr() { format!("Yalnız ilk {n} dosya listelendi.") } else { format!("Only the first {n} files are listed.") }
+    if tr() {
+        format!("Yalnız ilk {n} dosya listelendi.")
+    } else {
+        format!("Only the first {n} files are listed.")
+    }
 }
 
 pub fn read_failed() -> &'static str {
@@ -226,7 +240,11 @@ pub fn copy_path() -> &'static str {
 }
 
 pub fn file_cut() -> String {
-    pick("Dosya kısaltıldı (512 KB).", "The file was cut short (512 KB).").to_owned()
+    pick(
+        "Dosya kısaltıldı (512 KB).",
+        "The file was cut short (512 KB).",
+    )
+    .to_owned()
 }
 
 pub fn tab_background() -> &'static str {
@@ -299,7 +317,11 @@ pub fn nothing_background() -> &'static str {
 
 /// A span of seconds in a few characters: 12 sn, 3 dk 4 sn, 2 sa 5 dk.
 pub fn duration(secs: f64) -> String {
-    let (s_, m_, h_) = if tr() { ("sn", "dk", "sa") } else { ("s", "m", "h") };
+    let (s_, m_, h_) = if tr() {
+        ("sn", "dk", "sa")
+    } else {
+        ("s", "m", "h")
+    };
     let t = secs.max(0.0).round() as u64;
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
     if h > 0 {
@@ -349,7 +371,10 @@ pub fn restart() -> &'static str {
 }
 
 pub fn shell_exited() -> &'static str {
-    pick("Kabuk kapandı. Yeniden başlatmak için bir tuşa basın.", "The shell exited. Press a key to start it again.")
+    pick(
+        "Kabuk kapandı. Yeniden başlatmak için bir tuşa basın.",
+        "The shell exited. Press a key to start it again.",
+    )
 }
 
 pub fn shell_failed() -> &'static str {
@@ -365,7 +390,10 @@ pub fn address() -> &'static str {
 }
 
 pub fn address_hint() -> &'static str {
-    pick("Adres ya da arama (ör. localhost:3000)", "Address or search (e.g. localhost:3000)")
+    pick(
+        "Adres ya da arama (ör. localhost:3000)",
+        "Address or search (e.g. localhost:3000)",
+    )
 }
 
 pub fn forward() -> &'static str {
@@ -411,5 +439,9 @@ pub fn commit_message() -> &'static str {
 }
 
 pub fn committed(id: &str, message: &str) -> String {
-    if tr() { format!("Commit atıldı: {id} {message}") } else { format!("Committed {id} {message}") }
+    if tr() {
+        format!("Commit atıldı: {id} {message}")
+    } else {
+        format!("Committed {id} {message}")
+    }
 }

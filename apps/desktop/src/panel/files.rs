@@ -21,7 +21,16 @@ const MAX_FILES: usize = 20_000;
 const MAX_READ: usize = 512 * 1024;
 /// Folders a walk outside git skips: built output and dependencies nobody browses.
 const SKIP: &[&str] = &[
-    "node_modules", ".git", "dist", "out", "build", "release", ".worktrees", "target", ".next", ".cache",
+    "node_modules",
+    ".git",
+    "dist",
+    "out",
+    "build",
+    "release",
+    ".worktrees",
+    "target",
+    ".next",
+    ".cache",
 ];
 /// How wide the panel must be to show the tree beside an open file.
 const SIDE_BY_SIDE: f32 = 620.0;
@@ -87,7 +96,13 @@ impl Default for Files {
 fn list(cwd: &str) -> Listing {
     let marks = git::marks(cwd);
     let git_list = std::process::Command::new("git")
-        .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
         .current_dir(cwd)
         .output()
         .ok()
@@ -116,10 +131,16 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
     if depth > 12 || out.len() > MAX_FILES {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
         match e.file_type() {
             Ok(t) if t.is_dir() => {
                 if !SKIP.contains(&name.as_str()) {
@@ -252,7 +273,11 @@ fn link(p: &Pal, key: impl Into<String>, label: &str) -> El {
         .radius(6.0)
         .center_y()
         .hover(p.hover)
-        .child(text(label.to_owned()).font(style(12.0, 400.0)).color(p.muted))
+        .child(
+            text(label.to_owned())
+                .font(style(12.0, 400.0))
+                .color(p.muted),
+        )
 }
 
 fn search(s: &Host, p: &Pal) -> El {
@@ -351,11 +376,21 @@ fn browser(s: &Host, p: &Pal) -> El {
         }
     }
     let body = if !f.loaded {
-        text(words::loading().to_owned()).font(style(12.5, 400.0)).color(p.faint).px(6.0)
-    } else if f.query.text.trim().len() > 0 && f.tree.visible_len() == 0 {
-        text(words::no_results().to_owned()).font(style(12.5, 400.0)).color(p.faint).px(6.0)
+        text(words::loading().to_owned())
+            .font(style(12.5, 400.0))
+            .color(p.faint)
+            .px(6.0)
+    } else if !f.query.text.trim().is_empty() && f.tree.visible_len() == 0 {
+        text(words::no_results().to_owned())
+            .font(style(12.5, 400.0))
+            .color(p.faint)
+            .px(6.0)
     } else {
-        el().key("files-tree").w_full().grow(1.0).min_h(0.0).child(tree(s, p))
+        el().key("files-tree")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(tree(s, p))
     };
     column = column.child(body);
     if f.cut {
@@ -387,10 +422,12 @@ fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted);
     if back {
-        head = head.child(link(p, "file-back", "←").on_press_tx(|s: &mut Host, tx: &mut Tx| {
-            s.panel.files.open = None;
-            tx.instant();
-        }));
+        head = head.child(
+            link(p, "file-back", "←").on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                s.panel.files.open = None;
+                tx.instant();
+            }),
+        );
     }
     let abs = f.absolute(rel).unwrap_or_default();
     let (reveal, open, copy) = (abs.clone(), abs.clone(), abs.display().to_string());
@@ -404,22 +441,34 @@ fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
                 .shrink()
                 .min_w(0.0),
         )
-        .child(link(p, "file-open", words::open_default()).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
-            let _ = tx.open_path(&open);
-        }))
-        .child(link(p, "file-reveal", words::reveal()).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
-            let _ = tx.reveal_path(&reveal);
-        }))
-        .child(link(p, "file-copy", words::copy_path()).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
-            tx.copy(copy.clone());
-        }));
+        .child(link(p, "file-open", words::open_default()).on_press_tx(
+            move |_s: &mut Host, tx: &mut Tx| {
+                let _ = tx.open_path(&open);
+            },
+        ))
+        .child(link(p, "file-reveal", words::reveal()).on_press_tx(
+            move |_s: &mut Host, tx: &mut Tx| {
+                let _ = tx.reveal_path(&reveal);
+            },
+        ))
+        .child(link(p, "file-copy", words::copy_path()).on_press_tx(
+            move |_s: &mut Host, tx: &mut Tx| {
+                tx.copy(copy.clone());
+            },
+        ));
     let markdown = is_markdown(rel);
     if markdown {
-        let label = if f.preview { words::source() } else { words::preview() };
-        head = head.child(link(p, "file-preview", label).on_press_tx(|s: &mut Host, tx: &mut Tx| {
-            s.panel.files.preview = !s.panel.files.preview;
-            tx.instant();
-        }));
+        let label = if f.preview {
+            words::source()
+        } else {
+            words::preview()
+        };
+        head = head.child(link(p, "file-preview", label).on_press_tx(
+            |s: &mut Host, tx: &mut Tx| {
+                s.panel.files.preview = !s.panel.files.preview;
+                tx.instant();
+            },
+        ));
     }
     let mut page = col().key("file-view").w_full().h_full().child(head);
     if f.truncated {
@@ -437,23 +486,27 @@ fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec { stick_bottom: false })
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
                 .child(
-                    el().w_full()
-                        .padding(16.0)
-                        .child(rune_kit::markdown::Markdown::new(f.text.clone()).selectable(true).build(kit(p))),
+                    el().w_full().padding(16.0).child(
+                        rune_kit::markdown::Markdown::new(f.text.clone())
+                            .selectable(true)
+                            .build(kit(p)),
+                    ),
                 ),
         );
     }
     page.child(
-        el().key("file-code")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(CodeViewer::new("file-code-view", |s: &Host| &s.panel.files.doc, |s: &mut Host| {
-                &mut s.panel.files.doc
-            })
-            .build(s, p)),
+        el().key("file-code").w_full().grow(1.0).min_h(0.0).child(
+            CodeViewer::new(
+                "file-code-view",
+                |s: &Host| &s.panel.files.doc,
+                |s: &mut Host| &mut s.panel.files.doc,
+            )
+            .build(s, p),
+        ),
     )
 }
 
@@ -468,7 +521,12 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         .key("files-split")
         .w_full()
         .h_full()
-        .child(el().grow(1.0).h_full().min_w(0.0).child(viewer(s, p, &rel, true)))
+        .child(
+            el().grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .child(viewer(s, p, &rel, true)),
+        )
         .child(
             el().w(TREE_W)
                 .h_full()

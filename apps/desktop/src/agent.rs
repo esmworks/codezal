@@ -20,19 +20,45 @@ use crate::fold::Ended;
 
 /// What the window asks of the agent.
 pub enum Ask {
-    New { cwd: String },
-    Load { session: String, cwd: String },
+    New {
+        cwd: String,
+    },
+    Load {
+        session: String,
+        cwd: String,
+    },
     List,
-    Prompt { session: String, text: String },
-    Cancel { session: String },
-    Close { session: String },
+    Prompt {
+        session: String,
+        text: String,
+    },
+    Cancel {
+        session: String,
+    },
+    Close {
+        session: String,
+    },
     /// The commands the session runs in the background, and its alarm.
-    Jobs { session: String },
-    StopJob { session: String, id: String },
-    StopSubagent { session: String, call: String },
-    CancelAlarm { session: String },
+    Jobs {
+        session: String,
+    },
+    StopJob {
+        session: String,
+        id: String,
+    },
+    StopSubagent {
+        session: String,
+        call: String,
+    },
+    CancelAlarm {
+        session: String,
+    },
     /// The work of the subagent whose own session is `sub`, run by `call`.
-    History { session: String, sub: String, call: String },
+    History {
+        session: String,
+        sub: String,
+        call: String,
+    },
 }
 
 /// What the agent sent back, in the order it came.
@@ -293,7 +319,10 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
         }
         Ask::StopJob { session, id } => {
             let _ = client
-                .request(method::SESSION_STOP_JOB, json!({ "sessionId": session, "id": id }))
+                .request(
+                    method::SESSION_STOP_JOB,
+                    json!({ "sessionId": session, "id": id }),
+                )
                 .await;
             return None;
         }
@@ -308,7 +337,10 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
         }
         Ask::CancelAlarm { session } => {
             let _ = client
-                .request(method::SESSION_CANCEL_ALARM, json!({ "sessionId": session }))
+                .request(
+                    method::SESSION_CANCEL_ALARM,
+                    json!({ "sessionId": session }),
+                )
                 .await;
             return None;
         }
@@ -323,7 +355,11 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .ok()
                 .and_then(|v| serde_json::from_value(v["updates"].clone()).ok())
                 .unwrap_or_default();
-            Incoming::History { session, call, updates }
+            Incoming::History {
+                session,
+                call,
+                updates,
+            }
         }
     })
 }

@@ -122,7 +122,9 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     s.now_ms = host::now_ms();
     let wake = s.waker.clone();
     let cwd = s.cwd.clone();
-    let changed = s.drain() | s.panel.poll(&cwd, wake.as_ref()) | panel::background::tick(s, tx)
+    let changed = s.drain()
+        | s.panel.poll(&cwd, wake.as_ref())
+        | panel::background::tick(s, tx)
         | panel::browser::tick(s, tx);
     if changed {
         tx.instant();

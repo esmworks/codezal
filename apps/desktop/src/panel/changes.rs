@@ -172,7 +172,11 @@ fn quiet_button(p: &Pal, key: impl Into<String>, label: &str) -> El {
         .radius(6.0)
         .center_y()
         .hover(p.hover)
-        .child(text(label.to_owned()).font(style(12.0, 400.0)).color(p.muted))
+        .child(
+            text(label.to_owned())
+                .font(style(12.0, 400.0))
+                .color(p.muted),
+        )
 }
 
 /// The putting-back control: one press asks, a second does it.
@@ -205,11 +209,11 @@ fn discard_button(s: &Host, p: &Pal, key: String, target: String, label: &str) -
 }
 
 fn message(p: &Pal, words: &str) -> El {
-    el().key("changes-empty")
-        .w_full()
-        .grow(1.0)
-        .center()
-        .child(text(words.to_owned()).font(style(13.0, 400.0)).color(p.faint))
+    el().key("changes-empty").w_full().grow(1.0).center().child(
+        text(words.to_owned())
+            .font(style(13.0, 400.0))
+            .color(p.faint),
+    )
 }
 
 pub fn view(s: &Host, p: &Pal) -> El {
@@ -239,17 +243,33 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 .shrink()
                 .min_w(0.0),
         )
-        .child(text(words::files_count(count)).font(style(12.0, 400.0)).color(p.faint));
+        .child(
+            text(words::files_count(count))
+                .font(style(12.0, 400.0))
+                .color(p.faint),
+        );
     if count > 0 {
         bar = bar
-            .child(text(format!("+{added}")).font(style(12.0, 500.0)).color(p.success))
-            .child(text(format!("−{removed}")).font(style(12.0, 500.0)).color(p.danger));
+            .child(
+                text(format!("+{added}"))
+                    .font(style(12.0, 500.0))
+                    .color(p.success),
+            )
+            .child(
+                text(format!("−{removed}"))
+                    .font(style(12.0, 500.0))
+                    .color(p.danger),
+            );
     }
     bar = bar.child(el().grow(1.0)).child(
         quiet_button(
             p,
             "changes-refresh",
-            if c.busy() { words::loading() } else { words::refresh() },
+            if c.busy() {
+                words::loading()
+            } else {
+                words::refresh()
+            },
         )
         .on_press_tx(|s: &mut Host, tx: &mut Tx| {
             s.refresh_changes();
@@ -280,17 +300,25 @@ pub fn view(s: &Host, p: &Pal) -> El {
         return page.child(message(p, words::clean()));
     }
     let dark = p.dark;
-    let files = DiffViewer::new("changes-diff", |s: &Host| &s.panel.changes.doc, |s: &mut Host| {
-        &mut s.panel.changes.doc
-    })
+    let files = DiffViewer::new(
+        "changes-diff",
+        |s: &Host| &s.panel.changes.doc,
+        |s: &mut Host| &mut s.panel.changes.doc,
+    )
     .header_actions(move |s: &Host, i| {
         let p = session_view::palette::pal(dark);
         let path = s.panel.changes.doc.files()[i].path().to_owned();
         discard_button(s, p, format!("discard-{path}"), path, "↺")
     })
     .build(s, p);
-    page.child(el().key("changes-files").w_full().grow(1.0).min_h(0.0).child(files))
-        .child(foot(s, p))
+    page.child(
+        el().key("changes-files")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(files),
+    )
+    .child(foot(s, p))
 }
 
 /// Under the files: putting all back, and the commit box.
@@ -340,11 +368,19 @@ fn foot(s: &Host, p: &Pal) -> El {
         .px(12.0)
         .radius(7.0)
         .center_y()
-        .fill(if c.composing && ready { p.text } else { p.layer2 })
+        .fill(if c.composing && ready {
+            p.text
+        } else {
+            p.layer2
+        })
         .child(
             text(commit_label.to_owned())
                 .font(style(12.5, 500.0))
-                .color(if c.composing && ready { p.bg_base } else { p.text }),
+                .color(if c.composing && ready {
+                    p.bg_base
+                } else {
+                    p.text
+                }),
         )
         .on_press_tx(|s: &mut Host, tx: &mut Tx| {
             let c = &mut s.panel.changes;
@@ -361,15 +397,23 @@ fn foot(s: &Host, p: &Pal) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(discard_button(s, p, "discard-all".into(), String::new(), words::discard_all()))
+        .child(discard_button(
+            s,
+            p,
+            "discard-all".into(),
+            String::new(),
+            words::discard_all(),
+        ))
         .child(el().grow(1.0));
     if c.composing {
-        actions = actions.child(quiet_button(p, "commit-cancel", words::cancel()).on_press_tx(
-            |s: &mut Host, tx: &mut Tx| {
-                s.panel.changes.composing = false;
-                tx.instant();
-            },
-        ));
+        actions = actions.child(
+            quiet_button(p, "commit-cancel", words::cancel()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.panel.changes.composing = false;
+                    tx.instant();
+                },
+            ),
+        );
     }
     foot.child(actions.child(commit))
 }

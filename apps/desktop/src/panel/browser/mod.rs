@@ -52,7 +52,10 @@ pub fn address(input: &str) -> String {
     }
     let host = t.split(['/', '?', '#']).next().unwrap_or("");
     let name = host.split(':').next().unwrap_or("");
-    let local = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" || name == "[::1]";
+    let local = name == "localhost"
+        || name.ends_with(".localhost")
+        || name == "127.0.0.1"
+        || name == "[::1]";
     if local {
         return format!("http://{t}");
     }
@@ -66,7 +69,9 @@ pub fn address(input: &str) -> String {
     let q: String = t
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             b' ' => "+".into(),
             _ => format!("%{b:02X}"),
         })
@@ -170,7 +175,11 @@ fn nav_button(p: &Pal, key: &str, glyph: &'static Icon, label: &str, on: bool) -
         .size(26.0, 26.0)
         .radius(6.0)
         .center()
-        .hover(if on { p.hover } else { rune::Color::TRANSPARENT })
+        .hover(if on {
+            p.hover
+        } else {
+            rune::Color::TRANSPARENT
+        })
         .label(label)
         .child(icon(glyph, 14.0).color(if on { p.muted } else { p.faint.alpha(0.5) }))
 }
@@ -192,8 +201,16 @@ fn bar(s: &Host, p: &Pal) -> El {
         .grow(1.0)
         .min_w(0.0);
     let (back, forward) = (b.page.back, b.page.forward);
-    let reload_label = if b.page.loading { words::stop() } else { words::refresh() };
-    let reload_icon = if b.page.loading { &icons::X } else { &icons::RELOAD };
+    let reload_label = if b.page.loading {
+        words::stop()
+    } else {
+        words::refresh()
+    };
+    let reload_icon = if b.page.loading {
+        &icons::X
+    } else {
+        &icons::RELOAD
+    };
     row()
         .key("browser-bar")
         .w_full()
@@ -202,32 +219,43 @@ fn bar(s: &Host, p: &Pal) -> El {
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted)
-        .child(nav_button(p, "browser-back", &icons::CHEVRON_LEFT, words::back(), back).on_press_tx(
-            |s: &mut Host, tx: &mut Tx| {
-                s.panel.browser.act(Web::back);
-                tx.instant();
-            },
-        ))
-        .child(nav_button(p, "browser-forward", &icons::CHEVRON_RIGHT, words::forward(), forward).on_press_tx(
-            |s: &mut Host, tx: &mut Tx| {
+        .child(
+            nav_button(p, "browser-back", &icons::CHEVRON_LEFT, words::back(), back).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.panel.browser.act(Web::back);
+                    tx.instant();
+                },
+            ),
+        )
+        .child(
+            nav_button(
+                p,
+                "browser-forward",
+                &icons::CHEVRON_RIGHT,
+                words::forward(),
+                forward,
+            )
+            .on_press_tx(|s: &mut Host, tx: &mut Tx| {
                 s.panel.browser.act(Web::forward);
                 tx.instant();
-            },
-        ))
-        .child(nav_button(p, "browser-reload", reload_icon, reload_label, true).on_press_tx(
-            |s: &mut Host, tx: &mut Tx| {
-                let b = &mut s.panel.browser;
-                if b.page.loading {
-                    b.act(Web::stop);
-                } else if b.started {
-                    b.act(Web::reload);
-                } else {
-                    let typed = b.address.text.clone();
-                    b.go(&typed);
-                }
-                tx.instant();
-            },
-        ))
+            }),
+        )
+        .child(
+            nav_button(p, "browser-reload", reload_icon, reload_label, true).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    let b = &mut s.panel.browser;
+                    if b.page.loading {
+                        b.act(Web::stop);
+                    } else if b.started {
+                        b.act(Web::reload);
+                    } else {
+                        let typed = b.address.text.clone();
+                        b.go(&typed);
+                    }
+                    tx.instant();
+                },
+            ),
+        )
         .child(
             row()
                 .key("browser-address-box")
@@ -246,7 +274,11 @@ fn bar(s: &Host, p: &Pal) -> El {
 
 fn hint(s: &Host, p: &Pal) -> El {
     let b = &s.panel.browser;
-    let note = if b.unavailable { words::browser_unavailable() } else { words::browser_hint() };
+    let note = if b.unavailable {
+        words::browser_unavailable()
+    } else {
+        words::browser_hint()
+    };
     col()
         .key("browser-hint")
         .w_full()
@@ -272,10 +304,23 @@ pub fn view(s: &Host, p: &Pal) -> El {
         .min_h(0.0)
         .fill(p.bg_deep)
         .on_layout(|s: &mut Host, r: [f32; 4]| s.panel.browser.place(r));
-    let body = if b.started && !b.unavailable { body } else { body.child(hint(s, p)) };
-    let mut column = col().key("browser").w_full().h_full().child(bar(s, p)).child(body);
+    let body = if b.started && !b.unavailable {
+        body
+    } else {
+        body.child(hint(s, p))
+    };
+    let mut column = col()
+        .key("browser")
+        .w_full()
+        .h_full()
+        .child(bar(s, p))
+        .child(body);
     if !b.page.title.is_empty() || b.page.loading {
-        let status = if b.page.loading { words::loading().to_owned() } else { b.page.title.clone() };
+        let status = if b.page.loading {
+            words::loading().to_owned()
+        } else {
+            b.page.title.clone()
+        };
         column = column.child(
             row()
                 .key("browser-status")
@@ -284,7 +329,12 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 .px(10.0)
                 .center_y()
                 .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
-                .child(text(status).font(TextStyle::new(11.5, 400.0)).color(p.faint).truncate()),
+                .child(
+                    text(status)
+                        .font(TextStyle::new(11.5, 400.0))
+                        .color(p.faint)
+                        .truncate(),
+                ),
         );
     }
     column

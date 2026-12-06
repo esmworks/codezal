@@ -28,7 +28,11 @@ impl Term {
 
     /// A new shell in its place, in the folder the first one started in, at the size it had.
     pub fn restart(&mut self, wake: Option<&Waker>) {
-        let size = self.shell.as_ref().map(|s| s.size).unwrap_or(view::FIRST_SIZE);
+        let size = self
+            .shell
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(view::FIRST_SIZE);
         // The old shell is stopped before the new one starts.
         self.shell = Err(String::new());
         self.shell = pty::Shell::start(&self.cwd, size, wake.cloned());

@@ -39,14 +39,20 @@ fn nonzero(n: u16) -> NonZeroU16 {
 impl Shell {
     /// Starts a login shell in `cwd` on a terminal `rows` by `cols`; `wake` is called once for each batch of
     /// output the window has not drawn yet, and when the shell ends.
-    pub fn start(cwd: &str, (rows, cols): (u16, u16), wake: Option<Waker>) -> Result<Shell, String> {
+    pub fn start(
+        cwd: &str,
+        (rows, cols): (u16, u16),
+        wake: Option<Waker>,
+    ) -> Result<Shell, String> {
         let size = PtySize {
             rows: rows.max(1),
             cols: cols.max(1),
             pixel_width: 0,
             pixel_height: 0,
         };
-        let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
+        let pair = native_pty_system()
+            .openpty(size)
+            .map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(shell_path());
         cmd.arg("-l");
         cmd.cwd(cwd);
@@ -57,7 +63,11 @@ impl Shell {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(nonzero(rows), nonzero(cols), SCROLLBACK)));
+        let screen = Arc::new(Mutex::new(vt100::Parser::new(
+            nonzero(rows),
+            nonzero(cols),
+            SCROLLBACK,
+        )));
         let dirty = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
         {

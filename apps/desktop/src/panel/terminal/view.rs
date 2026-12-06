@@ -26,12 +26,12 @@ pub fn fit(w: f32, h: f32) -> (u16, u16) {
 /// The sixteen colours programs name, tuned to read on the panel's background.
 fn ansi(i: u8, dark: bool) -> Color {
     const DARK: [&str; 16] = [
-        "#3b3b3b", "#f0645a", "#5fc97a", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#d0d0d0", "#6b6b6b", "#ff7b72",
-        "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#76e3ea", "#ffffff",
+        "#3b3b3b", "#f0645a", "#5fc97a", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#d0d0d0",
+        "#6b6b6b", "#ff7b72", "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#76e3ea", "#ffffff",
     ];
     const LIGHT: [&str; 16] = [
-        "#24292f", "#cf222e", "#1a7f37", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#6e7781", "#57606a", "#a40e26",
-        "#2da44e", "#bf8700", "#218bff", "#a475f9", "#3192aa", "#8c959f",
+        "#24292f", "#cf222e", "#1a7f37", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#6e7781",
+        "#57606a", "#a40e26", "#2da44e", "#bf8700", "#218bff", "#a475f9", "#3192aa", "#8c959f",
     ];
     let table = if dark { DARK } else { LIGHT };
     rune::color::hex(table[i as usize & 15]).unwrap_or(Color::BLACK)
@@ -75,7 +75,13 @@ struct Look {
 }
 
 /// One row of the screen as its text and the runs that colour it.
-fn line(screen: &vt100::Screen, r: u16, cols: u16, cursor: Option<u16>, p: &Pal) -> (String, Vec<Span>) {
+fn line(
+    screen: &vt100::Screen,
+    r: u16,
+    cols: u16,
+    cursor: Option<u16>,
+    p: &Pal,
+) -> (String, Vec<Span>) {
     let mut s = String::new();
     let mut runs: Vec<(usize, usize, Look)> = Vec::new();
     for c in 0..cols {
@@ -110,7 +116,15 @@ fn line(screen: &vt100::Screen, r: u16, cols: u16, cursor: Option<u16>, p: &Pal)
     }
     let spans = runs
         .into_iter()
-        .filter(|(_, _, l)| *l != Look { fg: None, bg: None, bold: false, italic: false, underline: false })
+        .filter(|(_, _, l)| {
+            *l != Look {
+                fg: None,
+                bg: None,
+                bold: false,
+                italic: false,
+                underline: false,
+            }
+        })
         .map(|(a, b, l)| {
             let mut span = Span::new(a, b);
             if let Some(fg) = l.fg {
@@ -139,7 +153,9 @@ fn grid(t: &Term, p: &Pal) -> El {
     let mut rows = col().key("grid").w_full().selection_group(true);
     match &t.shell {
         Ok(sh) => {
-            let Ok(parser) = sh.screen.lock() else { return rows };
+            let Ok(parser) = sh.screen.lock() else {
+                return rows;
+            };
             let screen = parser.screen();
             let (n, cols) = screen.size();
             let (n, cols) = (n.get(), cols.get());
@@ -186,7 +202,11 @@ fn bar_button(p: &Pal, key: String, label: &str) -> El {
         .radius(6.0)
         .center_y()
         .hover(p.hover)
-        .child(text(label.to_owned()).font(TextStyle::new(12.0, 400.0)).color(p.muted))
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(12.0, 400.0))
+                .color(p.muted),
+        )
 }
 
 fn find(s: &mut Host, id: u32) -> Option<&mut Term> {
@@ -213,25 +233,29 @@ pub fn view(s: &Host, p: &Pal, id: u32) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(bar_button(p, format!("term-clear-{id}"), words::clear()).on_press_tx(
-            move |s: &mut Host, tx: &mut Tx| {
-                if let Some(Ok(sh)) = find(s, id).map(|t| &mut t.shell) {
-                    sh.clear();
-                }
-                tx.focus(format!("term-{id}"), false);
-                tx.instant();
-            },
-        ))
-        .child(bar_button(p, format!("term-restart-{id}"), words::restart()).on_press_tx(
-            move |s: &mut Host, tx: &mut Tx| {
-                let wake = s.waker.clone();
-                if let Some(t) = find(s, id) {
-                    t.restart(wake.as_ref());
-                }
-                tx.focus(format!("term-{id}"), false);
-                tx.instant();
-            },
-        ));
+        .child(
+            bar_button(p, format!("term-clear-{id}"), words::clear()).on_press_tx(
+                move |s: &mut Host, tx: &mut Tx| {
+                    if let Some(Ok(sh)) = find(s, id).map(|t| &mut t.shell) {
+                        sh.clear();
+                    }
+                    tx.focus(format!("term-{id}"), false);
+                    tx.instant();
+                },
+            ),
+        )
+        .child(
+            bar_button(p, format!("term-restart-{id}"), words::restart()).on_press_tx(
+                move |s: &mut Host, tx: &mut Tx| {
+                    let wake = s.waker.clone();
+                    if let Some(t) = find(s, id) {
+                        t.restart(wake.as_ref());
+                    }
+                    tx.focus(format!("term-{id}"), false);
+                    tx.instant();
+                },
+            ),
+        );
     let body = el()
         .key(format!("term-{id}"))
         .w_full()
@@ -261,7 +285,12 @@ pub fn view(s: &Host, p: &Pal, id: u32) -> El {
                 .shell
                 .as_ref()
                 .ok()
-                .and_then(|sh| sh.screen.lock().ok().map(|p| p.screen().application_cursor()))
+                .and_then(|sh| {
+                    sh.screen
+                        .lock()
+                        .ok()
+                        .map(|p| p.screen().application_cursor())
+                })
                 .unwrap_or(false);
             match keys::bytes(ev, app_cursor) {
                 Some(b) => {
@@ -282,7 +311,12 @@ pub fn view(s: &Host, p: &Pal, id: u32) -> El {
                 None => false,
             }
         });
-    col().key(format!("terminal-{id}")).w_full().h_full().child(bar).child(body)
+    col()
+        .key(format!("terminal-{id}"))
+        .w_full()
+        .h_full()
+        .child(bar)
+        .child(body)
 }
 
 #[cfg(test)]
@@ -291,7 +325,10 @@ mod tests {
 
     #[test]
     fn the_grid_fits_the_room() {
-        assert_eq!(fit(2.0 * PAD + 80.0 * CELL_W, 2.0 * PAD + 24.0 * CELL_H), (24, 80));
+        assert_eq!(
+            fit(2.0 * PAD + 80.0 * CELL_W, 2.0 * PAD + 24.0 * CELL_H),
+            (24, 80)
+        );
         // Never fewer than one row and two columns, however small the tab.
         assert_eq!(fit(0.0, 0.0), (1, 2));
     }

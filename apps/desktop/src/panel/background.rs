@@ -33,7 +33,10 @@ pub struct Sub {
 
 impl Sub {
     fn runs(&self) -> bool {
-        matches!(self.status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
+        matches!(
+            self.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        )
     }
 }
 
@@ -158,13 +161,22 @@ impl Background {
     }
 
     fn running(&self) -> impl Iterator<Item = Item<'_>> {
-        let jobs = self.jobs.iter().filter(|j| j.ended.is_none()).map(Item::Job);
+        let jobs = self
+            .jobs
+            .iter()
+            .filter(|j| j.ended.is_none())
+            .map(Item::Job);
         let subs = self.subs.iter().rev().filter(|s| s.runs()).map(Item::Sub);
         subs.chain(jobs)
     }
 
     fn finished(&self) -> impl Iterator<Item = Item<'_>> {
-        let jobs = self.jobs.iter().rev().filter(|j| j.ended.is_some()).map(Item::Job);
+        let jobs = self
+            .jobs
+            .iter()
+            .rev()
+            .filter(|j| j.ended.is_some())
+            .map(Item::Job);
         let subs = self.subs.iter().rev().filter(|s| !s.runs()).map(Item::Sub);
         subs.chain(jobs)
     }
@@ -190,13 +202,22 @@ fn subagent_meta(meta: Option<&Value>) -> (bool, Option<String>) {
     let Some(m) = meta.and_then(|m| m.get("codezal")) else {
         return (false, None);
     };
-    let session = m.get("subagentSessionId").and_then(Value::as_str).map(str::to_owned);
-    (m.get("subagent").and_then(Value::as_bool) == Some(true), session)
+    let session = m
+        .get("subagentSessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    (
+        m.get("subagent").and_then(Value::as_bool) == Some(true),
+        session,
+    )
 }
 
 /// The `subagent` call a subagent's own call belongs to.
 fn parent_call(meta: Option<&Value>) -> Option<String> {
-    meta?.pointer("/codezal/parentToolCallId")?.as_str().map(str::to_owned)
+    meta?
+        .pointer("/codezal/parentToolCallId")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn block_text(b: &ContentBlock) -> String {
@@ -218,13 +239,15 @@ pub fn steps(updates: &[SessionUpdate]) -> Vec<Step> {
                     _ => out.push(Step::Said(t)),
                 }
             }
-            SessionUpdate::ToolCall(c) => {
-                out.push(Step::Called(c.title.clone(), c.status.unwrap_or(ToolCallStatus::Pending)))
-            }
+            SessionUpdate::ToolCall(c) => out.push(Step::Called(
+                c.title.clone(),
+                c.status.unwrap_or(ToolCallStatus::Pending),
+            )),
             SessionUpdate::ToolCallUpdate(u) => {
                 // A call's end updates the step it opened; the history names each call once.
                 if let Some(st) = u.status
-                    && let Some(Step::Called(_, s)) = out.iter_mut().rev().find(|s| matches!(s, Step::Called(..)))
+                    && let Some(Step::Called(_, s)) =
+                        out.iter_mut().rev().find(|s| matches!(s, Step::Called(..)))
                 {
                     *s = st;
                 }
@@ -270,7 +293,9 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if due && !b.waiting {
         b.asked = Some(clock);
         b.waiting = true;
-        s.ask(Ask::Jobs { session: session.clone() });
+        s.ask(Ask::Jobs {
+            session: session.clone(),
+        });
         let b = &s.panel.background;
         let history = match &b.open {
             Some(Open::Sub(call)) => b
@@ -282,7 +307,11 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
             _ => None,
         };
         if let Some((sub, call)) = history {
-            s.ask(Ask::History { session: session.clone(), sub, call });
+            s.ask(Ask::History {
+                session: session.clone(),
+                sub,
+                call,
+            });
         }
     }
     let b = &mut s.panel.background;
@@ -324,7 +353,10 @@ fn stop_job(p: &Pal, id: &str) -> El {
     small_button(p, format!("stop-job-{id}"), words::stop(), p.danger).on_press_tx(
         move |s: &mut Host, tx: &mut Tx| {
             if let Some(session) = s.session.clone() {
-                s.ask(Ask::StopJob { session, id: id.clone() });
+                s.ask(Ask::StopJob {
+                    session,
+                    id: id.clone(),
+                });
                 s.panel.background.asked = None;
             }
             tx.instant();
@@ -337,7 +369,10 @@ fn stop_sub(p: &Pal, call: &str) -> El {
     small_button(p, format!("stop-sub-{call}"), words::stop(), p.danger).on_press_tx(
         move |s: &mut Host, tx: &mut Tx| {
             if let Some(session) = s.session.clone() {
-                s.ask(Ask::StopSubagent { session, call: call.clone() });
+                s.ask(Ask::StopSubagent {
+                    session,
+                    call: call.clone(),
+                });
             }
             tx.instant();
         },
@@ -398,13 +433,24 @@ fn card(p: &Pal, item: &Item<'_>) -> El {
         ),
     };
     let mono = matches!(item, Item::Job(_));
-    let title_style = if mono { style(12.0, 400.0).mono() } else { style(12.5, 500.0) };
+    let title_style = if mono {
+        style(12.0, 400.0).mono()
+    } else {
+        style(12.5, 500.0)
+    };
     let mut head = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(icon(glyph, 14.0).color(p.muted))
-        .child(text(title).font(title_style).color(p.text).truncate().grow(1.0).min_w(0.0));
+        .child(
+            text(title)
+                .font(title_style)
+                .color(p.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
     if let Some(stop) = stop {
         head = head.child(stop);
     }
@@ -419,11 +465,12 @@ fn card(p: &Pal, item: &Item<'_>) -> El {
         .hover(p.hover)
         .child(head)
         .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(dot(p, live, failed))
-                .child(text(detail).font(style(11.5, 400.0)).color(p.muted).truncate()),
+            row().gap(6.0).center_y().child(dot(p, live, failed)).child(
+                text(detail)
+                    .font(style(11.5, 400.0))
+                    .color(p.muted)
+                    .truncate(),
+            ),
         )
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             s.panel.background.open = Some(open.clone());
@@ -441,7 +488,12 @@ fn section(p: &Pal, key: &str, label: &str, items: Vec<El>) -> Option<El> {
             .key(key.to_owned())
             .w_full()
             .gap(6.0)
-            .child(text(label.to_owned()).font(style(11.5, 500.0)).color(p.faint).px(2.0))
+            .child(
+                text(label.to_owned())
+                    .font(style(11.5, 500.0))
+                    .color(p.faint)
+                    .px(2.0),
+            )
             .children(items),
     )
 }
@@ -462,38 +514,62 @@ fn alarm(p: &Pal, a: &Alarm) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(words::alarm_in(a.seconds)).font(style(12.5, 500.0)).color(p.text))
-                .child(text(a.note.clone()).font(style(11.5, 400.0)).color(p.muted).truncate()),
+                .child(
+                    text(words::alarm_in(a.seconds))
+                        .font(style(12.5, 500.0))
+                        .color(p.text),
+                )
+                .child(
+                    text(a.note.clone())
+                        .font(style(11.5, 400.0))
+                        .color(p.muted)
+                        .truncate(),
+                ),
         )
-        .child(small_button(p, "cancel-alarm", words::cancel(), p.muted).on_press_tx(
-            |s: &mut Host, tx: &mut Tx| {
-                if let Some(session) = s.session.clone() {
-                    s.ask(Ask::CancelAlarm { session });
-                    s.panel.background.alarm = None;
-                    s.panel.background.asked = None;
-                }
-                tx.instant();
-            },
-        ))
+        .child(
+            small_button(p, "cancel-alarm", words::cancel(), p.muted).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    if let Some(session) = s.session.clone() {
+                        s.ask(Ask::CancelAlarm { session });
+                        s.panel.background.alarm = None;
+                        s.panel.background.asked = None;
+                    }
+                    tx.instant();
+                },
+            ),
+        )
 }
 
 fn list(s: &Host, p: &Pal) -> El {
     let b = &s.panel.background;
     let running: Vec<El> = b.running().map(|i| card(p, &i)).collect();
     let finished: Vec<El> = b.finished().map(|i| card(p, &i)).collect();
-    let mut body = col().key("background-list").w_full().padding(10.0).gap(14.0);
+    let mut body = col()
+        .key("background-list")
+        .w_full()
+        .padding(10.0)
+        .gap(14.0);
     if let Some(a) = &b.alarm {
         body = body.child(alarm(p, a));
     }
     if running.is_empty() && finished.is_empty() && b.alarm.is_none() {
-        let note = if s.session.is_none() { words::no_chat_yet() } else { words::nothing_background() };
+        let note = if s.session.is_none() {
+            words::no_chat_yet()
+        } else {
+            words::nothing_background()
+        };
         return el()
             .key("background-empty")
             .w_full()
             .grow(1.0)
             .center()
             .padding(24.0)
-            .child(text(note).font(style(12.5, 400.0)).color(p.muted).align(rune::Align::Center));
+            .child(
+                text(note)
+                    .font(style(12.5, 400.0))
+                    .color(p.muted)
+                    .align(rune::Align::Center),
+            );
     }
     if let Some(sec) = section(p, "running", words::running(), running) {
         body = body.child(sec);
@@ -508,12 +584,18 @@ fn list(s: &Host, p: &Pal) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(body)
 }
 
 fn detail_head(p: &Pal, title: String, mono: bool, stop: Option<El>) -> El {
-    let title_style = if mono { style(12.0, 500.0).mono() } else { style(13.0, 500.0) };
+    let title_style = if mono {
+        style(12.0, 500.0).mono()
+    } else {
+        style(13.0, 500.0)
+    };
     let mut head = row()
         .key("background-head")
         .w_full()
@@ -537,7 +619,14 @@ fn detail_head(p: &Pal, title: String, mono: bool, stop: Option<El>) -> El {
                     tx.instant();
                 }),
         )
-        .child(text(title).font(title_style).color(p.text).truncate().grow(1.0).min_w(0.0));
+        .child(
+            text(title)
+                .font(title_style)
+                .color(p.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
     if let Some(stop) = stop {
         head = head.child(stop);
     }
@@ -546,17 +635,32 @@ fn detail_head(p: &Pal, title: String, mono: bool, stop: Option<El>) -> El {
 
 fn job_view(s: &Host, p: &Pal, j: &Job) -> El {
     let b = &s.panel.background;
-    let out = b.output.as_ref().filter(|o| o.0 == j.id).map(|o| o.2.as_str()).unwrap_or("");
+    let out = b
+        .output
+        .as_ref()
+        .filter(|o| o.0 == j.id)
+        .map(|o| o.2.as_str())
+        .unwrap_or("");
     let body: El = if out.is_empty() {
-        text(words::no_output()).font(style(12.0, 400.0)).color(p.faint)
+        text(words::no_output())
+            .font(style(12.0, 400.0))
+            .color(p.faint)
     } else {
-        text(out.to_owned()).font(style(11.5, 400.0).mono()).color(p.text).selectable(true)
+        text(out.to_owned())
+            .font(style(11.5, 400.0).mono())
+            .color(p.text)
+            .selectable(true)
     };
     col()
         .key(format!("job-view-{}", j.id))
         .w_full()
         .h_full()
-        .child(detail_head(p, j.command.clone(), true, j.ended.is_none().then(|| stop_job(p, &j.id))))
+        .child(detail_head(
+            p,
+            j.command.clone(),
+            true,
+            j.ended.is_none().then(|| stop_job(p, &j.id)),
+        ))
         .child(
             text(job_detail(j))
                 .font(style(11.5, 400.0))
@@ -588,13 +692,20 @@ fn sub_view(s: &Host, p: &Pal, sub: &Sub) -> El {
             body = body.child(step_row(p, title, *st));
         }
         if sub.calls.is_empty() {
-            let note = if sub.session.is_some() { words::loading() } else { words::waiting() };
+            let note = if sub.session.is_some() {
+                words::loading()
+            } else {
+                words::waiting()
+            };
             body = body.child(text(note).font(style(12.0, 400.0)).color(p.faint));
         }
     }
     for step in steps {
         body = body.child(match step {
-            Step::Said(t) => text(t.clone()).font(style(12.5, 400.0)).color(p.text).selectable(true),
+            Step::Said(t) => text(t.clone())
+                .font(style(12.5, 400.0))
+                .color(p.text)
+                .selectable(true),
             Step::Called(title, st) => step_row(p, title, *st),
         });
     }
@@ -602,8 +713,19 @@ fn sub_view(s: &Host, p: &Pal, sub: &Sub) -> El {
         .key(format!("sub-view-{}", sub.call))
         .w_full()
         .h_full()
-        .child(detail_head(p, sub.title.clone(), false, sub.runs().then(|| stop_sub(p, &sub.call))))
-        .child(text(sub_detail(sub)).font(style(11.5, 400.0)).color(p.muted).px(12.0).py(8.0))
+        .child(detail_head(
+            p,
+            sub.title.clone(),
+            false,
+            sub.runs().then(|| stop_sub(p, &sub.call)),
+        ))
+        .child(
+            text(sub_detail(sub))
+                .font(style(11.5, 400.0))
+                .color(p.muted)
+                .px(12.0)
+                .py(8.0),
+        )
         .child(
             el().key("sub-steps")
                 .w_full()
@@ -621,7 +743,14 @@ fn step_row(p: &Pal, title: &str, st: ToolCallStatus) -> El {
         .gap(8.0)
         .center_y()
         .child(dot(p, live, st == ToolCallStatus::Failed))
-        .child(text(title.to_owned()).font(style(12.0, 400.0)).color(p.muted).truncate().grow(1.0).min_w(0.0))
+        .child(
+            text(title.to_owned())
+                .font(style(12.0, 400.0))
+                .color(p.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }
 
 pub fn view(s: &Host, p: &Pal) -> El {
@@ -654,12 +783,27 @@ mod tests {
     #[test]
     fn a_subagent_is_known_by_its_call_and_gathers_its_own_calls() {
         let mut b = Background::default();
-        b.note("s", &update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read the docs",
-            "status": "in_progress", "_meta": {"codezal": {"subagent": true}}})));
-        b.note("s", &update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "read README.md",
-            "_meta": {"codezal": {"parentToolCallId": "t1"}}})));
-        b.note("s", &update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
-            "_meta": {"codezal": {"subagent": true, "subagentSessionId": "kid"}}})));
+        b.note(
+            "s",
+            &update(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read the docs",
+            "status": "in_progress", "_meta": {"codezal": {"subagent": true}}}),
+            ),
+        );
+        b.note(
+            "s",
+            &update(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "read README.md",
+            "_meta": {"codezal": {"parentToolCallId": "t1"}}}),
+            ),
+        );
+        b.note(
+            "s",
+            &update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "_meta": {"codezal": {"subagent": true, "subagentSessionId": "kid"}}}),
+            ),
+        );
         assert_eq!(b.subs.len(), 1);
         assert_eq!(b.subs[0].session.as_deref(), Some("kid"));
         assert_eq!(b.subs[0].calls.len(), 1);
@@ -674,14 +818,25 @@ mod tests {
     #[test]
     fn a_history_joins_what_was_said_and_ends_its_calls() {
         let u = [
-            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Look"}})),
-            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ing."}})),
-            update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "grep foo", "status": "in_progress"})),
-            update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"})),
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Look"}}),
+            ),
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ing."}}),
+            ),
+            update(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "grep foo", "status": "in_progress"}),
+            ),
+            update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"}),
+            ),
         ];
         assert_eq!(
             steps(&u),
-            [Step::Said("Looking.".into()), Step::Called("grep foo".into(), ToolCallStatus::Completed)]
+            [
+                Step::Said("Looking.".into()),
+                Step::Called("grep foo".into(), ToolCallStatus::Completed)
+            ]
         );
     }
 

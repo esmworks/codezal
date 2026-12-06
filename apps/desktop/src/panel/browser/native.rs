@@ -43,7 +43,9 @@ impl Web {
     }
 
     pub fn load(&self, url: &str) {
-        let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+        let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else {
+            return;
+        };
         let request = NSURLRequest::requestWithURL(&u);
         unsafe {
             self.view.loadRequest(&request);
@@ -80,7 +82,10 @@ impl Web {
         } else {
             bounds.size.height - (y + h) as f64
         };
-        self.view.setFrame(NSRect::new(NSPoint::new(x as f64, top), NSSize::new(w as f64, h as f64)));
+        self.view.setFrame(NSRect::new(
+            NSPoint::new(x as f64, top),
+            NSSize::new(w as f64, h as f64),
+        ));
     }
 
     pub fn show(&self, on: bool) {

@@ -49,7 +49,18 @@ pub fn scan(cwd: &str) -> Scan {
     } else {
         EMPTY_TREE
     };
-    let patch = git(cwd, &["diff", base, "--no-color", "--no-ext-diff", "-M", "--relative"]).unwrap_or_default();
+    let patch = git(
+        cwd,
+        &[
+            "diff",
+            base,
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "--relative",
+        ],
+    )
+    .unwrap_or_default();
     let untracked = git(cwd, &["ls-files", "--others", "--exclude-standard", "-z"])
         .unwrap_or_default()
         .split('\0')
@@ -79,7 +90,11 @@ fn small_text(path: &Path) -> String {
 
 /// Each changed file's one-letter mark, as `git status --short` gives it: M, A, D, R, or ? for untracked.
 pub fn marks(cwd: &str) -> HashMap<String, char> {
-    let out = git(cwd, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).unwrap_or_default();
+    let out = git(
+        cwd,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .unwrap_or_default();
     let mut marks = HashMap::new();
     let mut parts = out.split('\0');
     while let Some(entry) = parts.next() {
@@ -123,18 +138,23 @@ pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
     // folder inside a larger repository keeps the changes around it.
     let all = [".".to_owned()];
     let paths = if paths.is_empty() { &all[..] } else { paths };
-    let (tracked, untracked): (Vec<&str>, Vec<&str>) = paths.iter().map(String::as_str).partition(|p| {
-        *p == "."
-            || git(cwd, &["ls-files", "--error-unmatch", "--", p]).is_some()
-            || git(cwd, &["cat-file", "-e", &format!("HEAD:./{p}")]).is_some()
-    });
+    let (tracked, untracked): (Vec<&str>, Vec<&str>) =
+        paths.iter().map(String::as_str).partition(|p| {
+            *p == "."
+                || git(cwd, &["ls-files", "--error-unmatch", "--", p]).is_some()
+                || git(cwd, &["cat-file", "-e", &format!("HEAD:./{p}")]).is_some()
+        });
     if !tracked.is_empty() {
         // From HEAD, so a file only staged goes too, and a rename's old name comes back.
         let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
         args.extend(&tracked);
         run(&args)?;
     }
-    let clean: Vec<&str> = if paths[0] == "." { vec!["."] } else { untracked };
+    let clean: Vec<&str> = if paths[0] == "." {
+        vec!["."]
+    } else {
+        untracked
+    };
     if !clean.is_empty() {
         let mut args = vec!["clean", "-fd", "--"];
         args.extend(&clean);
@@ -156,12 +176,17 @@ pub fn commit(cwd: &str, message: &str) -> Result<String, String> {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
         } else {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            let msg = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { err };
+            let msg = if err.is_empty() {
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            } else {
+                err
+            };
             Err(msg)
         }
     };
     run(&["add", "-A", "--", "."])?;
-    run(&["commit", "-q", "-m", message])?;
+    // Only the folder: what is staged elsewhere in a larger repository stays staged and out of this commit.
+    run(&["commit", "-q", "-m", message, "--", "."])?;
     run(&["rev-parse", "--short", "HEAD"])
 }
 
@@ -242,9 +267,15 @@ mod tests {
 
         let sub = root.join("sub");
         discard(sub.to_str().unwrap(), &[]).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("sub/c.txt")).unwrap(), "c\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("sub/c.txt")).unwrap(),
+            "c\n"
+        );
         assert!(!root.join("sub/new.txt").exists() && !root.join("sub/staged.txt").exists());
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "outside\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "outside\n"
+        );
     }
 
     #[test]
@@ -266,7 +297,25 @@ mod tests {
         assert!(!id.is_empty());
         let s = scan(d.path());
         assert!(s.patch.is_empty() && s.untracked.is_empty());
-        assert_eq!(git(d.path(), &["log", "-1", "--format=%s"]).unwrap().trim(), "Change a, add b");
+        assert_eq!(
+            git(d.path(), &["log", "-1", "--format=%s"]).unwrap().trim(),
+            "Change a, add b"
+        );
+    }
+
+    #[test]
+    fn a_commit_in_a_subfolder_leaves_what_is_staged_around_it() {
+        let d = repo();
+        let root = Path::new(d.path());
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/c.txt"), "c\n").unwrap();
+        std::fs::write(root.join("a.txt"), "staged outside\n").unwrap();
+        git(d.path(), &["add", "a.txt"]).unwrap();
+        commit(root.join("sub").to_str().unwrap(), "Add c").unwrap();
+        let files = git(d.path(), &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(files.trim(), "sub/c.txt");
+        let staged = git(d.path(), &["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!(staged.trim(), "a.txt");
     }
 
     #[test]

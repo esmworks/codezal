@@ -62,14 +62,11 @@ line_icon!(
     r#"<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>"#
 );
 
-
-
 line_icon!(
     PANEL,
     "panel-right",
     r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>"#
 );
-
 
 line_icon!(
     CHANGES,
@@ -95,10 +92,6 @@ line_icon!(
     r#"<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>"#
 );
 
-
-
-
-
 line_icon!(
     TERMINAL,
     "square-terminal",
@@ -123,7 +116,11 @@ line_icon!(
     r#"<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/>"#
 );
 
-line_icon!(ARROW_LEFT, "arrow-left", r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#);
+line_icon!(
+    ARROW_LEFT,
+    "arrow-left",
+    r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#
+);
 
 line_icon!(
     GLOBE,
@@ -131,9 +128,17 @@ line_icon!(
     r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
 );
 
-line_icon!(CHEVRON_LEFT, "chevron-left", r#"<path d="m15 18-6-6 6-6"/>"#);
+line_icon!(
+    CHEVRON_LEFT,
+    "chevron-left",
+    r#"<path d="m15 18-6-6 6-6"/>"#
+);
 
-line_icon!(CHEVRON_RIGHT, "chevron-right", r#"<path d="m9 18 6-6-6-6"/>"#);
+line_icon!(
+    CHEVRON_RIGHT,
+    "chevron-right",
+    r#"<path d="m9 18 6-6-6-6"/>"#
+);
 
 line_icon!(
     RELOAD,

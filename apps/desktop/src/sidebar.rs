@@ -227,7 +227,11 @@ fn new_row(s: &Host, p: &Pal) -> El {
                 .color(p.text)
                 .grow(1.0),
         )
-        .child(text("⌘N".to_owned()).font(style(11.0, 400.0)).color(p.faint))
+        .child(
+            text("⌘N".to_owned())
+                .font(style(11.0, 400.0))
+                .color(p.faint),
+        )
         .on_press_tx(|s: &mut Host, tx: &mut Tx| {
             s.new_session();
             tx.focus("composer", false);

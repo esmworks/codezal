@@ -35,7 +35,13 @@ pub enum Tab {
 
 impl Tab {
     /// The tabs in the order the "+" menu offers them.
-    const ALL: [Tab; 5] = [Tab::Browser, Tab::Terminal(0), Tab::Files, Tab::Changes, Tab::Background];
+    const ALL: [Tab; 5] = [
+        Tab::Browser,
+        Tab::Terminal(0),
+        Tab::Files,
+        Tab::Changes,
+        Tab::Background,
+    ];
 
     fn label(self) -> String {
         match self {
@@ -116,7 +122,12 @@ impl Panel {
             Tab::Terminal(0) => {
                 let id = self.next_term;
                 self.next_term += 1;
-                self.terms.push(terminal::Term::start(id, cwd, terminal::view::FIRST_SIZE, wake));
+                self.terms.push(terminal::Term::start(
+                    id,
+                    cwd,
+                    terminal::view::FIRST_SIZE,
+                    wake,
+                ));
                 Tab::Terminal(id)
             }
             t => t,
@@ -141,7 +152,9 @@ impl Panel {
     }
 
     pub fn close_tab(&mut self, tab: Tab) {
-        let Some(i) = self.tabs.iter().position(|t| *t == tab) else { return };
+        let Some(i) = self.tabs.iter().position(|t| *t == tab) else {
+            return;
+        };
         self.tabs.remove(i);
         if let Tab::Terminal(id) = tab {
             // Its shell, and what runs in it, ends with the tab.
@@ -152,7 +165,11 @@ impl Panel {
             self.browser = browser::Browser::default();
         }
         if self.active == Some(tab) {
-            self.active = self.tabs.get(i.saturating_sub(1)).or(self.tabs.first()).copied();
+            self.active = self
+                .tabs
+                .get(i.saturating_sub(1))
+                .or(self.tabs.first())
+                .copied();
         }
     }
 
@@ -210,7 +227,10 @@ pub fn toggle_terminal(s: &mut Host, tx: &mut Tx) {
         p.full = false;
         return;
     }
-    let tab = p.terms.last().map_or(Tab::Terminal(0), |t| Tab::Terminal(t.id));
+    let tab = p
+        .terms
+        .last()
+        .map_or(Tab::Terminal(0), |t| Tab::Terminal(t.id));
     let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
     s.panel.show(tab, &cwd, wake.as_ref());
     focus_terminal(s, tx);
@@ -255,17 +275,26 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
                 .radius(8.0)
                 .center()
                 .fill(p.layer3)
-                .child(text(badge.to_string()).font(style(10.5, 600.0)).color(p.text)),
+                .child(
+                    text(badge.to_string())
+                        .font(style(10.5, 600.0))
+                        .color(p.text),
+                ),
         );
     }
     chip = chip
         .child(
-            icon_button(p, format!("close-{}", tab.key()), &icons::X, &words::close_tab(&tab.label()))
-                .size(20.0, 20.0)
-                .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-                    s.panel.close_tab(tab);
-                    tx.instant();
-                }),
+            icon_button(
+                p,
+                format!("close-{}", tab.key()),
+                &icons::X,
+                &words::close_tab(&tab.label()),
+            )
+            .size(20.0, 20.0)
+            .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+                s.panel.close_tab(tab);
+                tx.instant();
+            }),
         )
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
@@ -280,16 +309,27 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
 }
 
 fn head(s: &Host, p: &Pal) -> El {
-    let mut tabs = row().key("panel-tabs").gap(4.0).grow(1.0).min_w(0.0).center_y();
+    let mut tabs = row()
+        .key("panel-tabs")
+        .gap(4.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .center_y();
     for &tab in &s.panel.tabs {
-        let badge = if tab == Tab::Background { s.panel.background.busy() } else { 0 };
+        let badge = if tab == Tab::Background {
+            s.panel.background.busy()
+        } else {
+            0
+        };
         tabs = tabs.child(tab_chip(p, tab, s.panel.active == Some(tab), badge));
     }
     tabs = tabs.child(
-        icon_button(p, "panel-new-tab", &icons::PLUS, words::new_tab()).on_press_tx(|s: &mut Host, tx: &mut Tx| {
-            s.panel.menu = !s.panel.menu;
-            tx.instant();
-        }),
+        icon_button(p, "panel-new-tab", &icons::PLUS, words::new_tab()).on_press_tx(
+            |s: &mut Host, tx: &mut Tx| {
+                s.panel.menu = !s.panel.menu;
+                tx.instant();
+            },
+        ),
     );
     let (full_icon, full_label) = if s.panel.full {
         (&icons::COLLAPSE, words::shrink())
@@ -306,17 +346,21 @@ fn head(s: &Host, p: &Pal) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted)
         .child(tabs)
         .child(
-            icon_button(p, "panel-full", full_icon, full_label).on_press_tx(|s: &mut Host, tx: &mut Tx| {
-                s.panel.full = !s.panel.full;
-                tx.instant();
-            }),
+            icon_button(p, "panel-full", full_icon, full_label).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.panel.full = !s.panel.full;
+                    tx.instant();
+                },
+            ),
         )
         .child(
-            icon_button(p, "panel-close", &icons::X, words::close_panel()).on_press_tx(|s: &mut Host, tx: &mut Tx| {
-                s.panel.open = false;
-                s.panel.full = false;
-                tx.instant();
-            }),
+            icon_button(p, "panel-close", &icons::X, words::close_panel()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.panel.open = false;
+                    s.panel.full = false;
+                    tx.instant();
+                },
+            ),
         )
 }
 
@@ -341,7 +385,12 @@ fn menu(s: &Host, p: &Pal) -> El {
             .center_y()
             .hover(p.hover)
             .child(icon(tab.icon(), 14.0).color(p.muted))
-            .child(text(tab.label()).font(style(13.0, 400.0)).color(p.text).grow(1.0));
+            .child(
+                text(tab.label())
+                    .font(style(13.0, 400.0))
+                    .color(p.text)
+                    .grow(1.0),
+            );
         if open {
             item = item.child(icon(&icons::CHECK, 13.0).color(p.muted));
         }
@@ -379,7 +428,12 @@ fn tiles(p: &Pal) -> El {
                 }),
         );
     }
-    el().key("panel-empty").w_full().grow(1.0).center().px(16.0).child(grid)
+    el().key("panel-empty")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .px(16.0)
+        .child(grid)
 }
 
 /// The panel's left edge, dragged to widen or narrow it; a double press gives it its first width back.
@@ -425,14 +479,23 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         .fill(p.bg_base)
         .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
         .child(head(s, p))
-        .child(el().key("panel-body").w_full().grow(1.0).min_h(0.0).child(body));
+        .child(
+            el().key("panel-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(body),
+        );
     panel = if s.panel.full {
         panel.grow(1.0)
     } else {
         panel.w(width).child(edge())
     };
     if s.panel.menu {
-        panel = panel.child(el().pin(None, Some(HEAD_H - 2.0), Some(8.0), None).child(menu(s, p)));
+        panel = panel.child(
+            el().pin(None, Some(HEAD_H - 2.0), Some(8.0), None)
+                .child(menu(s, p)),
+        );
     }
     panel
 }
@@ -440,7 +503,11 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
 /// The chat header's button that opens and closes the panel.
 pub fn toggle(p: &Pal, open: bool) -> El {
     icon_button(p, "panel-toggle", &icons::PANEL, &words::panel_toggle())
-        .fill(if open { p.layer2 } else { rune::Color::TRANSPARENT })
+        .fill(if open {
+            p.layer2
+        } else {
+            rune::Color::TRANSPARENT
+        })
         .on_press_tx(|s: &mut Host, tx: &mut Tx| {
             s.toggle_panel();
             tx.instant();

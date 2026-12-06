@@ -100,7 +100,15 @@ fn backdrop(s: &Host, p: &Pal) -> Vec<El> {
             .pixels_tint(p.text.alpha(0.07)),
         el().key("home-scrim")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .linear_gradient(PI, [(0.0, clear), (0.16, clear), (0.42, p.bg_base), (1.0, p.bg_base)]),
+            .linear_gradient(
+                PI,
+                [
+                    (0.0, clear),
+                    (0.16, clear),
+                    (0.42, p.bg_base),
+                    (1.0, p.bg_base),
+                ],
+            ),
     ]
 }
 
@@ -120,11 +128,21 @@ fn project_chip(s: &Host, p: &Pal) -> El {
         .center_y()
         .hover(p.hover)
         .child(icon(&icons::FOLDER, 14.0).color(p.muted))
-        .child(text(name.to_owned()).font(style(13.0, 400.0)).color(p.muted))
+        .child(
+            text(name.to_owned())
+                .font(style(13.0, 400.0))
+                .color(p.muted),
+        )
         .on_press_tx(|_s: &mut Host, tx: &mut Tx| sidebar::pick_folder(tx))
 }
 
-fn suggestion(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &str, message: &'static str) -> El {
+fn suggestion(
+    p: &Pal,
+    key: &'static str,
+    glyph: &'static rune::Icon,
+    label: &str,
+    message: &'static str,
+) -> El {
     row()
         .key(key)
         .h(36.0)
@@ -136,7 +154,11 @@ fn suggestion(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &st
         .border(1.0, p.border)
         .hover(p.hover)
         .child(icon(glyph, 14.0).color(p.muted))
-        .child(text(label.to_owned()).font(style(13.0, 400.0)).color(p.text))
+        .child(
+            text(label.to_owned())
+                .font(style(13.0, 400.0))
+                .color(p.text),
+        )
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             s.send(message.to_owned());
             tx.instant();
@@ -146,7 +168,10 @@ fn suggestion(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &st
 pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
     let logo = s.art.as_ref().map(|a| {
         let image = if p.dark { &a.on_dark } else { &a.on_light };
-        el().key("home-logo").size(88.0, 88.0).mb(22.0).pixels(image.pixels())
+        el().key("home-logo")
+            .size(88.0, 88.0)
+            .mb(22.0)
+            .pixels(image.pixels())
     });
     let card = col()
         .key("home-box")
@@ -156,15 +181,34 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
         .fill(p.layer2)
         .border(1.0, p.border_muted)
         .shadow(2.0, 8.0, p.shadow)
-        .child(row().w_full().px(10.0).pt(6.0).pb(2.0).child(project_chip(s, p)))
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .pt(6.0)
+                .pb(2.0)
+                .child(project_chip(s, p)),
+        )
         .child(session_view::composer::composer(s, p));
     let [intro, tests] = words::suggestions();
     let picks = row()
         .key("suggestions")
         .gap(10.0)
         .pt(18.0)
-        .child(suggestion(p, intro.key, &icons::EYE, intro.label, intro.text))
-        .child(suggestion(p, tests.key, &icons::CHECK, tests.label, tests.text));
+        .child(suggestion(
+            p,
+            intro.key,
+            &icons::EYE,
+            intro.label,
+            intro.text,
+        ))
+        .child(suggestion(
+            p,
+            tests.key,
+            &icons::CHECK,
+            tests.label,
+            tests.text,
+        ));
     let (chats, projects) = sidebar::counts(s);
     let content = col()
         .key("home-content")
