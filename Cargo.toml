@@ -39,6 +39,10 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 dirs = "6"
 tempfile = "3"
+# The binary's global allocator. Tokio moves tasks between worker threads, so memory is often freed on a thread other
+# than the one that allocated it; glibc's malloc serialises those frees on an arena lock, mimalloc frees them without
+# one. It builds for every target codezal is released for, Windows included.
+mimalloc = "0.1"
 
 [profile.release]
 lto = "thin"

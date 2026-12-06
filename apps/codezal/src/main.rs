@@ -10,6 +10,10 @@ mod exec;
 mod mcp;
 mod update;
 
+/// Tokio frees much of what one worker allocates on another, which glibc's malloc serialises on an arena lock.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Hidden subcommand that runs the process reaper (see codezal-exec).
 const REAPER_COMMAND: &str = "__reaper";
 
