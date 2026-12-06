@@ -25,12 +25,11 @@ pub fn view(s: &Host, p: &Pal) -> El {
         .pb(10.0)
         .gap(7.0)
         .center_y()
-        .child(
-            el().w(6.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(if c.git == Some(true) { p.success } else { p.faint }),
-        )
+        .child(el().w(6.0).h(6.0).radius(3.0).fill(if c.git == Some(true) {
+            p.success
+        } else {
+            p.faint
+        }))
         .child(
             text(branch)
                 .font(style(14.0, 400.0))
@@ -58,14 +57,26 @@ pub fn view(s: &Host, p: &Pal) -> El {
                     )
             });
             actions = actions
-                .child(action(p, "env-changes", &icons::CHANGES, words::tab_changes(), counts, |s, _| {
-                    show_changes(s)
-                }))
-                .child(action(p, "env-commit", &icons::COMMIT, words::commit_now(), None, |s, tx| {
-                    show_changes(s);
-                    s.panel.changes.composing = true;
-                    tx.focus("commit-message", false);
-                }));
+                .child(action(
+                    p,
+                    "env-changes",
+                    &icons::CHANGES,
+                    words::tab_changes(),
+                    counts,
+                    |s, _| show_changes(s),
+                ))
+                .child(action(
+                    p,
+                    "env-commit",
+                    &icons::COMMIT,
+                    words::commit_now(),
+                    None,
+                    |s, tx| {
+                        show_changes(s);
+                        s.panel.changes.composing = true;
+                        tx.focus("commit-message", false);
+                    },
+                ));
         }
         actions = actions.child(action(
             p,

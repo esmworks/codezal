@@ -43,12 +43,7 @@ struct Window {
 fn provider(s: &Host) -> Option<Option<String>> {
     let (_, c) = choices::current(s)?;
     let model = c.model.as_ref()?;
-    Some(
-        model
-            .current
-            .split_once("::")
-            .map(|(p, _)| p.to_owned()),
-    )
+    Some(model.current.split_once("::").map(|(p, _)| p.to_owned()))
 }
 
 /// Asks for a report when the chat's provider is not the one last asked about, or a turn has ended and the last
@@ -123,13 +118,19 @@ pub fn view(s: &Host, p: &Pal) -> Option<El> {
             list = list.child(line(p, w));
         }
         for w in report.windows.iter().filter(|w| w.exceeded) {
-            if let Some(at) = w.resets_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single()) {
+            if let Some(at) = w
+                .resets_at
+                .and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single())
+            {
                 list = list.child(
-                    text(words::quota_full(window_name(&w.id), &at.format("%d.%m %H:%M").to_string()))
-                        .font(style(13.0, 400.0))
-                        .color(p.danger)
-                        .wrap()
-                        .w_full(),
+                    text(words::quota_full(
+                        window_name(&w.id),
+                        &at.format("%d.%m %H:%M").to_string(),
+                    ))
+                    .font(style(13.0, 400.0))
+                    .color(p.danger)
+                    .wrap()
+                    .w_full(),
                 );
             }
         }

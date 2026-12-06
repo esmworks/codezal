@@ -74,7 +74,11 @@ pub fn month() -> &'static str {
 
 /// A share written the way the language writes it: %18, 18%.
 pub fn percent(n: u32) -> String {
-    if tr() { format!("%{n}") } else { format!("{n}%") }
+    if tr() {
+        format!("%{n}")
+    } else {
+        format!("{n}%")
+    }
 }
 
 /// A limit window that is full, and when it opens again.

@@ -1,7 +1,8 @@
 //! Finding a chat by its title: a box over the window, opened from the sidebar or with ⌘K. Empty, it lists the
-//! latest chats; typed into, the ones whose title holds the words, archived ones too. Enter opens the first.
+//! latest chats; typed into, the ones whose title holds the words, archived ones too. The arrow keys move the
+//! marked chat, and Enter opens it.
 
-use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use session_view::palette::Pal;
 
 use crate::host::Host;
@@ -15,6 +16,8 @@ const SHOWN: usize = 9;
 pub struct State {
     pub open: bool,
     query: TextEdit,
+    /// The listed chat Enter opens, counted from the top.
+    at: usize,
 }
 
 /// A chat the box lists.
@@ -33,6 +36,7 @@ pub fn toggle(s: &mut Host, tx: &mut Tx) {
     s.search.open = true;
     s.search.query = TextEdit::new("");
     s.search.query.focused = true;
+    s.search.at = 0;
     tx.focus("search-input", false);
     tx.instant();
 }
@@ -59,7 +63,10 @@ fn hits(s: &Host, query: &str) -> Vec<Hit> {
         .filter_map(|v| {
             let id = v["sessionId"].as_str()?;
             let cwd = v["cwd"].as_str()?;
-            let title = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty())?;
+            let title = v["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())?;
             if !matches(title, query) {
                 return None;
             }
@@ -76,6 +83,32 @@ fn hits(s: &Host, query: &str) -> Vec<Hit> {
         })
         .take(SHOWN)
         .collect()
+}
+
+/// The mark moved one row down or up among `len` rows, stopping at either end.
+fn step(at: usize, len: usize, down: bool) -> usize {
+    if down {
+        (at + 1).min(len.saturating_sub(1))
+    } else {
+        at.saturating_sub(1)
+    }
+}
+
+/// The arrows move the mark; any other key changes the search, whose first chat is then marked again.
+fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let down = match ev.key {
+        Key::Down => true,
+        Key::Up => false,
+        Key::Enter | Key::Escape | Key::Left | Key::Right => return false,
+        _ => {
+            s.search.at = 0;
+            return false;
+        }
+    };
+    let len = hits(s, s.search.query.text.trim()).len();
+    s.search.at = step(s.search.at, len, down);
+    tx.instant();
+    true
 }
 
 fn open(s: &mut Host, id: &str, cwd: &str, tx: &mut Tx) {
@@ -113,8 +146,9 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
                 .on_edit(|s: &mut Host| &mut s.search.query)
                 .on_escape(close)
                 .on_submit(|s: &mut Host, tx: &mut Tx| {
-                    let first = hits(s, s.search.query.text.trim()).into_iter().next();
-                    match first {
+                    let at = s.search.at;
+                    let marked = hits(s, s.search.query.text.trim()).into_iter().nth(at);
+                    match marked {
                         Some(h) => open(s, &h.id, &h.cwd, tx),
                         None => close(s, tx),
                     }
@@ -143,8 +177,9 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
                 .py(8.0),
         );
     }
+    let at = s.search.at.min(found.len().saturating_sub(1));
     for (i, h) in found.into_iter().enumerate() {
-        list = list.child(hit_row(s, p, h, i == 0 && !query.is_empty()));
+        list = list.child(hit_row(p, h, i == at));
     }
     let panel = col()
         .key("search")
@@ -156,7 +191,8 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
         .clip_rounded(12.0)
         .child(input)
         .child(el().w_full().h(1.0).fill(p.border_muted))
-        .child(list);
+        .child(list)
+        .on_key_preview(key);
     // A press anywhere else closes it; the box sits a little above the middle, where the eye already is.
     let scrim = el()
         .key("search-scrim")
@@ -171,8 +207,7 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
     vec![scrim, place]
 }
 
-fn hit_row(s: &Host, p: &Pal, h: Hit, first: bool) -> El {
-    let current = s.session.as_deref() == Some(h.id.as_str());
+fn hit_row(p: &Pal, h: Hit, marked: bool) -> El {
     let folder = crate::sidebar::folder_of(&h.cwd).to_owned();
     let (id, cwd) = (h.id.clone(), h.cwd.clone());
     let mut item = row()
@@ -200,14 +235,12 @@ fn hit_row(s: &Host, p: &Pal, h: Hit, first: bool) -> El {
                 .min_w(0.0),
         )
         .child(el().grow(1.0))
-        .children(h.age.map(|a| {
-            text(words::ago(a))
-                .font(style(12.0, 400.0))
-                .color(p.faint)
-        }))
+        .children(
+            h.age
+                .map(|a| text(words::ago(a)).font(style(12.0, 400.0)).color(p.faint)),
+        )
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| open(s, &id, &cwd, tx));
-    // Enter opens the first one, so it is marked while there is a search.
-    if first || current {
+    if marked {
         item = item.fill(p.hover);
     }
     item
@@ -215,7 +248,16 @@ fn hit_row(s: &Host, p: &Pal, h: Hit, first: bool) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{matches, step};
+
+    #[test]
+    fn the_mark_stops_at_either_end() {
+        assert_eq!(step(0, 3, true), 1);
+        assert_eq!(step(2, 3, true), 2);
+        assert_eq!(step(0, 3, false), 0);
+        assert_eq!(step(2, 3, false), 1);
+        assert_eq!(step(0, 0, true), 0);
+    }
 
     #[test]
     fn every_word_must_be_in_the_title() {

@@ -315,7 +315,9 @@ impl Host {
             Incoming::Settings(answer) => crate::settings::take(self, answer),
             Incoming::Prepared { cwd, result } => crate::choices::prepared(self, cwd, result),
             Incoming::Models(result) => crate::models::listed(self, result),
-            Incoming::Quota { provider, result } => crate::cards::quota::taken(self, provider, result),
+            Incoming::Quota { provider, result } => {
+                crate::cards::quota::taken(self, provider, result)
+            }
             Incoming::Configured {
                 session,
                 config,

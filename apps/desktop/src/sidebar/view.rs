@@ -306,7 +306,13 @@ fn landing_line(p: &Pal) -> El {
 }
 
 /// A row at the top of the sidebar: an action with its icon and, when it has one, its shortcut.
-fn action_row(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, keys: Option<&str>) -> El {
+fn action_row(
+    p: &Pal,
+    key: &str,
+    glyph: &'static rune::Icon,
+    label: &str,
+    keys: Option<&str>,
+) -> El {
     row()
         .key(key.to_owned())
         .w_full()
@@ -323,28 +329,41 @@ fn action_row(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, keys:
                 .color(p.text)
                 .grow(1.0),
         )
-        .children(keys.map(|k| {
-            text(k.to_owned())
-                .font(style(11.0, 400.0))
-                .color(p.faint)
-        }))
+        .children(keys.map(|k| text(k.to_owned()).font(style(11.0, 400.0)).color(p.faint)))
 }
 
 fn new_row(s: &Host, p: &Pal) -> El {
-    let mut new = action_row(p, "new-session", &icons::PLUS, words::new_chat(), Some("⌘N")).on_press_tx(
-        |s: &mut Host, tx: &mut Tx| {
-            s.new_session();
-            tx.focus("composer", false);
-            tx.instant();
-        },
-    );
+    let mut new = action_row(
+        p,
+        "new-session",
+        &icons::PLUS,
+        words::new_chat(),
+        Some("⌘N"),
+    )
+    .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+        s.new_session();
+        tx.focus("composer", false);
+        tx.instant();
+    });
     if s.on_home() {
         new = new.fill(p.layer1).shadow(1.0, 2.0, p.shadow);
     }
-    let add = action_row(p, "add-folder", &icons::FOLDER_PLUS, words::add_project(), Some("⌘O"))
-        .on_press_tx(|_s: &mut Host, tx: &mut Tx| super::pick_folder(tx));
-    let search = action_row(p, "search-chats", &icons::SEARCH, words::search(), Some("⌘K"))
-        .on_press_tx(crate::search::toggle);
+    let add = action_row(
+        p,
+        "add-folder",
+        &icons::FOLDER_PLUS,
+        words::add_project(),
+        Some("⌘O"),
+    )
+    .on_press_tx(|_s: &mut Host, tx: &mut Tx| super::pick_folder(tx));
+    let search = action_row(
+        p,
+        "search-chats",
+        &icons::SEARCH,
+        words::search(),
+        Some("⌘K"),
+    )
+    .on_press_tx(crate::search::toggle);
     col().w_full().gap(2.0).child(new).child(add).child(search)
 }
 

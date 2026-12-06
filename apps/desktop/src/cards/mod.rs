@@ -98,9 +98,7 @@ fn card(
 }
 
 fn title(p: &Pal, said: &str) -> El {
-    text(said.to_owned())
-        .font(style(14.0, 600.0))
-        .color(p.text)
+    text(said.to_owned()).font(style(14.0, 600.0)).color(p.text)
 }
 
 /// The line between a card's title and what it holds.
