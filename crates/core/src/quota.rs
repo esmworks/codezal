@@ -85,8 +85,9 @@ pub async fn quota(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         .json()
         .await
         .map_err(|_| RpcError::internal(format!("`{id}` sent a limit report that is not JSON")))?;
-    let windows = (report.read)(&body)
-        .ok_or_else(|| RpcError::internal(format!("`{id}` sent a limit report of an unknown shape")))?;
+    let windows = (report.read)(&body).ok_or_else(|| {
+        RpcError::internal(format!("`{id}` sent a limit report of an unknown shape"))
+    })?;
     let windows: Vec<Value> = windows
         .iter()
         .map(|w| {
@@ -115,28 +116,32 @@ fn report_url(base: &str, path: &str) -> Option<Url> {
 /// is full whatever its percent says.
 fn opencode_go(body: &Value) -> Option<Vec<Window>> {
     let usage = body.get("usage")?.as_object()?;
-    let windows: Vec<Window> = [("rolling", "fiveHour"), ("weekly", "weekly"), ("monthly", "monthly")]
-        .into_iter()
-        .filter_map(|(name, id)| {
-            let w = usage.get(name)?;
-            let status = w.get("status").and_then(Value::as_str);
-            let percent = w.get("percent").and_then(number);
-            if status.is_none() && percent.is_none() {
-                return None;
-            }
-            let exceeded = status == Some("rate-limited");
-            Some(Window {
-                id,
-                percent: if exceeded {
-                    100.0
-                } else {
-                    percent.unwrap_or(0.0).clamp(0.0, 100.0)
-                },
-                resets_at: w.get("resetsAt").and_then(epoch_ms),
-                exceeded,
-            })
+    let windows: Vec<Window> = [
+        ("rolling", "fiveHour"),
+        ("weekly", "weekly"),
+        ("monthly", "monthly"),
+    ]
+    .into_iter()
+    .filter_map(|(name, id)| {
+        let w = usage.get(name)?;
+        let status = w.get("status").and_then(Value::as_str);
+        let percent = w.get("percent").and_then(number);
+        if status.is_none() && percent.is_none() {
+            return None;
+        }
+        let exceeded = status == Some("rate-limited");
+        Some(Window {
+            id,
+            percent: if exceeded {
+                100.0
+            } else {
+                percent.unwrap_or(0.0).clamp(0.0, 100.0)
+            },
+            resets_at: w.get("resetsAt").and_then(epoch_ms),
+            exceeded,
         })
-        .collect();
+    })
+    .collect();
     (!windows.is_empty()).then_some(windows)
 }
 
@@ -153,7 +158,11 @@ fn number(v: &Value) -> Option<f64> {
 /// A moment as epoch milliseconds, from milliseconds, seconds or an RFC 3339 time.
 fn epoch_ms(v: &Value) -> Option<i64> {
     if let Some(n) = number(v) {
-        return Some(if n < 1e12 { (n * 1000.0).round() } else { n.round() } as i64);
+        return Some(if n < 1e12 {
+            (n * 1000.0).round()
+        } else {
+            n.round()
+        } as i64);
     }
     let s = v.as_str()?;
     chrono::DateTime::parse_from_rfc3339(s)
@@ -176,9 +185,24 @@ mod tests {
         assert_eq!(
             w,
             vec![
-                Window { id: "fiveHour", percent: 0.0, resets_at: Some(1_765_000_000_000), exceeded: false },
-                Window { id: "weekly", percent: 5.4, resets_at: Some(1_796_688_000_000), exceeded: false },
-                Window { id: "monthly", percent: 100.0, resets_at: Some(1_765_000_000_123), exceeded: true },
+                Window {
+                    id: "fiveHour",
+                    percent: 0.0,
+                    resets_at: Some(1_765_000_000_000),
+                    exceeded: false
+                },
+                Window {
+                    id: "weekly",
+                    percent: 5.4,
+                    resets_at: Some(1_796_688_000_000),
+                    exceeded: false
+                },
+                Window {
+                    id: "monthly",
+                    percent: 100.0,
+                    resets_at: Some(1_765_000_000_123),
+                    exceeded: true
+                },
             ]
         );
     }
@@ -190,13 +214,22 @@ mod tests {
         let odd = json!({"usage": {"rolling": {"percent": 140}, "weekly": {"note": "x"}}});
         assert_eq!(
             opencode_go(&odd).unwrap(),
-            vec![Window { id: "fiveHour", percent: 100.0, resets_at: None, exceeded: false }]
+            vec![Window {
+                id: "fiveHour",
+                percent: 100.0,
+                resets_at: None,
+                exceeded: false
+            }]
         );
     }
 
     #[test]
     fn the_report_is_asked_of_the_providers_own_host() {
-        let u = report_url("https://opencode.ai/inference/go/openai/v1?x=1", "/zen/go/v1/usage").unwrap();
+        let u = report_url(
+            "https://opencode.ai/inference/go/openai/v1?x=1",
+            "/zen/go/v1/usage",
+        )
+        .unwrap();
         assert_eq!(u.as_str(), "https://opencode.ai/zen/go/v1/usage");
         let local = report_url("http://127.0.0.1:4000/v1", "/zen/go/v1/usage").unwrap();
         assert_eq!(local.as_str(), "http://127.0.0.1:4000/zen/go/v1/usage");

@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use crate::{auth, qualify, Engine};
 
 use codezal_protocol::method::{
-    MODELS, PROVIDERS_LOGIN as LOGIN, QUOTA, PROVIDERS_LOGOUT as LOGOUT, PROVIDERS_REACHABLE as PROVIDERS,
+    MODELS, PROVIDERS_LOGIN as LOGIN, PROVIDERS_LOGOUT as LOGOUT, PROVIDERS_REACHABLE as PROVIDERS,
+    QUOTA,
 };
 
 /// Answers one of the methods above; `None` for any other method.
