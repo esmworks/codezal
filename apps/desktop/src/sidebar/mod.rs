@@ -42,6 +42,8 @@ pub enum Confirm {
 pub struct Sidebar {
     pub saved: Saved,
     path: Option<PathBuf>,
+    /// Chats archived by the window before the agent kept archive marks, handed to the agent with the first list.
+    handover: Vec<String>,
     /// The groups whose whole list of chats shows, not only their newest few.
     pub expanded: HashSet<String>,
     /// The chat being renamed in place, and what is typed.
@@ -62,8 +64,10 @@ pub struct Sidebar {
 impl Sidebar {
     pub fn load() -> Sidebar {
         let path = saved::path();
+        let saved = Saved::load(path.as_deref());
         Sidebar {
-            saved: Saved::load(path.as_deref()),
+            handover: saved.archived.clone(),
+            saved,
             path,
             expanded: HashSet::new(),
             renaming: None,
@@ -133,17 +137,47 @@ pub fn pick_folder(tx: &mut Tx) {
     );
 }
 
-/// The sidebar's side of a new list of chats: forget pins and archive marks of chats that are gone.
+/// The sidebar's side of a new list of chats: take the archive marks the agent lists, hand it the ones kept here
+/// before it kept them, and forget pins of chats that are gone.
 pub fn listed(s: &mut Host) {
+    let handover = std::mem::take(&mut s.sidebar.handover);
+    let to_hand: Vec<String> = s
+        .sessions
+        .iter()
+        .filter(|v| !is_archived(v))
+        .filter_map(|v| v["sessionId"].as_str())
+        .filter(|id| handover.iter().any(|h| h == id))
+        .map(str::to_owned)
+        .collect();
+    if !to_hand.is_empty() {
+        set_archived(s, &to_hand, true);
+    }
+    s.sidebar.saved.archived = s
+        .sessions
+        .iter()
+        .filter(|v| is_archived(v))
+        .filter_map(|v| v["sessionId"].as_str().map(str::to_owned))
+        .collect();
     let ids: Vec<&str> = s
         .sessions
         .iter()
         .filter_map(|v| v["sessionId"].as_str())
         .collect();
-    if s.sidebar.saved.prune(&ids) {
+    if s.sidebar.saved.prune(&ids) || !handover.is_empty() {
         s.sidebar.save();
     }
     s.sidebar.marks.retain(|m| ids.contains(&m.as_str()));
+}
+
+/// Whether the agent lists this chat as archived.
+fn is_archived(v: &serde_json::Value) -> bool {
+    v.pointer("/_meta/codezal/archived") == Some(&serde_json::Value::Bool(true))
+}
+
+/// Marks a listed chat as the agent will list it once it has archived it or taken it out, so the list shows it
+/// at once.
+fn mark_archived(v: &mut serde_json::Value, on: bool) {
+    v["_meta"]["codezal"]["archived"] = on.into();
 }
 
 fn new_chat_in(s: &mut Host, path: &str, tx: &mut Tx) {
@@ -159,9 +193,21 @@ fn set_pinned(s: &mut Host, ids: &[String], on: bool) {
     s.sidebar.save();
 }
 
+/// Puts chats in the archive or takes them out, in the agent, which keeps the marks; shown here at once.
 fn set_archived(s: &mut Host, ids: &[String], on: bool) {
     for id in ids {
         s.sidebar.saved.set_archived(id, on);
+        if let Some(v) = s
+            .sessions
+            .iter_mut()
+            .find(|v| v["sessionId"].as_str() == Some(id.as_str()))
+        {
+            mark_archived(v, on);
+        }
+        s.ask(Ask::Archive {
+            session: id.clone(),
+            archived: on,
+        });
     }
     s.sidebar.save();
 }
@@ -236,9 +282,7 @@ fn remove_folder(s: &mut Host, path: &str) {
         .filter(|v| v["cwd"].as_str().map(project_of) == Some(path))
         .filter_map(|v| v["sessionId"].as_str().map(str::to_owned))
         .collect();
-    for id in &ids {
-        s.sidebar.saved.set_archived(id, true);
-    }
+    set_archived(s, &ids, true);
     s.sidebar.saved.folders.retain(|f| f != path);
     s.sidebar.saved.set_closed(path, false);
     s.sidebar.save();

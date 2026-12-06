@@ -64,6 +64,8 @@ pub struct Host {
     pub settled: bool,
     /// A stored session asked for by id, opened in its own folder once the session list arrives.
     pub wanted: Option<String>,
+    /// A list of the sessions was asked for because the open one was not in the last.
+    relisting: bool,
 }
 
 impl Host {
@@ -94,6 +96,7 @@ impl Host {
             questions: HashMap::new(),
             settled: false,
             wanted: None,
+            relisting: false,
         }
     }
 
@@ -217,6 +220,16 @@ impl Host {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
                     self.panel.background.note(&n.session_id, &n.update);
+                    // A new chat is kept, and listed, from its first message on, which the list asked for when
+                    // it opened may have come too early to hold; its turn's news says it is there by now.
+                    let listed = self
+                        .sessions
+                        .iter()
+                        .any(|v| v["sessionId"].as_str() == Some(n.session_id.as_str()));
+                    if !listed && !self.relisting {
+                        self.relisting = true;
+                        self.ask(Ask::List);
+                    }
                 }
             }
             Incoming::Woken { session } => {
@@ -274,6 +287,7 @@ impl Host {
                 updates,
             } => self.panel.background.history_in(&session, &call, updates),
             Incoming::Sessions(list) => {
+                self.relisting = false;
                 if let Some(id) = self.wanted.take() {
                     let cwd = list
                         .iter()

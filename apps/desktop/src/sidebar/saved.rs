@@ -1,6 +1,7 @@
 //! What the sidebar keeps between runs and the agent has no place for: the order of the project folders and the
-//! ones added by hand, the pinned and archived chats, the folded groups and the column's width. It lives beside
-//! codezal's own files, in `desktop.json` of codezal's home, so an isolated home isolates it too.
+//! ones added by hand, the pinned chats, the folded groups and the column's width. It lives beside codezal's own
+//! files, in `desktop.json` of codezal's home, so an isolated home isolates it too. Which chats are archived is the
+//! agent's to keep, so the terminal UI and the window agree on it; `archived` holds what the agent's list says.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,9 @@ pub struct Saved {
     /// Project folders in the order the list shows them; a folder added by hand is here before its first chat.
     pub folders: Vec<String>,
     pub pinned: Vec<String>,
+    /// The archived chats as the agent last listed them. Read from a file written before the agent kept them, to
+    /// hand those over to it once, and never written again.
+    #[serde(skip_serializing)]
     pub archived: Vec<String>,
     /// The groups folded shut, by key: a folder's path, or one of the section keys.
     pub closed: Vec<String>,
@@ -124,6 +128,12 @@ mod tests {
         s.width = Some(300.0);
         s.store(Some(&path)).unwrap();
         assert_eq!(Saved::load(Some(&path)), s);
+        // Archive marks are the agent's: an older file's are read, to be handed over, and not written back.
+        std::fs::write(&path, r#"{"archived":["x"]}"#).unwrap();
+        let old = Saved::load(Some(&path));
+        assert_eq!(old.archived, ["x"]);
+        old.store(Some(&path)).unwrap();
+        assert!(Saved::load(Some(&path)).archived.is_empty());
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Saved::load(Some(&path)), Saved::default());
         std::fs::remove_dir_all(&dir).unwrap();

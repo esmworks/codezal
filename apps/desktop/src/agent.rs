@@ -65,6 +65,11 @@ pub enum Ask {
     Delete {
         session: String,
     },
+    /// Puts a stored chat in the archive, or takes it back out.
+    Archive {
+        session: String,
+        archived: bool,
+    },
     /// The work of the subagent whose own session is `sub`, run by `call`.
     History {
         session: String,
@@ -361,6 +366,18 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
         Ask::Delete { session } => {
             match client
                 .request(method::SESSION_DELETE, json!({ "sessionId": session }))
+                .await
+            {
+                Ok(_) => Incoming::Changed,
+                Err(e) => Incoming::Refused(e.message),
+            }
+        }
+        Ask::Archive { session, archived } => {
+            match client
+                .request(
+                    method::SESSION_ARCHIVE,
+                    json!({ "sessionId": session, "archived": archived }),
+                )
                 .await
             {
                 Ok(_) => Incoming::Changed,
