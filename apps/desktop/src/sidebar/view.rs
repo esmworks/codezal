@@ -305,72 +305,47 @@ fn landing_line(p: &Pal) -> El {
         .fill(p.accent)
 }
 
-fn new_row(s: &Host, p: &Pal) -> El {
-    let mut new = row()
-        .key("new-session")
-        .grow(1.0)
+/// A row at the top of the sidebar: an action with its icon and, when it has one, its shortcut.
+fn action_row(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, keys: Option<&str>) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
         .h(32.0)
         .px(10.0)
         .gap(9.0)
         .radius(7.0)
         .center_y()
         .hover(p.hover)
-        .child(icon(&icons::PLUS, 14.0).color(p.muted))
+        .child(icon(glyph, 14.0).color(p.muted))
         .child(
-            text(words::new_chat().to_owned())
+            text(label.to_owned())
                 .font(style(13.0, 400.0))
                 .color(p.text)
                 .grow(1.0),
         )
-        .child(
-            text("⌘N".to_owned())
+        .children(keys.map(|k| {
+            text(k.to_owned())
                 .font(style(11.0, 400.0))
-                .color(p.faint),
-        )
-        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                .color(p.faint)
+        }))
+}
+
+fn new_row(s: &Host, p: &Pal) -> El {
+    let mut new = action_row(p, "new-session", &icons::PLUS, words::new_chat(), Some("⌘N")).on_press_tx(
+        |s: &mut Host, tx: &mut Tx| {
             s.new_session();
             tx.focus("composer", false);
             tx.instant();
-        });
+        },
+    );
     if s.on_home() {
         new = new.fill(p.layer1).shadow(1.0, 2.0, p.shadow);
     }
-    let add = el()
-        .key("add-folder")
-        .size(32.0, 32.0)
-        .radius(7.0)
-        .center()
-        .hover(p.hover)
-        .label(words::add_folder())
-        .child(icon(&icons::FOLDER_PLUS, 15.0).color(p.muted))
+    let add = action_row(p, "add-folder", &icons::FOLDER_PLUS, words::add_project(), None)
         .on_press_tx(|_s: &mut Host, tx: &mut Tx| super::pick_folder(tx));
-    let search = row()
-        .key("search-chats")
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(9.0)
-        .radius(7.0)
-        .center_y()
-        .hover(p.hover)
-        .child(icon(&icons::SEARCH, 14.0).color(p.muted))
-        .child(
-            text(words::search().to_owned())
-                .font(style(13.0, 400.0))
-                .color(p.text)
-                .grow(1.0),
-        )
-        .child(
-            text("⌘K".to_owned())
-                .font(style(11.0, 400.0))
-                .color(p.faint),
-        )
+    let search = action_row(p, "search-chats", &icons::SEARCH, words::search(), Some("⌘K"))
         .on_press_tx(crate::search::toggle);
-    col()
-        .w_full()
-        .gap(2.0)
-        .child(row().w_full().gap(4.0).child(new).child(add))
-        .child(search)
+    col().w_full().gap(2.0).child(new).child(add).child(search)
 }
 
 /// The column's right edge, dragged to widen or narrow it; a double press gives it its first width back.

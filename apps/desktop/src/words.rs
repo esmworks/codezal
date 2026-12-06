@@ -13,8 +13,8 @@ pub fn new_chat() -> &'static str {
     pick("Yeni", "New")
 }
 
-pub fn add_folder() -> &'static str {
-    pick("Klasör ekle", "Add folder")
+pub fn add_project() -> &'static str {
+    pick("Proje ekle", "Add project")
 }
 
 pub fn show_more(n: usize) -> String {
