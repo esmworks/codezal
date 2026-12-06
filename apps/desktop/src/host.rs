@@ -259,9 +259,12 @@ impl Host {
                 // The turn may have changed the folder's files.
                 self.refresh_changes();
             }
-            Incoming::Changed => self.ask(Ask::List),
+            Incoming::Changed => {
+                self.sidebar.error = None;
+                self.ask(Ask::List);
+            }
             Incoming::Refused(why) => {
-                self.status = Some(why);
+                self.sidebar.error = Some(why);
                 self.ask(Ask::List);
             }
             Incoming::Jobs { session, result } => self.panel.background.jobs_in(&session, result),

@@ -192,6 +192,52 @@ pub fn landing(mids: &[f32], from: usize, y: f32) -> usize {
         .count()
 }
 
+/// The picks after a ⌘ (`range` false) or ⇧ (`range` true) press on chat `id`, and the chat the next ⇧ press counts
+/// from. Only chats `shown` take part, so nothing folded away or out of view is ever acted on. ⌘ picks or lets go of
+/// one chat, and a first one keeps the open chat picked with it, as a list's selection would; ⇧ picks the run from
+/// the last chat picked, or else the open one, to `id`.
+pub fn pick(
+    marks: &[String],
+    anchor: Option<&str>,
+    open: Option<&str>,
+    shown: &[String],
+    id: &str,
+    range: bool,
+) -> (Vec<String>, Option<String>) {
+    let on_screen = |x: &str| shown.iter().any(|s| s == x);
+    let mut out: Vec<String> = marks.iter().filter(|m| on_screen(m)).cloned().collect();
+    if range {
+        let from = anchor
+            .filter(|a| on_screen(a))
+            .or(open.filter(|o| on_screen(o)))
+            .unwrap_or(id);
+        let at = |x: &str| shown.iter().position(|s| s == x);
+        match (at(from), at(id)) {
+            (Some(a), Some(b)) => {
+                for x in &shown[a.min(b)..=a.max(b)] {
+                    if !out.contains(x) {
+                        out.push(x.clone());
+                    }
+                }
+            }
+            _ if !out.iter().any(|m| m == id) => out.push(id.to_owned()),
+            _ => {}
+        }
+        return (out, anchor.map(str::to_owned).or(Some(from.to_owned())));
+    }
+    if out.iter().any(|m| m == id) {
+        out.retain(|m| m != id);
+    } else {
+        if out.is_empty()
+            && let Some(open) = open.filter(|o| *o != id && on_screen(o))
+        {
+            out.push(open.to_owned());
+        }
+        out.push(id.to_owned());
+    }
+    (out, Some(id.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -339,5 +385,41 @@ mod tests {
         assert_eq!(super::landing(&mids, 0, 100.0), 2);
         assert_eq!(super::landing(&mids, 2, 0.0), 0);
         assert_eq!(super::landing(&mids, 1, 50.0), 1);
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_first_cmd_press_keeps_the_open_chat_only_when_it_is_shown() {
+        let shown = ids(&["a", "b", "c"]);
+        let (m, _) = super::pick(&[], None, Some("a"), &shown, "c", false);
+        assert_eq!(m, ["a", "c"]);
+        // The open chat is folded away: it is not picked with the other.
+        let (m, _) = super::pick(&[], None, Some("x"), &shown, "c", false);
+        assert_eq!(m, ["c"]);
+        // A second ⌘ press on a picked chat lets it go.
+        let (m, _) = super::pick(&ids(&["a", "c"]), Some("c"), None, &shown, "c", false);
+        assert_eq!(m, ["a"]);
+    }
+
+    #[test]
+    fn picks_no_longer_shown_are_dropped() {
+        let shown = ids(&["b", "c"]);
+        let (m, _) = super::pick(&ids(&["a", "b"]), Some("b"), None, &shown, "c", false);
+        assert_eq!(m, ["b", "c"]);
+    }
+
+    #[test]
+    fn a_shift_press_picks_only_the_shown_run() {
+        // The archive shows its newest few; the rest are not in `shown`, so a run cannot reach them.
+        let shown = ids(&["a", "b", "c", "d"]);
+        let (m, anchor) = super::pick(&[], Some("b"), None, &shown, "d", true);
+        assert_eq!(m, ["b", "c", "d"]);
+        assert_eq!(anchor.as_deref(), Some("b"));
+        // With no anchor on screen it counts from the open chat.
+        let (m, _) = super::pick(&[], Some("gone"), Some("c"), &shown, "a", true);
+        assert_eq!(m, ["a", "b", "c"]);
     }
 }

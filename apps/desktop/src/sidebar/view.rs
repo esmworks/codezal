@@ -468,7 +468,7 @@ pub fn view(s: &Host, p: &Pal) -> El {
             }),
         );
         if open {
-            rows(s, p, &mut items, "__archive", &list.archived, true);
+            rows(s, p, &mut items, super::ARCHIVE, &list.archived, true);
         }
     }
     let mut column = col()
@@ -499,6 +499,14 @@ pub fn view(s: &Host, p: &Pal) -> El {
                     }
                 }),
         );
+    if let Some(e) = &s.sidebar.error {
+        column = column.child(
+            text(e.clone())
+                .font(style(12.0, 400.0))
+                .color(p.danger)
+                .px(10.0),
+        );
+    }
     if let Some(status) = &s.status {
         column = column.child(
             text(status.clone())

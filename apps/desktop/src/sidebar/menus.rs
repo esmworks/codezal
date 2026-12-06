@@ -14,7 +14,8 @@ fn item(id: &str, title: &str, symbol: &str) -> PopupItem {
 
 /// A chat's menu, or the picked chats' when it is one of several picked.
 pub fn chat(s: &mut Host, id: String, title: String, at: PopupAnchor, tx: &mut Tx) {
-    if s.sidebar.marks.len() > 1 && s.sidebar.marks.contains(&id) {
+    let marks = super::shown_marks(s);
+    if marks.len() > 1 && marks.contains(&id) {
         return picked(s, at, tx);
     }
     s.sidebar.marks.clear();
@@ -63,7 +64,7 @@ fn picked(s: &mut Host, at: PopupAnchor, tx: &mut Tx) {
         .separator()
         .item(item("delete", &words::delete_chats(n), "trash"));
     tx.popup_menu(menu, at, |s: &mut Host, picked, tx: &mut Tx| {
-        let ids = s.sidebar.marks.clone();
+        let ids = super::shown_marks(s).to_vec();
         match picked {
             Some("pin") => super::set_pinned(s, &ids, true),
             Some("archive") => super::set_archived(s, &ids, true),

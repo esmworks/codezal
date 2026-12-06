@@ -26,8 +26,9 @@ pub const WIDTH: f32 = 290.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 440.0;
 
-/// Section keys for folding, apart from any folder's path.
+/// Section keys for folding and showing more, apart from any folder's path.
 const PINNED: &str = "__pinned";
+const ARCHIVE: &str = "__archive";
 
 /// A change that loses something, waiting for the person to say yes.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +48,8 @@ pub struct Sidebar {
     pub renaming: Option<String>,
     pub rename_edit: TextEdit,
     pub confirm: Option<Confirm>,
+    /// Why the last rename or delete failed, until the next one goes through.
+    pub error: Option<String>,
     /// Chats picked with ⌘ or ⇧, and the one a ⇧ press counts from.
     pub marks: Vec<String>,
     pub anchor: Option<String>,
@@ -66,6 +69,7 @@ impl Sidebar {
             renaming: None,
             rename_edit: TextEdit::new(""),
             confirm: None,
+            error: None,
             marks: Vec::new(),
             anchor: None,
             drag: None,
@@ -285,7 +289,12 @@ fn shown_ids(s: &Host) -> Vec<String> {
         }
     }
     if saved.archive_open {
-        ids.extend(list.archived.iter().map(|r| r.id.to_owned()));
+        let expanded = s.sidebar.expanded.contains(ARCHIVE);
+        ids.extend(
+            list::visible(&list.archived, expanded, open)
+                .iter()
+                .map(|r| r.id.to_owned()),
+        );
     }
     ids
 }
@@ -294,44 +303,18 @@ fn shown_ids(s: &Host) -> Vec<String> {
 /// picked; a plain press lets every pick go and opens it.
 fn press_chat(s: &mut Host, id: &str, cwd: &str, mods: rune::Mods) {
     if mods.cmd || mods.shift {
-        let marks = &mut s.sidebar.marks;
-        if mods.shift {
-            let from = s
-                .sidebar
-                .anchor
-                .clone()
-                .or_else(|| s.session.clone())
-                .unwrap_or_else(|| id.to_owned());
-            let ids = shown_ids(s);
-            let (a, b) = (
-                ids.iter().position(|x| *x == from),
-                ids.iter().position(|x| x == id),
-            );
-            let marks = &mut s.sidebar.marks;
-            if let (Some(a), Some(b)) = (a, b) {
-                for x in &ids[a.min(b)..=a.max(b)] {
-                    if !marks.contains(x) {
-                        marks.push(x.clone());
-                    }
-                }
-            } else if !marks.iter().any(|m| m == id) {
-                marks.push(id.to_owned());
-            }
-            return;
-        }
-        if marks.iter().any(|m| m == id) {
-            marks.retain(|m| m != id);
-        } else {
-            // A first ⌘ press keeps the open chat picked with it, as a list's selection would.
-            if marks.is_empty()
-                && let Some(open) = s.session.clone()
-                && open != id
-            {
-                marks.push(open);
-            }
-            marks.push(id.to_owned());
-        }
-        s.sidebar.anchor = Some(id.to_owned());
+        let shown = shown_ids(s);
+        let sb = &mut s.sidebar;
+        let (marks, anchor) = list::pick(
+            &sb.marks,
+            sb.anchor.as_deref(),
+            s.session.as_deref(),
+            &shown,
+            id,
+            mods.shift,
+        );
+        sb.marks = marks;
+        sb.anchor = anchor;
         return;
     }
     s.sidebar.marks.clear();
@@ -340,6 +323,13 @@ fn press_chat(s: &mut Host, id: &str, cwd: &str, mods: rune::Mods) {
         // Opened in its own folder: the agent runs its tools there.
         s.open_session(id, cwd);
     }
+}
+
+/// The picks still on screen: a chat folded away or shown no more since it was picked is not acted on.
+fn shown_marks(s: &mut Host) -> &[String] {
+    let shown = shown_ids(s);
+    s.sidebar.marks.retain(|m| shown.contains(m));
+    &s.sidebar.marks
 }
 
 /// Opens a terminal in the panel, in this folder.
