@@ -385,3 +385,31 @@ pub fn browser_unavailable() -> &'static str {
         "A page can only be shown in an open window.",
     )
 }
+
+pub fn preview() -> &'static str {
+    pick("Önizleme", "Preview")
+}
+
+pub fn source() -> &'static str {
+    pick("Kaynak", "Source")
+}
+
+pub fn commit() -> &'static str {
+    "Commit"
+}
+
+pub fn commit_now() -> &'static str {
+    pick("Commit at", "Commit")
+}
+
+pub fn committing() -> &'static str {
+    pick("Commit atılıyor…", "Committing…")
+}
+
+pub fn commit_message() -> &'static str {
+    pick("Commit mesajı", "Commit message")
+}
+
+pub fn committed(id: &str, message: &str) -> String {
+    if tr() { format!("Commit atıldı: {id} {message}") } else { format!("Committed {id} {message}") }
+}

@@ -2,7 +2,7 @@
 //! with a way to put one file or everything back.
 
 use opencode_code_view::{DiffDocState, DiffViewer};
-use rune::{El, TextStyle, Tx, Waker, col, el, icon, row, text};
+use rune::{El, TextEdit, TextStyle, Tx, Waker, col, el, icon, row, text, text_input};
 use rune_kit::diff::{FileDiff, FileStatus};
 use session_view::palette::Pal;
 
@@ -23,6 +23,12 @@ pub struct Changes {
     /// The file (or, empty, every file) whose putting back waits for a second press.
     pub confirm: Option<String>,
     pub error: Option<String>,
+    /// The commit box is open, and what is typed in it.
+    pub composing: bool,
+    pub message: TextEdit,
+    committing: Option<Pending<Result<String, String>>>,
+    /// The last commit made here: its id and message.
+    pub committed: Option<(String, String)>,
 }
 
 impl Default for Changes {
@@ -36,6 +42,10 @@ impl Default for Changes {
             doc: DiffDocState::new(Vec::new()),
             confirm: None,
             error: None,
+            composing: false,
+            message: TextEdit::new(""),
+            committing: None,
+            committed: None,
         }
     }
 }
@@ -55,12 +65,27 @@ impl Changes {
     }
 
     pub fn busy(&self) -> bool {
-        self.scanning.is_some() || self.discarding.is_some()
+        self.scanning.is_some() || self.discarding.is_some() || self.committing.is_some()
     }
 
     /// Takes in what the threads found; true when anything changed.
     pub fn poll(&mut self, wake: Option<&Waker>) -> bool {
         let mut changed = false;
+        if let Some(done) = arrived(&mut self.committing) {
+            match done {
+                Ok(id) => {
+                    self.committed = Some((id, self.message.text.trim().to_owned()));
+                    self.message = TextEdit::new("");
+                    self.composing = false;
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e),
+            }
+            if let Some(cwd) = self.cwd.clone() {
+                self.refresh(&cwd, wake);
+            }
+            changed = true;
+        }
         if let Some(done) = arrived(&mut self.discarding) {
             self.error = done.err();
             if let Some(cwd) = self.cwd.clone() {
@@ -116,6 +141,15 @@ impl Changes {
             }
         };
         self.discarding = Some(Pending::spawn(wake, move || git::discard(&cwd, &paths)));
+    }
+
+    fn commit(&mut self, wake: Option<&Waker>) {
+        let message = self.message.text.trim().to_owned();
+        let Some(cwd) = self.cwd.clone() else { return };
+        if message.is_empty() || self.committing.is_some() {
+            return;
+        }
+        self.committing = Some(Pending::spawn(wake, move || git::commit(&cwd, &message)));
     }
 
     fn totals(&self) -> (usize, usize) {
@@ -232,6 +266,16 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 .py(6.0),
         );
     }
+    if let Some((id, msg)) = &c.committed {
+        page = page.child(
+            text(words::committed(id, msg))
+                .font(style(12.0, 400.0))
+                .color(p.success)
+                .truncate()
+                .px(12.0)
+                .py(6.0),
+        );
+    }
     if count == 0 {
         return page.child(message(p, words::clean()));
     }
@@ -246,20 +290,86 @@ pub fn view(s: &Host, p: &Pal) -> El {
     })
     .build(s, p);
     page.child(el().key("changes-files").w_full().grow(1.0).min_h(0.0).child(files))
-        .child(
-            row()
-                .key("changes-foot")
+        .child(foot(s, p))
+}
+
+/// Under the files: putting all back, and the commit box.
+fn foot(s: &Host, p: &Pal) -> El {
+    let c = &s.panel.changes;
+    let mut foot = col()
+        .key("changes-foot")
+        .w_full()
+        .padding(10.0)
+        .gap(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted);
+    if c.composing {
+        let input = text_input(&c.message, rune::tok::type_::BODY)
+            .key("commit-message")
+            .label(words::commit_message())
+            .color(p.text)
+            .placeholder(words::commit_message(), p.faint)
+            .on_edit(|s: &mut Host| &mut s.panel.changes.message)
+            .on_submit(|s: &mut Host, tx: &mut Tx| {
+                let wake = s.waker.clone();
+                s.panel.changes.commit(wake.as_ref());
+                tx.instant();
+            })
+            .w_full();
+        foot = foot.child(
+            el().key("commit-box")
                 .w_full()
-                .h(44.0)
-                .px(10.0)
-                .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
-                .child(discard_button(
-                    s,
-                    p,
-                    "discard-all".into(),
-                    String::new(),
-                    words::discard_all(),
-                )),
+                .min_h(56.0)
+                .padding(8.0)
+                .radius(8.0)
+                .fill(p.layer1)
+                .border(1.0, p.border_muted)
+                .child(input),
+        );
+    }
+    let ready = !c.message.text.trim().is_empty() && c.committing.is_none();
+    let commit_label = if c.committing.is_some() {
+        words::committing()
+    } else if c.composing {
+        words::commit_now()
+    } else {
+        words::commit()
+    };
+    let commit = row()
+        .key("commit")
+        .h(28.0)
+        .px(12.0)
+        .radius(7.0)
+        .center_y()
+        .fill(if c.composing && ready { p.text } else { p.layer2 })
+        .child(
+            text(commit_label.to_owned())
+                .font(style(12.5, 500.0))
+                .color(if c.composing && ready { p.bg_base } else { p.text }),
         )
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            let c = &mut s.panel.changes;
+            if !c.composing {
+                c.composing = true;
+                tx.focus("commit-message", false);
+            } else {
+                let wake = s.waker.clone();
+                s.panel.changes.commit(wake.as_ref());
+            }
+            tx.instant();
+        });
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(discard_button(s, p, "discard-all".into(), String::new(), words::discard_all()))
+        .child(el().grow(1.0));
+    if c.composing {
+        actions = actions.child(quiet_button(p, "commit-cancel", words::cancel()).on_press_tx(
+            |s: &mut Host, tx: &mut Tx| {
+                s.panel.changes.composing = false;
+                tx.instant();
+            },
+        ));
+    }
+    foot.child(actions.child(commit))
 }

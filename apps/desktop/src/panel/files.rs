@@ -56,6 +56,10 @@ pub struct Files {
     pub doc: CodeDocState,
     pub truncated: bool,
     pub recent: Vec<String>,
+    /// The open file's text, for a Markdown file's preview.
+    text: String,
+    /// A Markdown file shows rendered rather than as its source.
+    pub preview: bool,
 }
 
 impl Default for Files {
@@ -72,6 +76,8 @@ impl Default for Files {
             doc: CodeDocState::new("", ""),
             truncated: false,
             recent: Vec::new(),
+            text: String::new(),
+            preview: true,
         }
     }
 }
@@ -183,6 +189,7 @@ impl Files {
             match r {
                 Read::Text(t, cut) => {
                     self.doc.set_text(&t);
+                    self.text = t;
                     self.truncated = cut;
                 }
                 Read::Binary(n) => self.doc.set_binary(n),
@@ -203,6 +210,7 @@ impl Files {
     pub fn open_file(&mut self, rel: &str, wake: Option<&Waker>) {
         self.open = Some(rel.to_owned());
         self.doc = CodeDocState::new(rel, "");
+        self.text.clear();
         self.truncated = false;
         self.recent.retain(|r| r != rel);
         self.recent.insert(0, rel.to_owned());
@@ -363,6 +371,11 @@ fn browser(s: &Host, p: &Pal) -> El {
 }
 
 /// The open file: its path with a way back and out, then its text.
+fn is_markdown(rel: &str) -> bool {
+    let lower = rel.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
 fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
     let f = &s.panel.files;
     let mut head = row()
@@ -400,6 +413,14 @@ fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
         .child(link(p, "file-copy", words::copy_path()).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
             tx.copy(copy.clone());
         }));
+    let markdown = is_markdown(rel);
+    if markdown {
+        let label = if f.preview { words::source() } else { words::preview() };
+        head = head.child(link(p, "file-preview", label).on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.panel.files.preview = !s.panel.files.preview;
+            tx.instant();
+        }));
+    }
     let mut page = col().key("file-view").w_full().h_full().child(head);
     if f.truncated {
         page = page.child(
@@ -408,6 +429,20 @@ fn viewer(s: &Host, p: &Pal, rel: &str, back: bool) -> El {
                 .color(p.faint)
                 .px(12.0)
                 .py(4.0),
+        );
+    }
+    if markdown && f.preview && !f.text.is_empty() {
+        return page.child(
+            el().key("file-markdown")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec { stick_bottom: false })
+                .child(
+                    el().w_full()
+                        .padding(16.0)
+                        .child(rune_kit::markdown::Markdown::new(f.text.clone()).selectable(true).build(kit(p))),
+                ),
         );
     }
     page.child(

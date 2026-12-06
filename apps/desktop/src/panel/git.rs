@@ -143,6 +143,28 @@ pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Commits everything under `cwd` (the changes the panel lists, new files too) with `message`; the new commit's
+/// short id, or why git refused.
+pub fn commit(cwd: &str, message: &str) -> Result<String, String> {
+    let run = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let msg = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { err };
+            Err(msg)
+        }
+    };
+    run(&["add", "-A", "--", "."])?;
+    run(&["commit", "-q", "-m", message])?;
+    run(&["rev-parse", "--short", "HEAD"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +255,18 @@ mod tests {
         let root = Path::new(d.path());
         assert!(root.join("a.txt").exists() && !root.join("moved.txt").exists());
         assert!(scan(d.path()).patch.is_empty());
+    }
+
+    #[test]
+    fn a_commit_takes_the_folder_s_changes_and_new_files() {
+        let d = repo();
+        std::fs::write(Path::new(d.path()).join("a.txt"), "two\n").unwrap();
+        std::fs::write(Path::new(d.path()).join("b.txt"), "new\n").unwrap();
+        let id = commit(d.path(), "Change a, add b").unwrap();
+        assert!(!id.is_empty());
+        let s = scan(d.path());
+        assert!(s.patch.is_empty() && s.untracked.is_empty());
+        assert_eq!(git(d.path(), &["log", "-1", "--format=%s"]).unwrap().trim(), "Change a, add b");
     }
 
     #[test]
