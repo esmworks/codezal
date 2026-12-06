@@ -218,13 +218,17 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
         .px(32.0)
         .children(logo)
         .child(
-            text(words::greeting(hour, s.name.as_deref()))
-                .font(style(28.0, 600.0))
-                .color(p.text)
-                .pb(26.0),
+            text(if s.settings.prefs.greet {
+                words::greeting(hour, s.name.as_deref())
+            } else {
+                words::what_now().to_owned()
+            })
+            .font(style(28.0, 600.0))
+            .color(p.text)
+            .pb(26.0),
         )
         .child(card)
-        .child(picks)
+        .children(s.settings.prefs.cards.then_some(picks))
         .child(
             text(words::stats(chats, projects))
                 .font(style(12.0, 400.0))

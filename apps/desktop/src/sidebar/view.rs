@@ -515,5 +515,31 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 .px(10.0),
         );
     }
-    column.child(edge())
+    column.child(settings_row(p)).child(edge())
+}
+
+/// The way into the settings, at the foot of the column.
+fn settings_row(p: &Pal) -> El {
+    row()
+        .key("open-settings")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(9.0)
+        .radius(7.0)
+        .center_y()
+        .hover(p.hover)
+        .child(icon(&icons::SETTINGS, 15.0).color(p.muted))
+        .child(
+            text(crate::settings::words::settings().to_owned())
+                .font(style(13.0, 400.0))
+                .color(p.text)
+                .grow(1.0),
+        )
+        .child(
+            text("⌘,".to_owned())
+                .font(style(11.0, 400.0))
+                .color(p.faint),
+        )
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| crate::settings::open(s, tx))
 }

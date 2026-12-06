@@ -71,6 +71,8 @@ pub enum Ask {
         archived: bool,
     },
     /// The work of the subagent whose own session is `sub`, run by `call`.
+    /// One of the settings screen's calls.
+    Settings(crate::settings::calls::Call),
     History {
         session: String,
         sub: String,
@@ -100,6 +102,8 @@ pub enum Incoming {
         how: Ended,
     },
     Sessions(Vec<Value>),
+    /// The answer to one of the settings screen's calls.
+    Settings(crate::settings::calls::Answer),
     /// A chat was renamed or deleted: the list is to be read again.
     Changed,
     /// Renaming or deleting a chat failed, and why; nothing else is affected.
@@ -180,7 +184,7 @@ impl Post {
     }
 }
 
-fn log_file() -> PathBuf {
+pub fn log_file() -> PathBuf {
     std::env::temp_dir().join("codezal-desktop-agent.log")
 }
 
@@ -419,6 +423,9 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 )
                 .await;
             return None;
+        }
+        Ask::Settings(call) => {
+            Incoming::Settings(crate::settings::calls::answer(client, call).await)
         }
         Ask::History { session, sub, call } => {
             let r = client

@@ -14,6 +14,7 @@ mod home;
 mod host;
 mod icons;
 mod panel;
+mod settings;
 mod sidebar;
 mod theme;
 mod tool;
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::Timelike;
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, col, el, row};
+use rune::{App, AppSpec, Cx, El, Key, KeyEvent, MenuItem, Tx, Waker, col, el, row};
 use session_view::TimelineHost;
 use session_view::composer::dock as composer_dock;
 use session_view::palette::{Pal, pal};
@@ -102,8 +103,7 @@ fn setup(s: &mut Host, waker: Waker) {
     s.view.setup(waker.clone(), rune::is_headless());
     theme::register();
     // The composer's words and the window's own come from the same locale.
-    let lang = arg("--lang").unwrap_or_else(|| opencode_i18n::detect().to_owned());
-    opencode_i18n::set_locale(&lang);
+    opencode_i18n::set_locale(&settings::language(arg("--lang"), &s.settings.prefs));
     s.art = Some(home::Art::load(waker.clone()));
     if arg("--replay").is_some() {
         return;
@@ -125,7 +125,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     let changed = s.drain()
         | s.panel.poll(&cwd, wake.as_ref())
         | panel::background::tick(s, tx)
-        | panel::browser::tick(s, tx);
+        | panel::browser::tick(s, tx)
+        | settings::poll(s, tx);
     if changed {
         tx.instant();
     }
@@ -136,7 +137,18 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     theme::register();
     session_view::themes::set_active(theme::ID);
-    let p: &Pal = pal(cx.env().system_dark);
+    let p: &Pal = pal(s.settings.dark(cx.env().system_dark));
+    if s.settings.open {
+        // The settings take the whole window; the question before a chat is deleted still shows over them.
+        return row()
+            .key("window")
+            .w_full()
+            .h_full()
+            .fill(p.bg_base)
+            .child(settings::view(s, p))
+            .children(session_view::overlays(s, p, cx))
+            .children(sidebar::overlays(s, p));
+    }
     let main = if s.on_home() {
         home::view(s, p, chrono::Local::now().hour()).child(
             el().pin(None, Some(8.0), Some(10.0), None)
@@ -167,7 +179,8 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     window
         // A paste while a terminal has the keyboard goes to its shell.
         .on_paste(|s: &mut Host, text: &str, tx: &mut Tx| {
-            if let Some(panel::Tab::Terminal(id)) = s.panel.active
+            if !s.settings.open
+                && let Some(panel::Tab::Terminal(id)) = s.panel.active
                 && let Some(t) = s.panel.terms.iter_mut().find(|t| t.id == id && t.focused)
             {
                 t.paste(text);
@@ -223,8 +236,24 @@ fn chat(s: &Host, p: &Pal) -> El {
 }
 
 /// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes,
-/// ⌘J a terminal.
+/// ⌘J a terminal, and ⌘, the settings, which Escape closes again.
 fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command(',') {
+        settings::toggle(s, tx);
+        return true;
+    }
+    if s.settings.open {
+        if ev.key == Key::Escape {
+            settings::close(s, tx);
+            return true;
+        }
+        if ev.is_command('n') {
+            settings::close(s, tx);
+        } else {
+            // The panel is not on screen behind the settings, so its keys wait.
+            return false;
+        }
+    }
     if ev.mods.cmd && matches!(ev.key, Key::Command('g' | 'G')) {
         if ev.mods.shift {
             let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
@@ -250,6 +279,9 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    // The menu is made before the window, so it takes the language and theme kept from the last run now.
+    let prefs = settings::prefs::Prefs::load(settings::prefs::path().as_deref());
+    opencode_i18n::set_locale(&settings::language(arg("--lang"), &prefs));
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
@@ -260,6 +292,12 @@ fn main() {
     };
     App::new(spec)
         .gpu_backend(rune::GpuBackend::Metal)
+        .color_scheme(prefs.theme.scheme())
+        .menu_item(
+            MenuItem::new(settings::words::settings_menu(), settings::toggle)
+                .id("codezal.settings")
+                .key_equivalent("mod+comma".parse().expect("a valid shortcut")),
+        )
         // A headless capture with --settle waits for the turn or the session asked for at start.
         .settle_ready(Duration::from_secs(90), |s: &Host| s.settled)
         .run();

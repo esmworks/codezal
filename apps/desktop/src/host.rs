@@ -43,6 +43,7 @@ pub struct Host {
     pub queued: Option<String>,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
+    pub settings: crate::settings::Settings,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -87,6 +88,7 @@ impl Host {
             queued: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
+            settings: crate::settings::Settings::load(),
             art: None,
             name: None,
             waker: None,
@@ -274,6 +276,7 @@ impl Host {
                 // The turn may have changed the folder's files.
                 self.refresh_changes();
             }
+            Incoming::Settings(answer) => crate::settings::take(self, answer),
             Incoming::Changed => {
                 self.sidebar.error = None;
                 self.ask(Ask::List);

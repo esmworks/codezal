@@ -1,0 +1,115 @@
+//! Diagnostics: which codezal the window runs and where its files are, to look at when something goes wrong.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use rune::{El, Tx};
+use session_view::palette::Pal;
+
+use super::view::{button, line, section, value};
+use super::words;
+use crate::host::Host;
+
+#[derive(Default)]
+pub struct State {
+    /// What `codezal --version` said; none until it has.
+    pub version: Option<String>,
+    rx: Option<mpsc::Receiver<Option<String>>>,
+}
+
+/// Asks the codezal the window runs for its version, off the window's thread.
+pub fn enter(s: &mut Host) {
+    if s.settings.diagnostics.version.is_some() || s.settings.diagnostics.rx.is_some() {
+        return;
+    }
+    let (send, rx) = mpsc::channel();
+    let (exe, wake) = (crate::codezal(), s.waker.clone());
+    std::thread::spawn(move || {
+        let said = std::process::Command::new(exe)
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|v| v.trim().trim_start_matches("codezal ").to_owned());
+        let _ = send.send(said);
+        if let Some(w) = wake {
+            w();
+        }
+    });
+    s.settings.diagnostics.rx = Some(rx);
+}
+
+pub fn poll(s: &mut Host) -> bool {
+    let st = &mut s.settings.diagnostics;
+    let Some(rx) = &st.rx else { return false };
+    match rx.try_recv() {
+        Ok(v) => {
+            st.version = Some(v.unwrap_or_else(|| words::unknown().to_owned()));
+            st.rx = None;
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn reveal(p: &Pal, key: &str, path: PathBuf) -> El {
+    button(p, key, words::reveal()).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
+        let _ = tx.reveal_path(&path);
+    })
+}
+
+pub fn view(s: &Host, p: &Pal) -> Vec<El> {
+    let version = s
+        .settings
+        .diagnostics
+        .version
+        .clone()
+        .unwrap_or_else(|| words::loading().to_owned());
+    let exe = crate::codezal();
+    let mut rows = vec![
+        line(
+            p,
+            "agent-version",
+            words::agent_version(),
+            None,
+            value(p, version),
+        ),
+        line(
+            p,
+            "window-version",
+            words::window_version(),
+            None,
+            value(p, env!("CARGO_PKG_VERSION")),
+        ),
+        line(
+            p,
+            "agent-program",
+            words::agent_program(),
+            Some(&exe.display().to_string()),
+            rune::el(),
+        ),
+    ];
+    if let Some(home) = crate::sidebar::saved::home() {
+        rows.push(line(
+            p,
+            "home-folder",
+            words::home_folder(),
+            Some(&format!(
+                "{} · {}",
+                home.display(),
+                words::home_folder_about()
+            )),
+            reveal(p, "reveal-home", home),
+        ));
+    }
+    let log = crate::agent::log_file();
+    rows.push(line(
+        p,
+        "agent-log",
+        words::agent_log(),
+        Some(&format!("{} · {}", log.display(), words::agent_log_about())),
+        reveal(p, "reveal-log", log),
+    ));
+    vec![section(p, "environment", words::environment(), rows)]
+}

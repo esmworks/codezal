@@ -28,7 +28,7 @@ pub struct Saved {
 }
 
 /// codezal's home: `CODEZAL_HOME`, else `.codezal` in the home folder, as codezal itself finds it.
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("CODEZAL_HOME").filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(h));
     }

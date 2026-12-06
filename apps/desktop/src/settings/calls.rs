@@ -1,0 +1,96 @@
+//! What the settings screen asks of the agent, and its answers. They ride the window's one ACP connection; this
+//! is the part that runs on the agent's side of it.
+
+use codezal_client::AcpClient;
+use codezal_protocol::method;
+use serde_json::{Value, json};
+
+#[derive(Debug)]
+pub enum Call {
+    /// The providers codezal knows, each with where its key comes from.
+    Providers,
+    /// Checks a key with its provider and keeps it; the key goes nowhere else.
+    Login { provider: String, key: String },
+    /// Forgets the key kept for a provider.
+    Logout { provider: String },
+    /// The model and thinking level new chats get, and the choices for each, read from a session made for the
+    /// purpose and closed again. With `set`, that option is changed first, which codezal keeps for new chats.
+    Defaults {
+        cwd: String,
+        set: Option<(String, String)>,
+    },
+}
+
+#[derive(Debug)]
+pub enum Answer {
+    Providers(Result<Value, String>),
+    LoggedIn {
+        provider: String,
+        result: Result<Value, String>,
+    },
+    LoggedOut(Result<Value, String>),
+    Defaults(Result<Value, String>),
+}
+
+fn result(r: Result<Value, codezal_protocol::RpcError>) -> Result<Value, String> {
+    r.map_err(|e| e.message)
+}
+
+pub async fn answer(client: &AcpClient, call: Call) -> Answer {
+    match call {
+        Call::Providers => Answer::Providers(result(
+            client.request(method::PROVIDERS_REACHABLE, json!({})).await,
+        )),
+        Call::Login { provider, key } => {
+            let r = client
+                .request(
+                    method::PROVIDERS_LOGIN,
+                    json!({ "providerId": provider, "apiKey": key }),
+                )
+                .await;
+            Answer::LoggedIn {
+                provider,
+                result: result(r),
+            }
+        }
+        Call::Logout { provider } => Answer::LoggedOut(result(
+            client
+                .request(method::PROVIDERS_LOGOUT, json!({ "providerId": provider }))
+                .await,
+        )),
+        Call::Defaults { cwd, set } => Answer::Defaults(defaults(client, cwd, set).await),
+    }
+}
+
+/// A session nobody writes to leaves no file behind, so opening one to read or change the defaults costs nothing
+/// but the round trips.
+async fn defaults(
+    client: &AcpClient,
+    cwd: String,
+    set: Option<(String, String)>,
+) -> Result<Value, String> {
+    let made = result(
+        client
+            .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
+            .await,
+    )?;
+    let Some(id) = made["sessionId"].as_str().map(str::to_owned) else {
+        return Err("session/new gave no session id".into());
+    };
+    let options = match set {
+        None => Ok(made["configOptions"].clone()),
+        Some((config, value)) => result(
+            client
+                .request(
+                    method::SESSION_SET_CONFIG_OPTION,
+                    json!({ "sessionId": id, "configId": config, "value": value }),
+                )
+                .await,
+        )
+        .map(|v| v["configOptions"].clone()),
+    };
+    let _ = client
+        .request(method::SESSION_CLOSE, json!({ "sessionId": id }))
+        .await;
+    options
+}

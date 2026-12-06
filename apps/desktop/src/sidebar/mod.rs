@@ -4,7 +4,7 @@
 
 mod list;
 mod menus;
-mod saved;
+pub mod saved;
 mod view;
 
 use std::collections::HashSet;
@@ -401,4 +401,36 @@ fn terminal_in(s: &mut Host, path: &str, tx: &mut Tx) {
     s.panel
         .show(crate::panel::Tab::Terminal(0), path, wake.as_ref());
     crate::panel::focus_terminal(s, tx);
+}
+
+/// An archived chat as the settings screen lists it.
+pub struct Archived {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub age: Option<i64>,
+}
+
+/// The archived chats, newest first.
+pub fn archived(s: &Host) -> Vec<Archived> {
+    layout(s)
+        .archived
+        .iter()
+        .map(|r| Archived {
+            id: r.id.to_owned(),
+            title: r.title.to_owned(),
+            cwd: r.cwd.to_owned(),
+            age: r.age,
+        })
+        .collect()
+}
+
+/// Takes a chat back out of the archive, to its project.
+pub fn unarchive(s: &mut Host, id: &str) {
+    set_archived(s, &[id.to_owned()], false);
+}
+
+/// Asks before a chat is deleted for good, with the same question the sidebar asks.
+pub fn ask_delete(s: &mut Host, id: String, title: String) {
+    s.sidebar.confirm = Some(Confirm::Delete(vec![(id, title)]));
 }

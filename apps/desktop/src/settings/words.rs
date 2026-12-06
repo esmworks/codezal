@@ -1,0 +1,495 @@
+//! The settings screen's words, Turkish when that is the locale and English otherwise, as the rest of the window.
+
+fn tr() -> bool {
+    opencode_i18n::locale().id() == "tr"
+}
+
+fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
+    if tr() { tr_text } else { en }
+}
+
+/// Upper case as the language writes it: Turkish keeps the dot on a capital i.
+pub fn upper(text: &str) -> String {
+    if tr() {
+        text.replace('i', "İ").to_uppercase()
+    } else {
+        text.to_uppercase()
+    }
+}
+
+pub fn settings() -> &'static str {
+    pick("Ayarlar", "Settings")
+}
+
+pub fn settings_menu() -> &'static str {
+    pick("Ayarlar…", "Settings…")
+}
+
+pub fn back() -> &'static str {
+    pick("Uygulamaya dön", "Back to app")
+}
+
+pub fn search() -> &'static str {
+    pick("Ayarlarda ara…", "Search settings…")
+}
+
+pub fn nothing_found() -> &'static str {
+    pick("Eşleşen ayar yok.", "No matching settings.")
+}
+
+// Groups and pages.
+
+pub fn group_prefs() -> &'static str {
+    pick("Tercihler", "Preferences")
+}
+
+pub fn group_manage() -> &'static str {
+    pick("Yönetim", "Manage")
+}
+
+pub fn group_archive() -> &'static str {
+    pick("Arşiv", "Archive")
+}
+
+pub fn page_general() -> &'static str {
+    pick("Genel", "General")
+}
+
+pub fn page_shortcuts() -> &'static str {
+    pick("Klavye kısayolları", "Keyboard shortcuts")
+}
+
+pub fn page_personal() -> &'static str {
+    pick("Kişiselleştirme", "Personalization")
+}
+
+pub fn page_model() -> &'static str {
+    pick("Model", "Model")
+}
+
+pub fn page_connection() -> &'static str {
+    pick("Bağlantı", "Connection")
+}
+
+pub fn page_diagnostics() -> &'static str {
+    pick("Tanılama", "Diagnostics")
+}
+
+pub fn page_archive() -> &'static str {
+    pick("Arşivlenmiş görevler", "Archived tasks")
+}
+
+/// Words a search also finds a page by, besides its name.
+pub fn keywords(page: super::Page) -> &'static str {
+    use super::Page::*;
+    match page {
+        General => pick(
+            "tema görünüm açık koyu sistem dil başlangıç oturum açılış uyanık uyku",
+            "theme appearance light dark system language startup login awake sleep",
+        ),
+        Shortcuts => pick("kısayol tuş klavye", "shortcut key keyboard hotkey"),
+        Personal => pick(
+            "talimat agents.md proje yapılandırma config selamlama öneri kart ana ekran",
+            "instructions agents.md project configuration config greeting suggestion cards home",
+        ),
+        Model => pick(
+            "model düşünme varsayılan seviye",
+            "model thinking default reasoning level",
+        ),
+        Connection => pick(
+            "sağlayıcı anahtar api giriş çıkış anthropic openai openrouter",
+            "provider key api login logout anthropic openai openrouter",
+        ),
+        Diagnostics => pick(
+            "sürüm günlük klasör ev hata",
+            "version log folder home debug",
+        ),
+        Archive => pick(
+            "arşiv geri al sil eski sohbet",
+            "archive restore delete old chat",
+        ),
+    }
+}
+
+// General.
+
+pub fn app() -> &'static str {
+    pick("Uygulama", "App")
+}
+
+pub fn appearance() -> &'static str {
+    pick("Görünüm", "Appearance")
+}
+
+pub fn appearance_about() -> &'static str {
+    pick("Uygulamanın temasını seç", "Choose the app's theme")
+}
+
+pub fn theme_name(t: super::prefs::Theme) -> &'static str {
+    use super::prefs::Theme::*;
+    match t {
+        Light => pick("Açık", "Light"),
+        Dark => pick("Koyu", "Dark"),
+        System => pick("Sistem", "System"),
+    }
+}
+
+pub fn startup() -> &'static str {
+    pick("Başlangıçta çalıştır", "Open at login")
+}
+
+pub fn startup_about() -> &'static str {
+    pick(
+        "Oturum açtığında uygulamayı otomatik başlat",
+        "Start the app when you log in",
+    )
+}
+
+pub fn startup_unbundled() -> &'static str {
+    pick(
+        "Yalnızca paketlenmiş uygulamada kullanılabilir",
+        "Available only in the packaged app",
+    )
+}
+
+pub fn startup_approval() -> &'static str {
+    pick(
+        "Sistem Ayarları → Giriş Öğeleri'nde onay bekliyor",
+        "Waiting for approval in System Settings → Login Items",
+    )
+}
+
+pub fn keep_awake() -> &'static str {
+    pick("Bilgisayarı uyanık tut", "Keep the computer awake")
+}
+
+pub fn keep_awake_about() -> &'static str {
+    pick(
+        "Ajan çalışırken sistem boşta uyumasın; ekran yine kapanabilir, kapağı kapatmak uyutur",
+        "Don't let the system idle-sleep while the agent works; the display can still turn off, and closing the lid still sleeps",
+    )
+}
+
+pub fn language() -> &'static str {
+    pick("Dil", "Language")
+}
+
+pub fn language_about() -> &'static str {
+    pick("Uygulama dilini seç", "Choose the app's language")
+}
+
+pub fn language_system() -> &'static str {
+    pick("Sistem dili", "System language")
+}
+
+// Shortcuts.
+
+pub fn shortcuts_window() -> &'static str {
+    pick("Pencere", "Window")
+}
+
+pub fn shortcuts_chat() -> &'static str {
+    pick("Sohbet", "Chat")
+}
+
+pub fn new_chat() -> &'static str {
+    pick("Yeni sohbet", "New chat")
+}
+
+pub fn open_settings() -> &'static str {
+    pick("Ayarlar", "Settings")
+}
+
+pub fn side_panel() -> &'static str {
+    pick("Sağ paneli aç / kapat", "Open or close the side panel")
+}
+
+pub fn show_changes() -> &'static str {
+    pick("Değişiklikler", "Changes")
+}
+
+pub fn terminal() -> &'static str {
+    pick("Terminal", "Terminal")
+}
+
+pub fn send() -> &'static str {
+    pick("Gönder", "Send")
+}
+
+pub fn newline() -> &'static str {
+    pick("Satır ekle", "New line")
+}
+
+pub fn shortcuts_fixed() -> &'static str {
+    pick(
+        "Kısayollar şimdilik değiştirilemiyor.",
+        "Shortcuts can't be changed yet.",
+    )
+}
+
+// Personalization.
+
+pub fn instructions() -> &'static str {
+    pick("Talimatlar", "Instructions")
+}
+
+pub fn global_instructions() -> &'static str {
+    pick("Genel talimatlar", "Global instructions")
+}
+
+pub fn global_instructions_about(path: &str) -> String {
+    if tr() {
+        format!("Her yeni oturumun başına eklenir; {path} dosyasında durur. Kısa tut.")
+    } else {
+        format!("Added to the start of every new session; kept in {path}. Keep it short.")
+    }
+}
+
+pub fn instructions_placeholder() -> &'static str {
+    pick(
+        "Örn. Bana Türkçe cevap ver. Testleri yalnızca değişen dosyalar için çalıştır.",
+        "E.g. Answer in English. Run tests only for the files you change.",
+    )
+}
+
+pub fn project_instructions() -> &'static str {
+    pick("Proje talimatları", "Project instructions")
+}
+
+pub fn project_instructions_about(path: &str) -> String {
+    if tr() {
+        format!("{path} içindeki AGENTS.md (yoksa CLAUDE.md) okunur")
+    } else {
+        format!("Read from AGENTS.md (else CLAUDE.md) in {path}")
+    }
+}
+
+pub fn configuration() -> &'static str {
+    pick("Yapılandırma", "Configuration")
+}
+
+pub fn global_config() -> &'static str {
+    pick("Genel ayar dosyası", "Global settings file")
+}
+
+pub fn global_config_about() -> &'static str {
+    pick(
+        "Sağlayıcılar, izinler, MCP sunucuları ve hook'lar; değişiklik yeni başlatmada geçerli olur",
+        "Providers, permissions, MCP servers and hooks; changes apply from the next start",
+    )
+}
+
+pub fn project_config() -> &'static str {
+    pick("Proje ayar dosyası", "Project settings file")
+}
+
+pub fn project_config_about(path: &str) -> String {
+    if tr() {
+        format!("{path}: bu projede model, düşünme ve izin kipi")
+    } else {
+        format!("{path}: model, thinking and permission mode for this project")
+    }
+}
+
+pub fn behavior() -> &'static str {
+    pick("Ana ekran", "Home screen")
+}
+
+pub fn greet() -> &'static str {
+    pick("Selamlama göster", "Show a greeting")
+}
+
+pub fn greet_about() -> &'static str {
+    pick(
+        "Ana ekranda günün saatine göre selam",
+        "Greet by the time of day on the home screen",
+    )
+}
+
+pub fn cards() -> &'static str {
+    pick("Öneri kartları", "Suggestion cards")
+}
+
+pub fn cards_about() -> &'static str {
+    pick(
+        "Ana ekranda hazır görev şablonları",
+        "Ready-made tasks on the home screen",
+    )
+}
+
+// Model.
+
+pub fn defaults() -> &'static str {
+    pick("Yeni sohbetler için", "For new chats")
+}
+
+pub fn model() -> &'static str {
+    pick("Model", "Model")
+}
+
+pub fn model_about() -> &'static str {
+    pick(
+        "Yeni sohbetlerin kullandığı model; açık sohbetler kendi modeliyle sürer",
+        "The model new chats use; open chats keep their own",
+    )
+}
+
+pub fn thinking() -> &'static str {
+    pick("Düşünme seviyesi", "Thinking level")
+}
+
+pub fn thinking_about() -> &'static str {
+    pick(
+        "Model yanıt vermeden önce ne kadar düşünsün",
+        "How much the model thinks before it answers",
+    )
+}
+
+pub fn loading() -> &'static str {
+    pick("Yükleniyor…", "Loading…")
+}
+
+pub fn no_models() -> &'static str {
+    pick(
+        "Kullanılabilir model yok; önce Bağlantı'dan bir sağlayıcı bağla.",
+        "No models available; connect a provider under Connection first.",
+    )
+}
+
+// Connection.
+
+pub fn providers() -> &'static str {
+    pick("Sağlayıcılar", "Providers")
+}
+
+pub fn connect() -> &'static str {
+    pick("Bağlan", "Connect")
+}
+
+pub fn disconnect() -> &'static str {
+    pick("Bağlantıyı kes", "Disconnect")
+}
+
+pub fn save() -> &'static str {
+    pick("Kaydet", "Save")
+}
+
+pub fn cancel() -> &'static str {
+    pick("Vazgeç", "Cancel")
+}
+
+pub fn checking() -> &'static str {
+    pick("Denetleniyor…", "Checking…")
+}
+
+pub fn key_placeholder() -> &'static str {
+    pick("API anahtarını yapıştır", "Paste the API key")
+}
+
+pub fn active() -> &'static str {
+    pick("Etkin", "Active")
+}
+
+/// Where a provider's key comes from.
+pub fn key_source(source: &str, env: &str) -> String {
+    match source {
+        "saved" => pick("Anahtar kayıtlı", "Key saved").to_owned(),
+        "env" => {
+            if tr() {
+                format!("Anahtar {env} ortam değişkeninden")
+            } else {
+                format!("Key from the {env} environment variable")
+            }
+        }
+        "client" => pick("Anahtar bu oturumdan", "Key from this session").to_owned(),
+        _ => pick("Bağlı değil", "Not connected").to_owned(),
+    }
+}
+
+pub fn keys_file() -> &'static str {
+    pick("Anahtar dosyası", "Key file")
+}
+
+pub fn keys_file_about(path: &str) -> String {
+    if tr() {
+        format!(
+            "Kaydedilen anahtarlar {path} dosyasında, yalnızca senin okuyabileceğin biçimde durur"
+        )
+    } else {
+        format!("Saved keys are kept in {path}, readable only by you")
+    }
+}
+
+// Diagnostics.
+
+pub fn environment() -> &'static str {
+    pick("Ortam", "Environment")
+}
+
+pub fn agent_version() -> &'static str {
+    pick("codezal sürümü", "codezal version")
+}
+
+pub fn window_version() -> &'static str {
+    pick("Masaüstü sürümü", "Desktop version")
+}
+
+pub fn agent_program() -> &'static str {
+    pick("codezal programı", "codezal program")
+}
+
+pub fn home_folder() -> &'static str {
+    pick("codezal klasörü", "codezal folder")
+}
+
+pub fn home_folder_about() -> &'static str {
+    pick(
+        "Oturumlar, ayarlar ve anahtarlar burada",
+        "Sessions, settings and keys live here",
+    )
+}
+
+pub fn agent_log() -> &'static str {
+    pick("Ajan günlüğü", "Agent log")
+}
+
+pub fn agent_log_about() -> &'static str {
+    pick(
+        "Pencerenin codezal ile konuşmasının kaydı",
+        "What the window and codezal said to each other",
+    )
+}
+
+pub fn open() -> &'static str {
+    pick("Aç", "Open")
+}
+
+pub fn create() -> &'static str {
+    pick("Oluştur", "Create")
+}
+
+pub fn reveal() -> &'static str {
+    pick("Finder'da göster", "Show in Finder")
+}
+
+pub fn unknown() -> &'static str {
+    pick("Bilinmiyor", "Unknown")
+}
+
+// Archive.
+
+pub fn archived_chats() -> &'static str {
+    pick("Arşivlenmiş sohbetler", "Archived chats")
+}
+
+pub fn archive_empty() -> &'static str {
+    pick("Arşivde sohbet yok.", "No chats in the archive.")
+}
+
+pub fn restore() -> &'static str {
+    pick("Geri al", "Restore")
+}
+
+pub fn delete() -> &'static str {
+    pick("Sil", "Delete")
+}

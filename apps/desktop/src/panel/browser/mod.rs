@@ -147,7 +147,8 @@ impl Web {
 /// Keeps the page where the tab is and the bar in step with the page. True when the bar changed.
 pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     let p = &s.panel;
-    let shows = p.open && p.active == Some(super::Tab::Browser) && !p.menu;
+    // The page is a view of the system's over the window: it gives way to the settings, which cover the panel.
+    let shows = p.open && p.active == Some(super::Tab::Browser) && !p.menu && !s.settings.open;
     let b = &mut s.panel.browser;
     b.show(shows);
     if !shows {
