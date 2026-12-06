@@ -91,10 +91,9 @@ fn setup(s: &mut Host, waker: Waker) {
         return;
     }
     s.agent = Some(Agent::start(codezal(), waker));
-    if let Some(id) = arg("--session") {
-        let cwd = s.cwd.clone();
-        s.open_session(&id, &cwd);
-    }
+    // Opened once the list says which folder it belongs to: the agent runs its tools there.
+    s.wanted = arg("--session");
+    s.opening |= s.wanted.is_some();
     if let Some(text) = arg("--prompt") {
         s.send(text);
     }

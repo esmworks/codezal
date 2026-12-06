@@ -25,6 +25,7 @@ pub enum Ask {
     List,
     Prompt { session: String, text: String },
     Cancel { session: String },
+    Close { session: String },
 }
 
 /// What the agent sent back, in the order it came.
@@ -34,6 +35,10 @@ pub enum Incoming {
     /// The agent could not be started, or its output ended.
     Gone(String),
     Update(SessionNotification),
+    /// News for an idle session started a turn in it.
+    Woken {
+        session: String,
+    },
     /// A session was opened; a loaded one has replayed its history by now.
     Opened {
         session: String,
@@ -125,12 +130,20 @@ async fn run(exe: PathBuf, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
         return post.send(Incoming::Gone(e.message));
     }
     post.send(Incoming::Ready);
+    // Answers come back here rather than to the inbox: an answer is read after every update the agent sent
+    // before it, but those may still wait in `events`, and a turn's end posted ahead of its last chunks would
+    // leave them a reply of their own.
+    let (done_tx, mut done) = mpsc::unbounded_channel::<Incoming>();
     loop {
         tokio::select! {
             ask = asks.recv() => match ask {
                 Some(ask) => {
-                    let (client, post) = (client.clone(), post.clone());
-                    tokio::spawn(async move { answer(&client, ask, &post).await });
+                    let (client, done_tx) = (client.clone(), done_tx.clone());
+                    tokio::spawn(async move {
+                        if let Some(m) = answer(&client, ask).await {
+                            let _ = done_tx.send(m);
+                        }
+                    });
                 }
                 // The window is gone: stop the agent and its commands.
                 None => {
@@ -138,41 +151,80 @@ async fn run(exe: PathBuf, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
                     return;
                 }
             },
+            Some(m) = done.recv() => {
+                while let Ok(e) = events.try_recv() {
+                    if !forward(e, &client, &post, &done_tx) {
+                        return;
+                    }
+                }
+                post.send(m);
+            }
             event = events.recv() => match event {
-                Some(Event::Update(n)) => post.send(Incoming::Update(n)),
-                Some(Event::Permission { request, reply }) => post.send(Incoming::Permission { request, reply }),
-                Some(Event::Question { request, reply }) => post.send(Incoming::Question { request, reply }),
-                // News for an idle session starts a turn for it at once, as the terminal UI does when it is idle.
-                Some(Event::Wakeup { session_id }) => {
-                    let (client, post) = (client.clone(), post.clone());
-                    tokio::spawn(async move {
-                        let r = client.request(method::SESSION_WAKE, json!({ "sessionId": session_id })).await;
-                        post.send(Incoming::Ended { session: session_id, how: ended(r) });
-                    });
+                Some(e) => {
+                    if !forward(e, &client, &post, &done_tx) {
+                        return;
+                    }
                 }
-                Some(Event::Closed) | None => {
-                    return post.send(Incoming::Gone(format!("the agent stopped; its log is {}", log_file().display())));
-                }
+                None => return post.send(Incoming::Gone(gone())),
             },
         }
     }
 }
 
-async fn answer(client: &AcpClient, ask: Ask, post: &Post) {
-    match ask {
+fn gone() -> String {
+    format!("the agent stopped; its log is {}", log_file().display())
+}
+
+/// Hands one event to the window; false once the agent has stopped.
+fn forward(
+    e: Event,
+    client: &Arc<AcpClient>,
+    post: &Post,
+    done: &mpsc::UnboundedSender<Incoming>,
+) -> bool {
+    match e {
+        Event::Update(n) => post.send(Incoming::Update(n)),
+        Event::Permission { request, reply } => post.send(Incoming::Permission { request, reply }),
+        Event::Question { request, reply } => post.send(Incoming::Question { request, reply }),
+        // News for an idle session starts a turn for it at once, as the terminal UI does when it is idle.
+        Event::Wakeup { session_id } => {
+            post.send(Incoming::Woken {
+                session: session_id.clone(),
+            });
+            let (client, done) = (client.clone(), done.clone());
+            tokio::spawn(async move {
+                let r = client
+                    .request(method::SESSION_WAKE, json!({ "sessionId": session_id }))
+                    .await;
+                let _ = done.send(Incoming::Ended {
+                    session: session_id,
+                    how: ended(r),
+                });
+            });
+        }
+        Event::Closed => {
+            post.send(Incoming::Gone(gone()));
+            return false;
+        }
+    }
+    true
+}
+
+async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
+    Some(match ask {
         Ask::New { cwd } => {
             match client
                 .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
                 .await
             {
                 Ok(v) => match v["sessionId"].as_str() {
-                    Some(id) => post.send(Incoming::Opened {
+                    Some(id) => Incoming::Opened {
                         session: id.to_owned(),
                         cwd,
-                    }),
-                    None => post.send(Incoming::Failed("session/new gave no session id".into())),
+                    },
+                    None => Incoming::Failed("session/new gave no session id".into()),
                 },
-                Err(e) => post.send(Incoming::Failed(e.message)),
+                Err(e) => Incoming::Failed(e.message),
             }
         }
         Ask::Load { session, cwd } => {
@@ -183,15 +235,13 @@ async fn answer(client: &AcpClient, ask: Ask, post: &Post) {
                 )
                 .await;
             match r {
-                Ok(_) => post.send(Incoming::Opened { session, cwd }),
-                Err(e) => post.send(Incoming::Failed(e.message)),
+                Ok(_) => Incoming::Opened { session, cwd },
+                Err(e) => Incoming::Failed(e.message),
             }
         }
         Ask::List => match client.request(method::SESSION_LIST, json!({})).await {
-            Ok(v) => post.send(Incoming::Sessions(
-                v["sessions"].as_array().cloned().unwrap_or_default(),
-            )),
-            Err(e) => post.send(Incoming::Failed(e.message)),
+            Ok(v) => Incoming::Sessions(v["sessions"].as_array().cloned().unwrap_or_default()),
+            Err(e) => Incoming::Failed(e.message),
         },
         Ask::Prompt { session, text } => {
             let r = client
@@ -200,13 +250,23 @@ async fn answer(client: &AcpClient, ask: Ask, post: &Post) {
                     json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
                 )
                 .await;
-            post.send(Incoming::Ended {
+            Incoming::Ended {
                 session,
                 how: ended(r),
-            });
+            }
         }
-        Ask::Cancel { session } => client.cancel(&session),
-    }
+        Ask::Cancel { session } => {
+            client.cancel(&session);
+            return None;
+        }
+        // A session left is closed in the agent too, so news for it no longer starts turns nobody sees.
+        Ask::Close { session } => {
+            let _ = client
+                .request(method::SESSION_CLOSE, json!({ "sessionId": session }))
+                .await;
+            return None;
+        }
+    })
 }
 
 /// How a turn ended, from the answer to the request that ran it.

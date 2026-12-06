@@ -55,6 +55,8 @@ pub struct Host {
     /// Set once the first thing asked for at start (a prompt, or a session to open) is done, so a headless
     /// capture waits for it.
     pub settled: bool,
+    /// A stored session asked for by id, opened in its own folder once the session list arrives.
+    pub wanted: Option<String>,
 }
 
 impl Host {
@@ -80,6 +82,7 @@ impl Host {
             permissions: HashMap::new(),
             questions: HashMap::new(),
             settled: false,
+            wanted: None,
         }
     }
 
@@ -112,10 +115,14 @@ impl Host {
         });
     }
 
-    /// Stops what the session left had running and forgets its questions: their answers would go nowhere.
+    /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers
+    /// would go nowhere.
     fn leave(&mut self) {
-        if let (Some(s), true) = (self.session.clone(), self.live) {
-            self.ask(Ask::Cancel { session: s });
+        if let Some(s) = self.session.clone() {
+            if self.live {
+                self.ask(Ask::Cancel { session: s.clone() });
+            }
+            self.ask(Ask::Close { session: s });
         }
         self.session = None;
         self.live = false;
@@ -177,6 +184,11 @@ impl Host {
                     self.fold.borrow_mut().apply(&n.update, now);
                 }
             }
+            Incoming::Woken { session } => {
+                if self.session.as_deref() == Some(session.as_str()) {
+                    self.live = true;
+                }
+            }
             Incoming::Opened { session, cwd } => {
                 self.opening = false;
                 self.cwd = cwd;
@@ -210,7 +222,18 @@ impl Host {
                 }
                 self.ask(Ask::List);
             }
-            Incoming::Sessions(list) => self.sessions = list,
+            Incoming::Sessions(list) => {
+                if let Some(id) = self.wanted.take() {
+                    let cwd = list
+                        .iter()
+                        .find(|v| v["sessionId"].as_str() == Some(id.as_str()))
+                        .and_then(|v| v["cwd"].as_str())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| self.cwd.clone());
+                    self.open_session(&id, &cwd);
+                }
+                self.sessions = list;
+            }
             Incoming::Permission { request, reply } => {
                 let id = request.tool_call.tool_call_id.clone();
                 let action = request
