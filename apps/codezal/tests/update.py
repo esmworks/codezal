@@ -50,7 +50,6 @@ def update(*args):
 
 code, out = update("--check")
 check(code == 0 and f"codezal 99.0.0 is out; this is {current}." in out, out)
-check(json.load(open(os.path.join(home, "update-check.json")))["latest"] == "99.0.0", "the answer was not kept")
 
 code, out = update()
 check(code != 0 and "was not installed from npm" in out and "cargo install --path apps/codezal" in out, out)

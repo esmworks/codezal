@@ -242,10 +242,13 @@ fn main() -> Result<()> {
                     resume: cli.resume,
                     newer: config.check_for_updates.then(|| {
                         let (home, install) = (home.clone(), config.auto_update);
-                        Box::pin(async move {
-                            codezal_core::update::daily(&home, install)
-                                .await
-                                .map(tui_update)
+                        std::sync::Arc::new(move || -> codezal_tui::NewerFuture {
+                            let home = home.clone();
+                            Box::pin(async move {
+                                codezal_core::update::look(&home, install)
+                                    .await
+                                    .map(tui_update)
+                            })
                         }) as _
                     }),
                     update_now: {

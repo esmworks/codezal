@@ -159,7 +159,7 @@ enum Done {
     Diff(crate::gitdiff::Found),
     /// What `/status` asked the agent of the session, for that session.
     Status(String, Result<Value, RpcError>),
-    /// What the look for a newer release at the start came to.
+    /// What a look for a newer release, at the start or later, found.
     Newer(crate::Update),
     /// What `/update` came to.
     Updated(Result<crate::Update, String>),
@@ -423,13 +423,8 @@ pub async fn run(opts: Options) -> Result<()> {
         app.error(n);
     }
 
-    if let Some(check) = opts.newer {
-        let tx = app.done_tx.clone();
-        tokio::spawn(async move {
-            if let Some(found) = check.await {
-                let _ = tx.send(Done::Newer(found));
-            }
-        });
+    if let Some(look) = opts.newer.clone() {
+        tokio::spawn(update::keep_looking(look, app.done_tx.clone()));
     }
 
     let typed = crate::term::typed_early();
@@ -758,7 +753,7 @@ impl App {
             Done::Shell(d) => self.shell_done(d),
             Done::Diff(found) => self.diff_found(found),
             Done::Status(session, r) => self.status_answered(session, r),
-            Done::Newer(found) => self.tell_newer(&found),
+            Done::Newer(found) => self.found_newer(&found),
             Done::Updated(r) => self.updated(r),
             Done::Prompt(r) => {
                 // A wake that found no news left (a turn took it meanwhile) did nothing: it leaves no time, notice

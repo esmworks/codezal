@@ -185,8 +185,6 @@ check("whose output is kept out of the screen",
 mark = len(out)
 send("/update" + ENTER, 0.8)
 check("/update does not install it twice", wait_for("codezal 99.0.0 is installed; start codezal again", mark))
-check("the answer is kept for the next start",
-      json.load(open(os.path.join(home, ".codezal", "update-check.json")))["latest"] == "99.0.0")
 
 mark = len(out)
 send("hello there" + ENTER)

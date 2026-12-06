@@ -67,7 +67,7 @@ pub struct Config {
     pub permissions: crate::permissions::Rules,
     /// Settings for the sessions of a folder and the folders in it ([`project_settings`]).
     pub projects: Vec<(PathBuf, ProjectSettings)>,
-    /// Whether the terminal UI looks, once a day, for a newer release ([`crate::update`]).
+    /// Whether the terminal UI looks, at each start and hourly, for a newer release ([`crate::update`]).
     pub check_for_updates: bool,
     /// Whether a newer release it finds is installed then, rather than only told of.
     pub auto_update: bool,

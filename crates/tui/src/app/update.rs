@@ -1,8 +1,35 @@
-//! A newer codezal: what the look at the start found, told under the banner, and `/update`, which looks now and
-//! installs it while the TUI goes on.
+//! A newer codezal: what the looks at the start and every hour after found, told under the banner, and `/update`,
+//! which looks now and installs it while the TUI goes on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
 
 use super::{App, Done, Entry};
-use crate::Update;
+use crate::{NewerFuture, Update};
+
+/// How long after a look that found nothing the next one is made, so a TUI left open for days still learns of a
+/// release on the day it is made, not only at its next start.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Looks now, then every [`LOOK_EVERY`] until a look finds a newer release, and sends what it found. After that a
+/// look would only find the same release, or say again that it was installed, so looking stops.
+pub(super) async fn keep_looking(
+    look: Arc<dyn Fn() -> NewerFuture + Send + Sync>,
+    tx: mpsc::UnboundedSender<Done>,
+) {
+    loop {
+        if let Some(found) = look().await {
+            let _ = tx.send(Done::Newer(found));
+            return;
+        }
+        if tx.is_closed() {
+            return;
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+}
 
 /// Where `/update` stands, so a second one does not start a second install.
 pub(super) enum Updating {
@@ -15,7 +42,15 @@ pub(super) enum Updating {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl App {
-    /// Puts what the look at the start found under the banner.
+    /// What a look found. Once `/update` installed a release, what the banner says of it stays: a later look finds
+    /// the same release and would only say it was tried.
+    pub(super) fn found_newer(&mut self, found: &Update) {
+        if !matches!(self.updating, Some(Updating::Installed(_))) {
+            self.tell_newer(found);
+        }
+    }
+
+    /// Puts what a look found under the banner.
     pub(super) fn tell_newer(&mut self, found: &Update) {
         if let Update::Installed(v) = found {
             self.updating = Some(Updating::Installed(v.clone()));
@@ -116,5 +151,28 @@ mod tests {
         })
         .unwrap();
         assert!(failed.contains("/update"), "{failed}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_release_is_looked_for_every_hour_until_one_is_found() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let looks = Arc::new(AtomicUsize::new(0));
+        let counted = looks.clone();
+        let look: Arc<dyn Fn() -> NewerFuture + Send + Sync> = Arc::new(move || {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move { (n == 3).then(|| Update::Installed("9.0.0".into())) })
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(keep_looking(look, tx));
+
+        tokio::task::yield_now().await;
+        assert_eq!(looks.load(Ordering::SeqCst), 1, "it looks at the start");
+        assert!(rx.try_recv().is_err());
+
+        tokio::time::sleep(LOOK_EVERY * 2 + Duration::from_secs(1)).await;
+        task.await.unwrap();
+        assert_eq!(looks.load(Ordering::SeqCst), 3);
+        assert!(matches!(rx.try_recv(), Ok(Done::Newer(Update::Installed(v))) if v == "9.0.0"));
+        assert!(rx.try_recv().is_err(), "it stops once it found one");
     }
 }

@@ -27,7 +27,7 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 - **Long sessions keep their thread.** Compaction updates the notes of the last compaction instead of summarising a
   summary, keeps the request being worked on word for word, and carries the list of files read and changed.
 - **Your provider, your keys, nothing else.** OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, with
-  prompt caching where the provider offers it. No telemetry; besides them it asks only npm, once a day, for a newer codezal (see Updating). Keys stay out of
+  prompt caching where the provider offers it. No telemetry; besides them it asks only npm, at each start and hourly, for a newer codezal (see Updating). Keys stay out of
   session files, and
   commands run with variables that look like secrets removed from their environment.
 - **Guards that explain themselves.** In `ask` mode, "always allow" covers the command's leading words, which the
@@ -68,15 +68,15 @@ for Windows must be installed (or `CODEZAL_GIT_BASH_PATH` set to its `bash.exe`)
 
 ### Updating
 
-Once a day at most, the terminal UI asks npm for the latest release, in the background. A newer one is installed
-then, with the package manager that installed this codezal (npm, pnpm or bun), its output going to
-`~/.codezal/logs/update.log`; the codezal running goes on as it is, and the banner says to start it again for the new
-one. A version is installed on its own once: if that fails, the banner says so and `/update` tries again and says
-why. `/update` looks and installs at any time without quitting, and so does `codezal update` from a shell (`--check`
-only says whether there is one). `"autoUpdate": false` in `~/.codezal/config.json` keeps it to saying a newer one is
-out, `"checkForUpdates": false` stops the daily look, and `codezal exec` and `codezal acp` never look. On Windows,
-where a running program cannot be written over, it gives the command to run once every codezal is closed. A codezal
-built from source is updated from its source.
+The terminal UI asks npm for the latest release each time it starts and every hour while it stays open, in the
+background. A newer one is installed then, with the package manager that installed this codezal (npm, pnpm or bun), its
+output going to `~/.codezal/logs/update.log`; the codezal running goes on as it is, and the banner says to start it
+again for the new one. A version is installed on its own once: if that fails, the banner says so and `/update` tries
+again and says why. `/update` looks and installs at any time without quitting, and so does `codezal update` from a shell
+(`--check` only says whether there is one). `"autoUpdate": false` in `~/.codezal/config.json` keeps it to saying a newer
+one is out, `"checkForUpdates": false` stops looking, and `codezal exec` and `codezal acp` never look. On Windows, where
+a running program cannot be written over, it gives the command to run once every codezal is closed. A codezal built from
+source is updated from its source.
 
 ## Use
 
@@ -586,7 +586,7 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   its closing fence has arrived; until then, and in a language without a grammar, it is drawn in the plain code
   colour. The colours come from the theme's `code` theme, on the terminal's own background.
 - **Network.** Codezal sends no telemetry; it talks to the model provider and the MCP servers you configure, and the
-  terminal UI asks npm once a day for a newer release (`"checkForUpdates": false` stops it).
+  terminal UI asks npm for a newer release at each start and hourly (`"checkForUpdates": false` stops it).
 
 ## ACP
 

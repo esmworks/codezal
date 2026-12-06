@@ -50,11 +50,14 @@ pub struct Options {
     /// (`notifications`). Mistakes in it are said in the transcript and leave the defaults in their place.
     pub tui: serde_json::Value,
     /// Looks for a newer release than this one, installing it unless the config says not to, to tell of under the
-    /// banner; it runs beside the TUI, which does not wait for it.
-    pub newer: Option<Pin<Box<dyn Future<Output = Option<Update>> + Send>>>,
+    /// banner. It is run at the start and every hour after, beside the TUI, which does not wait for it.
+    pub newer: Option<Arc<dyn Fn() -> NewerFuture + Send + Sync>>,
     /// Looks for a newer release now and installs it, for `/update`; an error says why it could not look.
     pub update_now: Arc<dyn Fn() -> UpdateFuture + Send + Sync>,
 }
+
+/// One look for a newer release; `None` when there is none, or no answer to tell of.
+pub type NewerFuture = Pin<Box<dyn Future<Output = Option<Update>> + Send>>;
 
 /// `/update`'s look for a newer release and its install.
 pub type UpdateFuture = Pin<Box<dyn Future<Output = Result<Update, String>> + Send>>;

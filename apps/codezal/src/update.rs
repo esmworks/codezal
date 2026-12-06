@@ -4,8 +4,7 @@ use anyhow::{bail, Context, Result};
 use codezal_core::update::{self, Installed, VERSION};
 
 pub async fn run(check_only: bool) -> Result<()> {
-    let home = codezal_store::default_home();
-    let latest = update::check_now(&home)
+    let latest = update::check_now()
         .await
         .context("cannot find the latest version")?;
     if !update::is_newer(&latest, VERSION) {

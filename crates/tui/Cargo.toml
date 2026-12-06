@@ -31,3 +31,7 @@ unicode-width = "0.2"
 # Asking the terminal what it can do reads the answer with poll, which only a Unix terminal is asked.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+# Paused time, so a test of the hourly look for a newer release does not wait hours.
+tokio = { workspace = true, features = ["test-util"] }

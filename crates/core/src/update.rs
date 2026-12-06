@@ -1,18 +1,19 @@
 //! Telling of a newer release, and `codezal update`.
 //!
-//! The terminal UI asks npm, where releases are published, for the latest version at most once a day, in the
-//! background so that starting is never held up, and keeps the answer in `update-check.json` in codezal's home.
-//! A newer one is installed then and there, the way this codezal was installed, so that keeping up needs no
+//! The terminal UI asks npm, where releases are published, for the latest version each time it starts and again
+//! every hour while it stays open, in the background so that starting is never held up. The answer is not kept
+//! from one start to the next: a release made an hour after the last look is then found at the next start, not a
+//! day later, and the request is one small JSON document. A newer one is installed then and there, the way this codezal was installed, so that keeping up needs no
 //! command to remember; the program running goes on as it is and the next start runs the new one. Each version is
 //! tried once on its own, so a package manager that keeps failing (no rights to the global folder, no network) is
 //! not run at every start; `/update` and `codezal update` try again. `"autoUpdate": false` keeps it to saying a
 //! newer one is out. Windows does not let a running program be written over, so there it only says.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// The package releases are published as.
 pub const PACKAGE: &str = "@esmworks/codezal";
@@ -21,33 +22,15 @@ const LATEST: &str = "https://registry.npmjs.org/@esmworks%2Fcodezal/latest";
 /// Asks another address in place of [`LATEST`], answering like it. It also turns the check on in a debug build,
 /// where it is otherwise off: those are built from source and run by tests, which must not reach the network.
 pub const URL_VAR: &str = "CODEZAL_UPDATE_URL";
-pub const FILE: &str = "update-check.json";
 /// The version installed on its own last, so a failing install is not run again at every start.
 const TRIED: &str = "update-tried";
 /// Where the package manager's output goes; it outlives the program that started it when that one is quit.
 const LOG: &str = "logs/update.log";
 /// How long the package manager is given before the install is told as failed.
 const INSTALL_TIME: Duration = Duration::from_secs(10 * 60);
-/// How long an answer is kept before npm is asked again.
-const KEEP: Duration = Duration::from_secs(20 * 60 * 60);
 const ASK_TIME: Duration = Duration::from_secs(5);
 /// The version of this codezal.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Checked {
-    /// Seconds since 1970.
-    checked_at: u64,
-    latest: String,
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 /// The address to ask, or `None` where codezal does not look: a debug build with no address given.
 fn address() -> Option<String> {
@@ -56,10 +39,6 @@ fn address() -> Option<String> {
         None if cfg!(debug_assertions) => None,
         None => Some(LATEST.to_string()),
     }
-}
-
-fn read(home: &Path) -> Option<Checked> {
-    serde_json::from_str(&std::fs::read_to_string(home.join(FILE)).ok()?).ok()
 }
 
 /// Asks npm for the latest version.
@@ -88,35 +67,16 @@ pub async fn latest(url: &str) -> Result<String> {
     Ok(answer.version)
 }
 
-fn keep(home: &Path, latest: &str) {
-    let text = serde_json::to_string(&Checked {
-        checked_at: now(),
-        latest: latest.to_string(),
-    })
-    .unwrap_or_default();
-    let _ = std::fs::create_dir_all(home);
-    if let Err(e) = std::fs::write(home.join(FILE), text) {
-        tracing::debug!("cannot keep the update check: {e}");
-    }
-}
-
-/// A newer version than this one, to tell of when the terminal UI starts. The kept answer is used while it is
-/// fresh; otherwise npm is asked, which fails quietly: no network is no reason to say anything.
-pub async fn newer(home: &Path) -> Option<String> {
+/// A newer version than this one, for the terminal UI to tell of. npm is asked each time, which fails quietly: no
+/// network is no reason to say anything.
+pub async fn newer() -> Option<String> {
     let url = address()?;
-    let kept = read(home).filter(|c| now().saturating_sub(c.checked_at) < KEEP.as_secs());
-    let latest = match kept {
-        Some(c) => c.latest,
-        None => match latest(&url).await {
-            Ok(v) => {
-                keep(home, &v);
-                v
-            }
-            Err(e) => {
-                tracing::debug!("update check: {e:#}");
-                return None;
-            }
-        },
+    let latest = match latest(&url).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!("update check: {e:#}");
+            return None;
+        }
     };
     is_newer(&latest, VERSION).then_some(latest)
 }
@@ -198,10 +158,10 @@ pub enum Found {
     Failed { version: String, why: String },
 }
 
-/// The terminal UI's look when it starts: a newer release than this one, installed unless `install` is off or
-/// this version was tried on its own before. `None` when there is none, or no answer to tell of.
-pub async fn daily(home: &Path, install: bool) -> Option<Found> {
-    let version = newer(home).await?;
+/// The terminal UI's look, at the start and every hour after: a newer release than this one, installed unless
+/// `install` is off or this version was tried on its own before. `None` when there is none, or no answer to tell of.
+pub async fn look(home: &Path, install: bool) -> Option<Found> {
+    let version = newer().await?;
     Some(on_start(home, version, install).await)
 }
 
@@ -225,7 +185,7 @@ async fn on_start(home: &Path, version: String, install: bool) -> Found {
 
 /// Asks for the latest version anew and installs it when it is newer: `/update` in the terminal UI.
 pub async fn update_now(home: &Path) -> Result<Found> {
-    let latest = check_now(home).await?;
+    let latest = check_now().await?;
     if !is_newer(&latest, VERSION) {
         return Ok(Found::Latest);
     }
@@ -333,15 +293,13 @@ pub async fn version_of(exe: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Asks for the latest version anew, and keeps the answer for the terminal UI.
-pub async fn check_now(home: &Path) -> Result<String> {
+/// Asks for the latest version, in a debug build too: `/update` and `codezal update`.
+pub async fn check_now() -> Result<String> {
     let url = std::env::var(URL_VAR)
         .ok()
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| LATEST.to_string());
-    let v = latest(&url).await?;
-    keep(home, &v);
-    Ok(v)
+    latest(&url).await
 }
 
 #[cfg(test)]
@@ -437,14 +395,5 @@ mod tests {
         );
         let told = on_start(home.path(), "99.0.0".into(), false).await;
         assert!(matches!(told, Found::Out { how, .. } if how.contains("codezal update")));
-    }
-
-    #[test]
-    fn a_kept_answer_is_read_back() {
-        let home = tempfile::tempdir().unwrap();
-        keep(home.path(), "9.9.9");
-        let c = read(home.path()).unwrap();
-        assert_eq!(c.latest, "9.9.9");
-        assert!(now() - c.checked_at < 60);
     }
 }
