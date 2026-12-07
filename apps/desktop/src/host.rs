@@ -268,6 +268,9 @@ impl Host {
         self.session = None;
         self.live = false;
         self.opening = false;
+        // A message waiting for a session that is no longer wanted goes back to the composer, not into the next
+        // chat opened.
+        self.give_back();
         self.pending.clear();
         self.permissions.clear();
         self.questions.clear();
@@ -364,6 +367,16 @@ impl Host {
         }
     }
 
+    /// Puts a message that was waiting for a new chat's session back in the composer, when no session came for it:
+    /// the window goes back to the home screen with it, to send again or elsewhere.
+    fn give_back(&mut self) {
+        if self.session.is_none()
+            && let Some(text) = self.queued.take()
+        {
+            crate::prompts::put_back(self, &text);
+        }
+    }
+
     /// Keeps the models another agent's session offers, for the model list to show before it runs again.
     fn note_models(&mut self, name: &str, state: &serde_json::Value) {
         let models = crate::choices::Choices::read(state)
@@ -414,14 +427,17 @@ impl Host {
                     self.live = false;
                     self.opening = false;
                     self.settled = true;
+                    self.give_back();
                     self.choices.error = Some(why);
                     crate::prompts::gone(self);
                 }
             }
+            // A failure of an agent whose chat is not shown is of a chat left since; the one shown is not touched.
             Incoming::Failed(why) => {
-                self.opening = false;
-                self.settled = true;
                 if shown {
+                    self.opening = false;
+                    self.settled = true;
+                    self.give_back();
                     self.choices.error = Some(why);
                 }
             }
@@ -429,7 +445,7 @@ impl Host {
             Incoming::Update(ref n) => {
                 if let codezal_protocol::SessionUpdate::SessionInfoUpdate { title: Some(t), .. } =
                     &n.update
-                    && self.record.rename(&n.session_id, t)
+                    && self.record.retitle(&n.session_id, t)
                 {
                     self.keep_record();
                 }
@@ -442,6 +458,23 @@ impl Host {
             } => {
                 self.note_models(&name, state);
                 self.pool.sessions.insert(session.clone(), name);
+                // Asked for while its chat was shown, and come after the window moved to a chat of another agent.
+                if !shown {
+                    self.ask(Ask::Close {
+                        session: session.clone(),
+                    });
+                    return;
+                }
+                self.take(m);
+            }
+            Incoming::Ended { ref session, .. } => {
+                // An answer counts as the chat's latest news, as a message does.
+                if let Some(c) = self.record.get(session) {
+                    let (agent, cwd) = (c.agent.clone(), c.cwd.clone());
+                    let now = chrono::Utc::now().to_rfc3339();
+                    self.record.touch(session, &agent, &cwd, None, &now);
+                    self.store_record();
+                }
                 self.take(m);
             }
             Incoming::Prepared { cwd, result } => {
@@ -475,13 +508,21 @@ impl Host {
                 self.ask(Ask::List);
             }
             Incoming::Gone(why) => {
+                if let Some(r) = self.pool.own.as_mut() {
+                    r.status = Some(why.clone());
+                    r.gone = true;
+                }
                 self.status = Some(why);
-                self.live = false;
-                self.opening = false;
-                self.settled = true;
                 // An answer on its way is lost with codezal; the card asks again once it is back.
                 self.cards.quota.waiting = false;
-                crate::prompts::gone(self);
+                // A chat on another agent goes on without it.
+                if self.chat_agent.is_none() {
+                    self.live = false;
+                    self.opening = false;
+                    self.settled = true;
+                    self.give_back();
+                    crate::prompts::gone(self);
+                }
             }
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
@@ -511,6 +552,13 @@ impl Host {
                 cwd,
                 state,
             } => {
+                // Only the chat being opened, or the new one a message waits for, is taken; one asked for before the
+                // window moved to another chat is closed.
+                let new = self.session.is_none() && self.opening;
+                if self.session.as_deref() != Some(session.as_str()) && !new {
+                    self.ask(Ask::Close { session });
+                    return;
+                }
                 self.opening = false;
                 self.cwd = cwd;
                 crate::choices::opened(self, &session, &state);
@@ -536,9 +584,13 @@ impl Host {
             Incoming::Failed(why) => {
                 // A list asked for again may be what failed; the next news may ask once more.
                 self.relisting = false;
-                self.opening = false;
                 self.status = Some(why);
-                self.settled = true;
+                // What failed with a chat of another agent shown was asked for before the window moved to it.
+                if self.chat_agent.is_none() {
+                    self.opening = false;
+                    self.settled = true;
+                    self.give_back();
+                }
             }
             Incoming::Ended { session, how } => {
                 if self.session.as_deref() == Some(session.as_str()) {
@@ -864,5 +916,67 @@ fn first_line(text: &str) -> String {
     match line.char_indices().nth(60) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Host;
+    use crate::agent::Incoming;
+    use serde_json::json;
+
+    fn opened(session: &str) -> Incoming {
+        Incoming::Opened {
+            session: session.into(),
+            cwd: "/p".into(),
+            state: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_session_asked_for_before_the_window_moved_on_does_not_replace_the_chat_shown() {
+        let mut s = Host::for_test("/p");
+        // A Codezal chat is being opened.
+        s.session = Some("z1".into());
+        s.opening = true;
+        // Another agent's session, asked for while its chat was shown, comes late.
+        s.take_other("claude".into(), opened("c9"));
+        // So does one of Codezal's own asked for before.
+        s.take(opened("z0"));
+        assert_eq!(s.session.as_deref(), Some("z1"));
+        assert!(s.opening);
+        // The other agent's failure is of the chat left, not of this one.
+        s.take_other("claude".into(), Incoming::Failed("gone".into()));
+        assert!(s.opening);
+        s.take(opened("z1"));
+        assert_eq!(s.session.as_deref(), Some("z1"));
+        assert!(!s.opening);
+    }
+
+    #[test]
+    fn a_message_no_session_came_for_goes_back_to_the_composer_on_the_home_screen() {
+        let mut s = Host::for_test("/p");
+        s.chat_agent = Some("claude".into());
+        s.queued = Some("hello".into());
+        s.opening = true;
+        s.take_other("claude".into(), Incoming::Failed("sign in first".into()));
+        assert!(s.on_home());
+        assert_eq!(s.edit.text, "hello");
+        assert_eq!(s.choices.error.as_deref(), Some("sign in first"));
+
+        // A new chat let go of while its message waited gives it back too.
+        s.edit = rune::TextEdit::new("");
+        s.queued = Some("again".into());
+        s.opening = true;
+        s.new_session();
+        assert!(s.on_home());
+        assert_eq!(s.edit.text, "again");
+    }
+
+    #[test]
+    fn a_title_is_its_first_line_cut_short() {
+        assert_eq!(super::first_line("\n  Fix the build \nmore"), "Fix the build");
+        let long = "é".repeat(70);
+        assert_eq!(super::first_line(&long).chars().count(), 61);
     }
 }

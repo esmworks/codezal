@@ -186,7 +186,7 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
 }
 
 /// Puts `text` in the composer to send again or change, unless something is typed there already.
-fn put_back(s: &mut Host, text: &str) {
+pub fn put_back(s: &mut Host, text: &str) {
     if s.edit.text.trim().is_empty() && !text.is_empty() {
         s.edit = TextEdit::new(text);
         s.edit.focused = true;

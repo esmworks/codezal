@@ -22,6 +22,12 @@ pub struct Chat {
     pub cwd: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// The title was given in the window, so the agent's own titles leave it.
+    #[serde(default)]
+    pub named: bool,
+    /// Archived in the window; that agent keeps no archive.
+    #[serde(default)]
+    pub archived: bool,
     /// RFC 3339, when it last had a message or an answer.
     pub updated_at: String,
 }
@@ -77,16 +83,41 @@ impl Record {
                 agent: agent.to_owned(),
                 cwd: cwd.to_owned(),
                 title: title.map(str::to_owned),
+                named: false,
+                archived: false,
                 updated_at: now.to_owned(),
             }),
         }
     }
 
-    /// Gives chat `id` a title; whether it is one of the record's.
+    /// Gives chat `id` the title typed for it in the window; whether it is one of the record's.
     pub fn rename(&mut self, id: &str, title: &str) -> bool {
         match self.chats.iter_mut().find(|c| c.session_id == id) {
             Some(c) => {
                 c.title = Some(title.to_owned());
+                c.named = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes the title chat `id`'s agent gives it, unless one was typed for it; whether it changed.
+    pub fn retitle(&mut self, id: &str, title: &str) -> bool {
+        match self.chats.iter_mut().find(|c| c.session_id == id) {
+            Some(c) if !c.named && c.title.as_deref() != Some(title) => {
+                c.title = Some(title.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Archives chat `id`, or takes it out of the archive; whether it is one of the record's.
+    pub fn set_archived(&mut self, id: &str, on: bool) -> bool {
+        match self.chats.iter_mut().find(|c| c.session_id == id) {
+            Some(c) => {
+                c.archived = on;
                 true
             }
             None => false,
@@ -117,7 +148,7 @@ impl Record {
                 "cwd": c.cwd,
                 "title": c.title,
                 "updatedAt": c.updated_at,
-                "_meta": {"codezal": {"agent": c.agent}},
+                "_meta": {"codezal": {"agent": c.agent, "archived": c.archived}},
             })
         })
     }
@@ -166,7 +197,12 @@ mod tests {
         assert_eq!(ids, ["c1", "z1", "g1", "z2"]);
         assert_eq!(all[0]["title"], "Hello");
         assert_eq!(all[0]["_meta"]["codezal"]["agent"], "claude");
+        assert!(r.set_archived("c1", true) && !r.set_archived("z1", true));
+        assert_eq!(r.merge(Vec::new())[0]["_meta"]["codezal"]["archived"], true);
+        // The agent's titles replace one the window guessed, not one typed for it.
+        assert!(r.retitle("c1", "Agent's") && r.get("c1").unwrap().title.as_deref() == Some("Agent's"));
         assert!(r.rename("g1", "New") && !r.rename("z1", "x"));
+        assert!(!r.retitle("g1", "Agent's") && r.get("g1").unwrap().title.as_deref() == Some("New"));
         assert!(r.remove("g1") && !r.remove("g1"));
     }
 

@@ -44,14 +44,16 @@ pub struct Form {
     pub note: Option<String>,
 }
 
-/// The host of an address, the name a provider gets when none is typed.
+/// The host of an address, the name a provider gets when none is typed: without a user and password before it,
+/// its port after it, or the brackets of an IPv6 one.
 pub fn host(address: &str) -> String {
-    address
-        .split("://")
-        .nth(1)
-        .and_then(|r| r.split(['/', ':']).next())
-        .unwrap_or_default()
-        .to_owned()
+    let rest = address.split_once("://").map_or("", |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let at = authority.rsplit('@').next().unwrap_or_default();
+    match at.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
+        None => at.split(':').next().unwrap_or_default().to_owned(),
+    }
 }
 
 /// What `_codezal/providers/add` is sent for what was typed, or why it cannot be sent.
@@ -424,6 +426,9 @@ mod tests {
         assert!(params(Api::OpenAi, "localhost:11434", "x", "").is_err());
         assert!(params(Api::OpenAi, "https://", "", "").is_err());
         assert_eq!(host("http://127.0.0.1:8080/v1"), "127.0.0.1");
+        assert_eq!(host("http://[::1]:11434/v1"), "::1");
+        assert_eq!(host("https://user:pw@gw.example.com/v1"), "gw.example.com");
+        assert_eq!(host("https://gw.example.com?x=1"), "gw.example.com");
     }
 
     #[test]
@@ -434,7 +439,7 @@ mod tests {
 
     #[test]
     fn a_provider_whose_model_the_open_chat_uses_is_in_use() {
-        let mut s = crate::host::Host::new("/nowhere".into());
+        let mut s = crate::host::Host::for_test("/nowhere");
         assert!(!in_use(&s, "my-lab"));
         let model = Choice {
             id: "model".into(),

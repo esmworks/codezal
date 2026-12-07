@@ -270,6 +270,7 @@ fn set_pinned(s: &mut Host, ids: &[String], on: bool) {
 
 /// Puts chats in the archive or takes them out, in the agent, which keeps the marks; shown here at once.
 fn set_archived(s: &mut Host, ids: &[String], on: bool) {
+    let mut recorded = false;
     for id in ids {
         s.sidebar.saved.set_archived(id, on);
         if let Some(v) = s
@@ -279,8 +280,10 @@ fn set_archived(s: &mut Host, ids: &[String], on: bool) {
         {
             mark_archived(v, on);
         }
-        // Another agent keeps no archive; the sidebar's own record is enough.
-        if s.pool.agent_of(id).is_none() {
+        // Another agent keeps no archive: the window's record of the chat keeps the mark.
+        if s.record.set_archived(id, on) {
+            recorded = true;
+        } else if s.pool.agent_of(id).is_none() {
             s.ask(Ask::Archive {
                 session: id.clone(),
                 archived: on,
@@ -288,6 +291,9 @@ fn set_archived(s: &mut Host, ids: &[String], on: bool) {
         }
     }
     s.sidebar.save();
+    if recorded {
+        s.keep_record();
+    }
 }
 
 fn set_closed(s: &mut Host, key: &str, on: bool) {

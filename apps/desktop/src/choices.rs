@@ -163,9 +163,12 @@ pub fn take_ahead(s: &mut Host) -> Option<String> {
     Some(session)
 }
 
-/// Whether the session for the home screen's folder was opened ahead, or could not be.
+/// Whether the session for the home screen's folder was opened ahead, could not be, or will not be asked for: with
+/// no folder, or with the agent of new chats stopped.
 pub fn settled(s: &Host) -> bool {
-    matches!(&s.choices.ahead, Ahead::Ready { cwd, .. } | Ahead::Failed { cwd } if *cwd == s.cwd)
+    s.cwd.is_empty()
+        || s.pool.get(s.chat_agent.as_deref()).is_some_and(|r| r.gone)
+        || matches!(&s.choices.ahead, Ahead::Ready { cwd, .. } | Ahead::Failed { cwd } if *cwd == s.cwd)
 }
 
 /// Whether the session for this folder is on its way, so a message waits for it instead of opening another.
