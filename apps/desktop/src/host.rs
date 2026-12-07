@@ -560,6 +560,9 @@ impl Host {
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
+                    if matches!(n.update, codezal_protocol::SessionUpdate::CursorUpdate { .. }) {
+                        crate::prompts::moved(self);
+                    }
                     self.panel.background.note(&n.session_id, &n.update);
                     // A new chat is kept, and listed, from its first message on, which the list asked for when
                     // it opened may have come too early to hold; its turn's news says it is there by now.

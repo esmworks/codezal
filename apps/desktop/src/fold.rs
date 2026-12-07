@@ -41,6 +41,8 @@ pub struct Fold {
     replaying: bool,
     /// The model the replies now coming are written by, as the chat had it when its message went.
     pub model: Option<ModelRef>,
+    /// Where another agent said the person's messages can be branched at.
+    pub cursors: crate::cursors::Cursors,
 }
 
 impl Fold {
@@ -57,6 +59,7 @@ impl Fold {
             cost: None,
             replaying: false,
             model: None,
+            cursors: Default::default(),
         }
     }
 
@@ -86,8 +89,14 @@ impl Fold {
 
     /// The person's words: they close the reply before them, and the agent's next output starts a new one.
     pub fn user(&mut self, text: &str, now: i64) {
+        self.said(text, None, now);
+    }
+
+    /// The person's words, with the agent's id for them when it replays them.
+    fn said(&mut self, text: &str, theirs: Option<&str>, now: i64) {
         self.close(now);
         let id = self.id("u");
+        self.cursors.said(&id, theirs, text);
         if !self.replaying {
             set_user_created(&id, now);
         }
@@ -156,7 +165,11 @@ impl Fold {
 
     pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
         match update {
-            SessionUpdate::UserMessageChunk { content, meta, .. } => {
+            SessionUpdate::UserMessageChunk {
+                content,
+                meta,
+                message_id,
+            } => {
                 let text = block_text(content);
                 let news = meta
                     .as_ref()
@@ -178,10 +191,14 @@ impl Fold {
                     last.push_str("\n\n");
                     last.push_str(&text);
                 } else {
-                    self.user(&text, now);
+                    self.said(&text, message_id.as_deref(), now);
                 }
             }
-            SessionUpdate::AgentMessageChunk { content, .. } => {
+            SessionUpdate::AgentMessageChunk {
+                content,
+                message_id,
+            } => {
+                self.cursors.saw("agent_message", message_id.as_deref());
                 let text = block_text(content);
                 let a = self.reply(now);
                 finish_reasoning(a, now);
@@ -194,7 +211,11 @@ impl Fold {
                     t.push_str(&text);
                 }
             }
-            SessionUpdate::AgentThoughtChunk { content, .. } => {
+            SessionUpdate::AgentThoughtChunk {
+                content,
+                message_id,
+            } => {
+                self.cursors.saw("agent_thought", message_id.as_deref());
                 let text = block_text(content);
                 let a = self.reply(now);
                 match a.parts.last_mut() {
@@ -211,6 +232,7 @@ impl Fold {
                 }
             }
             SessionUpdate::ToolCall(call) => {
+                self.cursors.saw("tool_call", Some(&call.tool_call_id));
                 self.calls
                     .insert(call.tool_call_id.clone(), (call.kind, call.title.clone()));
                 let raw = call.raw_input.clone().unwrap_or(Value::Null);
@@ -234,6 +256,11 @@ impl Fold {
                 self.update_call(&update);
             }
             SessionUpdate::ToolCallUpdate(u) => self.update_call(u),
+            SessionUpdate::CursorUpdate {
+                cursor_id,
+                anchor,
+                capabilities,
+            } => self.cursors.announced(cursor_id, anchor, capabilities),
             SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t.clone()),
             SessionUpdate::UsageUpdate { cost: Some(c), .. } => {
                 self.cost = Some(format!("{:.2} {}", c.amount, c.currency))

@@ -133,6 +133,25 @@ impl Record {
         true
     }
 
+    /// Lists chat `to`, branched from chat `from` on the same agent, under `from`'s title: in `from`'s place
+    /// when it `replaces` it, as going back does. Whether `from` is one of the record's.
+    pub fn branch(&mut self, from: &str, to: &str, replaces: bool, now: &str) -> bool {
+        let Some(i) = self.chats.iter().position(|c| c.session_id == from) else {
+            return false;
+        };
+        let mut c = self.chats[i].clone();
+        c.session_id = to.to_owned();
+        c.updated_at = now.to_owned();
+        c.archived = false;
+        if replaces {
+            self.chats[i] = c;
+        } else {
+            c.named = false;
+            self.chats.push(c);
+        }
+        true
+    }
+
     /// Takes chat `id` off the list; its agent keeps its history. Whether it was one of the record's.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.chats.len();
@@ -204,6 +223,19 @@ mod tests {
         assert!(r.rename("g1", "New") && !r.rename("z1", "x"));
         assert!(!r.retitle("g1", "Agent's") && r.get("g1").unwrap().title.as_deref() == Some("New"));
         assert!(r.remove("g1") && !r.remove("g1"));
+    }
+
+    #[test]
+    fn a_branch_is_listed_beside_its_chat_or_in_its_place_when_going_back() {
+        let mut r = Record::default();
+        r.touch("c1", "claude", "/p", Some("Hi"), "2026-12-07T10:00:00Z");
+        r.rename("c1", "Named");
+        assert!(r.branch("c1", "c2", false, "2026-12-07T11:00:00Z"));
+        let b = r.get("c2").unwrap();
+        assert_eq!((b.title.as_deref(), b.named, b.agent.as_str()), (Some("Named"), false, "claude"));
+        assert!(r.branch("c2", "c3", true, "2026-12-07T12:00:00Z"));
+        assert!(r.get("c2").is_none() && r.get("c3").is_some() && r.chats.len() == 2);
+        assert!(!r.branch("z1", "z2", false, "2026-12-07T12:00:00Z"));
     }
 
     #[test]

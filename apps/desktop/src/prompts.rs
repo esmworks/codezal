@@ -1,9 +1,13 @@
 //! The row under each of the person's messages: Copy, Go back to here, and Branch from here.
 //!
-//! Going back and branching name a message by its place in codezal's history. That history holds messages the
-//! window shows otherwise or not at all (news the agent put in for the model), so the window's messages are matched
-//! to codezal's list by their words, in order. A message with no match, or one sent while its turn still runs,
-//! shows Copy alone: a wrong place would cut the conversation somewhere else.
+//! In a chat of Codezal's, going back and branching name a message by its place in codezal's history. That history
+//! holds messages the window shows otherwise or not at all (news the agent put in for the model), so the window's
+//! messages are matched to codezal's list by their words, in order. A message with no match, or one sent while its
+//! turn still runs, shows Copy alone: a wrong place would cut the conversation somewhere else.
+//!
+//! In a chat on another agent a message is named by the cursor the agent announced before it (see
+//! [`crate::cursors`]), and only branching is the agent's: going back branches there too, and the branch takes
+//! the chat's place in the list. The chat gone back from stays in the agent's own history.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,7 +18,7 @@ use serde_json::Value;
 use session_view::palette::Pal;
 use session_view::timeline::user_menu_button;
 
-use crate::agent::Ask;
+use crate::agent::{Ask, At};
 use crate::fold::Fold;
 use crate::host::Host;
 use crate::{icons, words};
@@ -28,8 +32,22 @@ pub struct State {
     asking: bool,
     /// Going back or branching is on its way; the buttons wait for it.
     busy: bool,
+    /// A branch asked of another agent: the chat it is of, the message branched at, and whether it takes that
+    /// chat's place, as going back does. The agent's answer holds neither the message nor what it was for.
+    branching: Option<Branching>,
     /// Moves on whenever what the rows show changes, for the timeline to build them again.
     version: u64,
+}
+
+struct Branching {
+    from: String,
+    text: String,
+    replaces: bool,
+}
+
+/// What the rows can do changed: another agent said where a message can be branched at.
+pub fn moved(s: &mut Host) {
+    s.prompts.version += 1;
 }
 
 /// The session's history changed (it opened, a turn ended): its places are read again.
@@ -110,16 +128,38 @@ fn matched(shown: &[(String, String)], points: &[(usize, String)]) -> HashMap<St
     places
 }
 
-fn place(s: &Host, id: &str) -> Option<(String, usize)> {
+fn place(s: &Host, id: &str) -> Option<(String, At)> {
+    if s.foreign() {
+        let session = s.session.clone()?;
+        let cursor = s.fold.borrow().cursors.before(id)?.to_owned();
+        return Some((session, At::Cursor(cursor)));
+    }
     let (session, places) = s.prompts.places.as_ref()?;
     (s.session.as_deref() == Some(session.as_str()))
-        .then(|| places.get(id).map(|&i| (session.clone(), i)))
+        .then(|| places.get(id).map(|&i| (session.clone(), At::Index(i))))
         .flatten()
 }
 
+/// The words of the person's message `id`.
+fn said(s: &Host, id: &str) -> Option<String> {
+    s.fold
+        .borrow()
+        .transcript
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::User { id: i, text } if i == id => Some(text.clone()),
+            _ => None,
+        })
+}
+
 fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
-    let Some((session, index)) = place(s, id) else {
+    let Some((session, at)) = place(s, id) else {
         return;
+    };
+    let index = match at {
+        At::Index(index) => index,
+        cursor @ At::Cursor(_) => return branch(s, session, cursor, id, true, tx),
     };
     // The agent sends what is left of the history before it answers, as it does when a chat opens.
     s.fold = RefCell::new(Fold::replay(&session));
@@ -153,17 +193,21 @@ pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
 }
 
 fn fork(s: &mut Host, id: &str, tx: &mut Tx) {
-    let Some((session, index)) = place(s, id) else {
-        return;
-    };
+    if let Some((session, at)) = place(s, id) {
+        branch(s, session, at, id, false, tx);
+    }
+}
+
+fn branch(s: &mut Host, session: String, at: At, id: &str, replaces: bool, tx: &mut Tx) {
     s.prompts.busy = true;
     s.prompts.version += 1;
-    let cwd = s.cwd.clone();
-    s.ask(Ask::Fork {
-        session,
-        index,
-        cwd,
+    s.prompts.branching = Some(Branching {
+        from: session.clone(),
+        text: said(s, id).unwrap_or_default(),
+        replaces,
     });
+    let cwd = s.cwd.clone();
+    s.ask(Ask::Fork { session, at, cwd });
     tx.instant();
 }
 
@@ -171,12 +215,21 @@ fn fork(s: &mut Host, id: &str, tx: &mut Tx) {
 pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
     s.prompts.busy = false;
     s.prompts.version += 1;
+    let asked = s.prompts.branching.take();
     let opened = result.and_then(|v| {
         let id = v["sessionId"].as_str().ok_or("no session")?.to_owned();
-        Ok((id, v["text"].as_str().unwrap_or_default().to_owned()))
+        let text = v["text"].as_str().map(str::to_owned);
+        Ok((id, text.or_else(|| asked.as_ref().map(|b| b.text.clone())).unwrap_or_default()))
     });
     match opened {
         Ok((id, text)) => {
+            // Another agent's chats are listed from the record: the branch is kept there, under the chat's title.
+            if let Some(b) = &asked {
+                let now = chrono::Utc::now().to_rfc3339();
+                if s.record.branch(&b.from, &id, b.replaces, &now) {
+                    s.keep_record();
+                }
+            }
             s.open_session(&id, &cwd);
             put_back(s, &text);
             s.ask(Ask::List);
@@ -199,16 +252,7 @@ fn copy_key(id: &str) -> String {
 
 /// The row under message `id`: Copy, and Go back and Branch where it has a place and nothing runs.
 pub fn view(s: &Host, p: &Pal, id: &str) -> Option<El> {
-    let body = s
-        .fold
-        .borrow()
-        .transcript
-        .messages
-        .iter()
-        .find_map(|m| match m {
-            Message::User { id: i, text } if i == id => Some(text.clone()),
-            _ => None,
-        })?;
+    let body = said(s, id)?;
     let key = copy_key(id);
     let glyph = session_view::copied::glyph(s, &key, 14.0, p.icon_muted);
     let copy = user_menu_button(p, format!("prompt-copy-{id}"), words::copy_message(), false)

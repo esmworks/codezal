@@ -34,6 +34,10 @@ pub mod method {
     /// message, for the client to open with `session/load`. The session branched from stays as it was, and no
     /// file is changed. `session/list` names the session a branch came from in `_meta.codezal.branchOf`.
     pub const SESSION_FORK: &str = "_codezal/session/fork";
+    /// Opening a branch as ACP's session cursors have it (still unstable there): `{sessionId, cursorId, cwd,
+    /// mcpServers}` starts a new session with the conversation before the cursor, one the agent announced with a
+    /// `cursor_update` that can `fork`. Another agent's, for a client that declared `session.cursors`.
+    pub const SESSION_FORK_AT_CURSOR: &str = "session/fork";
     /// Naming a session, Codezal's own: `{sessionId, title}` gives it that title in place of the one taken from
     /// its first message, said to the client as a `session_info_update`.
     pub const SESSION_RENAME: &str = "_codezal/session/rename";
@@ -315,6 +319,16 @@ pub enum SessionUpdate {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_at: Option<String>,
+    },
+    /// A place in the session a method can act at (ACP's session cursors, still unstable): `anchor` says
+    /// where, `{type, messageId | toolCallId, position: "before" | "after"}`, and `capabilities` what can be done
+    /// there, as `fork`. Sent only to a client that declared `session.cursors`.
+    CursorUpdate {
+        cursor_id: String,
+        #[serde(default)]
+        anchor: Value,
+        #[serde(default)]
+        capabilities: Value,
     },
     UsageUpdate {
         used: u64,

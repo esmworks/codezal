@@ -357,6 +357,9 @@ impl AcpClient {
                 "clientCapabilities": {
                     "fs": {"readTextFile": false, "writeTextFile": false},
                     "terminal": false,
+                    // Another agent then says where its sessions can be branched (ACP's session cursors);
+                    // a client that does not branch them passes the news over.
+                    "session": {"cursors": {}},
                     "_meta": {"codezal": codezal},
                 },
                 "clientInfo": {"name": "codezal", "version": env!("CARGO_PKG_VERSION")}

@@ -14,6 +14,7 @@ mod agent;
 mod agents;
 mod cards;
 mod choices;
+mod cursors;
 mod fold;
 mod home;
 mod host;

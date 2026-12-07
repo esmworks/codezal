@@ -96,10 +96,10 @@ pub enum Ask {
         session: String,
         index: usize,
     },
-    /// Starts a new chat with the conversation before the person's message at `index`.
+    /// Starts a new chat with the conversation before the person's message `at`.
     Fork {
         session: String,
-        index: usize,
+        at: At,
         cwd: String,
     },
     /// The work of the subagent whose own session is `sub`, run by `call`.
@@ -150,6 +150,14 @@ impl Ask {
             Ask::Models | Ask::Quota { .. } | Ask::List | Ask::Settings(_)
         )
     }
+}
+
+/// A message of the person's to branch at: by its place in the history Codezal's agent keeps, or by the cursor
+/// another agent announced before it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum At {
+    Index(usize),
+    Cursor(String),
 }
 
 /// What the agent sent back, in the order it came.
@@ -588,16 +596,19 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .map_err(|e| e.message);
             Incoming::Rewound { session, result }
         }
-        Ask::Fork {
-            session,
-            index,
-            cwd,
-        } => {
-            let result = client
-                .request(
+        Ask::Fork { session, at, cwd } => {
+            let (name, params) = match at {
+                At::Index(index) => (
                     method::SESSION_FORK,
                     json!({ "sessionId": session, "index": index }),
-                )
+                ),
+                At::Cursor(cursor) => (
+                    method::SESSION_FORK_AT_CURSOR,
+                    json!({ "sessionId": session, "cursorId": cursor, "cwd": cwd, "mcpServers": [] }),
+                ),
+            };
+            let result = client
+                .request(name, params)
                 .await
                 .map_err(|e| e.message);
             Incoming::Forked { cwd, result }
