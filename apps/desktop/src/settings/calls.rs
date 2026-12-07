@@ -10,18 +10,45 @@ pub enum Call {
     /// The providers codezal knows, each with where its key comes from.
     Providers,
     /// Checks a key with its provider and keeps it; the key goes nowhere else.
-    Login { provider: String, key: String },
+    Login {
+        provider: String,
+        key: String,
+    },
     /// Forgets the key kept for a provider.
-    Logout { provider: String },
+    Logout {
+        provider: String,
+    },
     /// Adds a provider at an address of the person's, once it answers with its models.
-    Add { params: Value },
+    Add {
+        params: Value,
+    },
     /// Removes a provider added here, with its key.
-    Remove { provider: String, name: String },
+    Remove {
+        provider: String,
+        name: String,
+    },
     /// The model and thinking level new chats get, and the choices for each, read from a session made for the
     /// purpose and closed again. With `set`, that option is changed first, which codezal keeps for new chats.
     Defaults {
         cwd: String,
         set: Option<(String, String)>,
+    },
+    /// The MCP servers a chat in `cwd` could use.
+    McpList {
+        cwd: String,
+    },
+    McpAdd {
+        params: Value,
+    },
+    McpRemove {
+        name: String,
+    },
+    McpLogout {
+        name: String,
+    },
+    /// The subagents of `cwd`.
+    Agents {
+        cwd: String,
     },
 }
 
@@ -39,6 +66,13 @@ pub enum Answer {
         result: Result<Value, String>,
     },
     Defaults(Result<Value, String>),
+    McpListed(Result<Value, String>),
+    /// A server was added (`added`), removed or signed out of.
+    McpChanged {
+        added: bool,
+        result: Result<Value, String>,
+    },
+    AgentsListed(Result<Value, String>),
 }
 
 /// An error reads as what codezal said of it; its code's name says little to the person.
@@ -86,6 +120,34 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
             }
         }
         Call::Defaults { cwd, set } => Answer::Defaults(defaults(client, cwd, set).await),
+        Call::McpList { cwd } => Answer::McpListed(result(
+            client
+                .request(method::MCP_LIST, json!({ "cwd": cwd }))
+                .await,
+        )),
+        Call::McpAdd { params } => Answer::McpChanged {
+            added: true,
+            result: result(client.request(method::MCP_ADD, params).await),
+        },
+        Call::McpRemove { name } => Answer::McpChanged {
+            added: false,
+            result: result(
+                client
+                    .request(method::MCP_REMOVE, json!({ "name": name }))
+                    .await,
+            ),
+        },
+        Call::McpLogout { name } => Answer::McpChanged {
+            added: false,
+            result: result(
+                client
+                    .request(method::MCP_LOGOUT, json!({ "name": name }))
+                    .await,
+            ),
+        },
+        Call::Agents { cwd } => Answer::AgentsListed(result(
+            client.request(method::AGENTS, json!({ "cwd": cwd })).await,
+        )),
     }
 }
 

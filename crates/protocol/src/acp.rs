@@ -60,6 +60,18 @@ pub mod method {
     /// Removes a provider added with `PROVIDERS_ADD`, with its key: `{providerId}`. One of the config file stays.
     pub const PROVIDERS_REMOVE: &str = "_codezal/providers/remove";
     pub const MODELS: &str = "_codezal/models";
+    /// The MCP servers a session in `{cwd?}` could use, Codezal's own: `{servers}`, each `{name, from, what,
+    /// notUsed, secrets, signedIn, removable}`. `secrets` names a server's variables and headers; their values are
+    /// never sent. `removable` marks one added with `MCP_ADD`, which `MCP_REMOVE` takes away.
+    pub const MCP_LIST: &str = "_codezal/mcp/list";
+    /// Adds an MCP server for new sessions: `{name, command?: [program, args...], url?, env?, headers?, replace?}`.
+    pub const MCP_ADD: &str = "_codezal/mcp/add";
+    pub const MCP_REMOVE: &str = "_codezal/mcp/remove";
+    /// Forgets the sign-in kept for an MCP server: `{name}` gives `{signedOut}`.
+    pub const MCP_LOGOUT: &str = "_codezal/mcp/logout";
+    /// The subagents the model can hand work to in `{cwd?}`: `{agents}`, each `{name, description, model, tools,
+    /// path}`, `path` null for a built-in one.
+    pub const AGENTS: &str = "_codezal/agents";
     /// How much of its plan a provider still allows, Codezal's own: `{providerId?}`, the provider in use without
     /// one, gives `{providerId, name, supported, windows}`, each window `{id, percent, resetsAt, exceeded}` with `id`
     /// fiveHour, weekly or monthly and `resetsAt` in epoch milliseconds or null. A provider that does not report

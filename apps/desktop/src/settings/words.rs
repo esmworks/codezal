@@ -100,6 +100,11 @@ pub fn keywords(page: super::Page) -> &'static str {
             "sağlayıcı anahtar api giriş çıkış anthropic openai openrouter",
             "provider key api login logout anthropic openai openrouter",
         ),
+        Services => pick(
+            "servis mcp sunucu bağlayıcı araç",
+            "service mcp server connector tool",
+        ),
+        Agents => pick("ajan alt ajan subagent görev", "agent subagent task"),
         Diagnostics => pick(
             "sürüm günlük klasör ev hata",
             "version log folder home debug",
@@ -672,4 +677,156 @@ pub fn restore() -> &'static str {
 
 pub fn delete() -> &'static str {
     pick("Sil", "Delete")
+}
+
+// Services.
+
+pub fn page_services() -> &'static str {
+    pick("Servisler", "Services")
+}
+
+pub fn servers() -> &'static str {
+    pick("MCP sunucuları", "MCP servers")
+}
+
+pub fn no_servers() -> &'static str {
+    pick(
+        "Bu klasörde kullanılan MCP sunucusu yok.",
+        "No MCP servers are used in this folder.",
+    )
+}
+
+pub fn named_in(from: &str) -> String {
+    if tr() {
+        format!("tanım: {from}")
+    } else {
+        format!("named in {from}")
+    }
+}
+
+pub fn sets_values(names: &str) -> String {
+    if tr() {
+        format!("ayarlar: {names} (değerleri gösterilmez)")
+    } else {
+        format!("sets {names} (values not shown)")
+    }
+}
+
+pub fn signed_in() -> &'static str {
+    pick("giriş yapıldı", "signed in")
+}
+
+pub fn not_used(why: &str) -> String {
+    if tr() {
+        format!("kullanılmıyor: {why}")
+    } else {
+        format!("not used: {why}")
+    }
+}
+
+pub fn sign_out() -> &'static str {
+    pick("Çıkış yap", "Sign out")
+}
+
+pub fn server_remove_confirm() -> &'static str {
+    pick("Eminim, kaldır", "Yes, remove")
+}
+
+pub fn add_server() -> &'static str {
+    pick("Sunucu ekle", "Add a server")
+}
+
+pub fn server_name() -> &'static str {
+    pick("Ad", "Name")
+}
+
+pub fn server_target() -> &'static str {
+    pick("Program ya da adres", "Program or address")
+}
+
+pub fn server_target_hint() -> &'static str {
+    pick(
+        "npx -y @modelcontextprotocol/server-filesystem . ya da https://…/mcp",
+        "npx -y @modelcontextprotocol/server-filesystem . or https://…/mcp",
+    )
+}
+
+pub fn server_values() -> &'static str {
+    pick("Değişkenler ya da başlıklar", "Variables or headers")
+}
+
+pub fn server_values_hint() -> &'static str {
+    pick(
+        "AD=değer, AD2=değer (isteğe bağlı)",
+        "NAME=value, NAME2=value (optional)",
+    )
+}
+
+pub fn server_needs_name() -> &'static str {
+    pick("Sunucuya bir ad verin.", "Give the server a name.")
+}
+
+pub fn server_needs_target() -> &'static str {
+    pick(
+        "Bir program ya da https:// ile başlayan bir adres yazın.",
+        "Type a program, or an address starting with https://.",
+    )
+}
+
+pub fn server_bad_values() -> &'static str {
+    pick(
+        "Değişkenleri AD=değer biçiminde, virgülle ayırarak yazın.",
+        "Write the values as NAME=value, separated by commas.",
+    )
+}
+
+pub fn adding() -> &'static str {
+    pick("Ekleniyor…", "Adding…")
+}
+
+pub fn server_added() -> &'static str {
+    pick(
+        "Sunucu eklendi; yeni sohbetlerde başlar.",
+        "The server was added; new chats start it.",
+    )
+}
+
+pub fn servers_about() -> &'static str {
+    pick(
+        "Buradan eklenenler codezal'ın mcp.json dosyasında durur ve yeni sohbetlerde başlar. Giriş isteyen bir sunucu için terminalde codezal mcp login <ad> çalıştırın.",
+        "Servers added here are kept in codezal's mcp.json and start in new chats. For a server that asks you to sign in, run codezal mcp login <name> in a terminal.",
+    )
+}
+
+// Agents.
+
+pub fn page_agents() -> &'static str {
+    pick("Ajanlar", "Agents")
+}
+
+pub fn subagents() -> &'static str {
+    pick("Alt ajanlar", "Subagents")
+}
+
+pub fn agent_model(model: &str) -> String {
+    format!("model: {model}")
+}
+
+pub fn agent_tools(tools: &str) -> String {
+    if tr() {
+        format!("araçlar: {tools}")
+    } else {
+        format!("tools: {tools}")
+    }
+}
+
+pub fn built_in() -> &'static str {
+    pick("Yerleşik", "Built in")
+}
+
+pub fn subagents_about() -> &'static str {
+    pick(
+        "Model bir işi bu ajanlardan birine verebilir. Yeni bir ajan, projenin ya da ev klasörünüzün .agents/agents (ya da .claude/agents) klasörüne konan, açıklaması olan bir Markdown dosyasıdır.",
+        "The model can hand a task to one of these agents. A new one is a Markdown file with a description, put in .agents/agents (or .claude/agents) in the project or your home folder.",
+    )
 }

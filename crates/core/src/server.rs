@@ -39,6 +39,7 @@ use crate::subagent::SubagentTool;
 use crate::{Asking, Client, Engine, Session};
 
 mod listing;
+mod setup;
 
 /// The client end of the connection, as the engine sees it.
 pub struct Peer {
@@ -687,7 +688,8 @@ async fn handle(
         }
         other => match crate::connect::handle(engine, other, &params).await {
             Some(answer) => answer,
-            None => Err(RpcError::method_not_found(other)),
+            None => setup::handle(engine, other, &params)
+                .unwrap_or_else(|| Err(RpcError::method_not_found(other))),
         },
     }
 }
