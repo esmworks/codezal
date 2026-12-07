@@ -157,8 +157,8 @@ try:
 
     # Codezal's providers stay listed on another agent; picking one goes back to Codezal for it.
     tui.type("/providers\r")
-    tui.wait_text("API keys")
-    check(s.find("OpenRouter") is not None, "another agent's /providers still lists Codezal's providers", s)
+    tui.wait_text("OpenRouter")
+    check(s.find("API keys") is None, "Codezal's providers are the way back, not a row of its own", s)
     tui.type("OpenRouter")
     tui.send("\r")
     tui.wait_text("now on Codezal", START)

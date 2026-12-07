@@ -71,7 +71,7 @@ impl Agents {
     }
 
     /// The `/providers` rows of the agents: the subscriptions, the config file's other agents, and Codezal's own
-    /// while another is in use. The one in use is marked.
+    /// while another is in use and Codezal's providers are not listed to go back with. The one in use is marked.
     pub fn rows(&self) -> Vec<Row> {
         let current = self.current.name.as_deref();
         let mut rows: Vec<Row> = SUBSCRIPTIONS
@@ -110,7 +110,8 @@ impl Agents {
             let row = agent_row(&name, &name, detail, OTHER, current == Some(name.as_str()));
             rows.push(row);
         }
-        if current.is_some() {
+        // Codezal's providers take it back to Codezal; only without them is Codezal itself the way back.
+        if current.is_some() && self.providers.is_empty() {
             rows.push(agent_row(
                 "",
                 "Codezal",
@@ -408,10 +409,14 @@ mod tests {
         assert_eq!(rows[3].group, OTHER);
         assert_eq!(rows[3].detail, "local-acp · not installed");
         // On another agent, that one is marked and Codezal's own is there to go back to.
-        let rows = agents(Some("gemini"), config).rows();
+        let mut on_gemini = agents(Some("gemini"), config);
+        let rows = on_gemini.rows();
         assert!(rows[2].current);
         let back = rows.last().unwrap();
         assert_eq!((back.id.as_str(), back.group.as_str()), (AGENT_ROW, API));
+        // With Codezal's providers listed, they are the way back.
+        on_gemini.providers = vec![json!({"providerId": "openai"})];
+        assert!(on_gemini.rows().iter().all(|r| r.id != AGENT_ROW));
         assert!(group_order("Connected") < group_order(SUBSCRIPTION));
         assert!(group_order(SUBSCRIPTION) < group_order("Not connected"));
     }
