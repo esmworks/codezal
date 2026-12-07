@@ -238,10 +238,18 @@ fn main() -> Result<()> {
                 let config = codezal_core::Config::load(&home)?;
                 let cwd = std::env::current_dir()?;
                 let own = codezal_client::Launch::codezal(std::env::current_exe()?);
-                let agent = match &cli.agent {
-                    None => own.clone(),
-                    Some(name) => codezal_client::Launch::named(&config.agents, name)
+                // The agent picked last in `/providers`, unless the command line asks for another or for Codezal's
+                // own (a model of its providers, a session of its own). One that is gone from the config is dropped.
+                let remembered =
+                    (cli.agent.is_none() && cli.model.is_none() && cli.resume.is_none())
+                        .then(|| codezal_core::config::last_agent(&home))
+                        .flatten()
+                        .and_then(|name| codezal_client::Launch::named(&config.agents, &name).ok());
+                let agent = match (&cli.agent, &remembered) {
+                    (Some(name), _) => codezal_client::Launch::named(&config.agents, name)
                         .map_err(anyhow::Error::msg)?,
+                    (None, Some(launch)) => launch.clone(),
+                    (None, None) => own.clone(),
                 };
                 // Another agent starts its own MCP servers; the project's `.mcp.json` is Codezal's to ask about.
                 if agent.is_codezal() {
@@ -276,6 +284,13 @@ fn main() -> Result<()> {
                                     .map(tui_update)
                                     .map_err(|e| format!("{e:#}"))
                             }) as _
+                        })
+                    },
+                    remembered: remembered.is_some(),
+                    remember: {
+                        let home = home.clone();
+                        std::sync::Arc::new(move |name: Option<&str>| {
+                            codezal_core::config::save_last_agent(&home, name)
                         })
                     },
                     home,

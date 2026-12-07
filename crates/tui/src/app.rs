@@ -322,15 +322,14 @@ pub struct App {
     done_tx: mpsc::UnboundedSender<Done>,
 }
 
-pub async fn run(opts: Options) -> Result<()> {
+pub async fn run(mut opts: Options) -> Result<()> {
     // Asked first, before anything reads the keyboard: the terminal's answers arrive with the keys, and keys typed
     // while the agent starts are kept rather than read as answers.
     let answers = crate::term::ask();
     // Read once the terminal has said what its background is, which `auto` goes by.
     let (notices, notify) = settings(&opts.tui);
     crate::highlight::warm();
-    let started = foreign::start(&opts.agent, &opts.log);
-    let (client, mut events) = match started.await {
+    let (client, mut events, fell_back) = match agents::start_first(&mut opts).await {
         Ok(started) => started,
         Err(e) => {
             // The asking left raw mode on; the screen was never taken.
@@ -425,7 +424,7 @@ pub async fn run(opts: Options) -> Result<()> {
             app.new_session().await;
         }
     }
-    for n in notices {
+    for n in notices.into_iter().chain(fell_back) {
         app.error(n);
     }
 

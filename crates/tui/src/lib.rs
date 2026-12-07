@@ -42,6 +42,11 @@ pub struct Options {
     pub own: codezal_client::Launch,
     /// The config file's `agents`, which `/providers` offers to switch to with the subscriptions.
     pub agents: serde_json::Value,
+    /// Whether `agent` is the one picked last rather than one the command line asked for: when it does not start,
+    /// Codezal's own starts in its place and the reason is said.
+    pub remembered: bool,
+    /// Remembers the agent picked in `/providers` for the next start, by its name; `None` for Codezal's own.
+    pub remember: Remember,
     pub cwd: PathBuf,
     /// Where the agent's stderr goes.
     pub log: PathBuf,
@@ -59,6 +64,9 @@ pub struct Options {
     /// Looks for a newer release now and installs it, for `/update`; an error says why it could not look.
     pub update_now: Arc<dyn Fn() -> UpdateFuture + Send + Sync>,
 }
+
+/// Keeps the agent picked in `/providers` for the next start: its name, or `None` for Codezal's own.
+pub type Remember = Arc<dyn Fn(Option<&str>) -> std::io::Result<()> + Send + Sync>;
 
 /// One look for a newer release; `None` when there is none, or no answer to tell of.
 pub type NewerFuture = Pin<Box<dyn Future<Output = Option<Update>> + Send>>;

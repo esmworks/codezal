@@ -205,6 +205,16 @@ pub fn save_last_thinking(home: &Path, level: Option<&str>) -> std::io::Result<(
     save_state(home, "thinking", level)
 }
 
+/// The agent picked last in `/providers`, by its name in `agents` or a subscription's; `None` for Codezal's own.
+pub fn last_agent(home: &Path) -> Option<String> {
+    saved_text(home, "agent").filter(|n| !n.is_empty())
+}
+
+/// Remembers the agent picked last, for the next start; `None` goes back to Codezal's own.
+pub fn save_last_agent(home: &Path, name: Option<&str>) -> std::io::Result<()> {
+    save_state(home, "agent", name)
+}
+
 /// Sets `key` in `state.json` to `value`, or takes it out, keeping the rest of the file.
 fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;

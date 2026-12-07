@@ -55,8 +55,8 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         finds: &[],
     },
     Subscription {
-        name: "antigravity",
-        title: "Antigravity",
+        name: "gemini",
+        title: "Gemini",
         via: "Antigravity CLI",
         program: "agy",
         args: &["acp"],
@@ -142,13 +142,13 @@ mod tests {
 
     #[test]
     fn a_subscription_starts_its_own_program_unless_the_config_names_another() {
-        let antigravity = Subscription::named("antigravity").unwrap();
-        let own = antigravity.launch(&Value::Null).unwrap();
+        let gemini = Subscription::named("gemini").unwrap();
+        let own = gemini.launch(&Value::Null).unwrap();
         assert_eq!(own.command_line(), "agy acp");
-        assert_eq!(own.name.as_deref(), Some("antigravity"));
-        let agents = json!({"antigravity": {"command": "/opt/agy", "args": ["acp", "--sandbox"]}});
+        assert_eq!(own.name.as_deref(), Some("gemini"));
+        let agents = json!({"gemini": {"command": "/opt/agy", "args": ["acp", "--sandbox"]}});
         assert_eq!(
-            antigravity.launch(&agents).unwrap().command_line(),
+            gemini.launch(&agents).unwrap().command_line(),
             "/opt/agy acp --sandbox"
         );
         assert!(Subscription::named("nobody").is_none());

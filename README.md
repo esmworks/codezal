@@ -653,17 +653,19 @@ client that says `_meta.codezal.interactive: false` runs unattended and is not a
 ### Driving another ACP agent
 
 The terminal UI can drive another ACP agent in place of Codezal's own. `/providers` lists, between the providers
-connected and those not, the subscriptions: Claude, ChatGPT and Antigravity, each through the vendor's own program, which
+connected and those not, the subscriptions: Claude, ChatGPT and Gemini, each through the vendor's own program, which
 signs in with its own login under its own terms (`claude-agent-acp` with Claude Code's, `codex-acp` with Codex's,
 `agy acp` with Antigravity's). Choosing one starts that program and opens a new session with it; the agent in use is
 kept until it answers. A program that is not installed is named with the command that installs it and the one that
 signs in to it; Codezal installs neither itself, since the program is of no use before its sign-in. Codezal is
-listed there too while another agent is in use, to go back to. Codezal never signs in for these programs, reads no
+listed there too while another agent is in use, to go back to. The agent picked there is the one the next `codezal`
+starts with, unless `--agent`, `--model` or `--resume` asks for another; when it does not start, Codezal's own
+starts in its place and says why. Codezal never signs in for these programs, reads no
 token of theirs and asks for no password.
 
 Other agents are named in `agents` in `~/.codezal/config.json`, with the program to start, its arguments and any
 variables to set for it; `/providers` lists them under the subscriptions. An entry named `claude`, `chatgpt` or
-`antigravity` takes that subscription's place. `codezal --agent <name>` starts the UI on one of them, or on a
+`gemini` takes that subscription's place. `codezal --agent <name>` starts the UI on one of them, or on a
 subscription (the desktop app takes the same `--agent <name>`):
 
 ```json

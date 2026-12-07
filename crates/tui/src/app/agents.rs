@@ -22,6 +22,8 @@ pub(crate) struct Agents {
     /// The one starting, while it starts: its title, and the program whose sign-in it uses when it is a
     /// subscription's own.
     pub starting: Option<(String, Option<&'static str>)>,
+    /// Keeps the one switched to for the next start.
+    pub remember: crate::Remember,
 }
 
 /// The group of the subscriptions in `/providers`, between the providers connected and those not.
@@ -41,6 +43,7 @@ impl Agents {
             current: opts.agent.clone(),
             log: opts.log.clone(),
             starting: None,
+            remember: opts.remember.clone(),
         }
     }
 
@@ -122,6 +125,35 @@ fn agent_row(name: &str, title: &str, detail: String, group: &str, current: bool
         current,
         deletable: false,
     }
+}
+
+/// Starts the agent the TUI opens with. The one picked last that does not start gives way to Codezal's own, which
+/// `opts` then names, and the reason is returned to be said; one the command line asked for is an error.
+pub(super) async fn start_first(
+    opts: &mut Options,
+) -> Result<(
+    Arc<AcpClient>,
+    mpsc::UnboundedReceiver<Event>,
+    Option<String>,
+)> {
+    let why = match foreign::start(&opts.agent, &opts.log).await {
+        Ok((client, events)) => return Ok((client, events, None)),
+        Err(e) if opts.remembered && !opts.agent.is_codezal() => e,
+        Err(e) => return Err(e),
+    };
+    let name = opts.agent.name.clone().unwrap_or_default();
+    let title = Subscription::named(&name).map_or(name.clone(), |s| s.title.to_string());
+    opts.agent = opts.own.clone();
+    opts.log = crate::agent_log(&opts.home, &opts.agent);
+    let (client, events) = foreign::start(&opts.agent, &opts.log).await?;
+    Ok((
+        client,
+        events,
+        Some(format!(
+            "{title}, the agent picked last, did not start ({why:#}); this is Codezal's own, and /providers \
+             switches back"
+        )),
+    ))
 }
 
 /// Where a group of `/providers` goes: the connected providers, then the subscriptions and other agents, then
@@ -223,6 +255,7 @@ impl App {
         self.peer = self.client.peer().cloned().unwrap_or_default();
         self.agent.current = launch;
         self.agent.log = log;
+
         // What the old agent said of itself and its session does not hold for the next.
         self.picker.clear();
         self.entries = vec![self.banner()];
@@ -257,6 +290,9 @@ impl App {
                 None => format!("now on {title}"),
             };
             self.info(how);
+        }
+        if let Err(e) = (self.agent.remember)(self.agent.current.name.as_deref()) {
+            self.error(format!("the next start will not remember this agent: {e}"));
         }
         old
     }
@@ -298,6 +334,7 @@ mod tests {
             current,
             log: PathBuf::from("/tmp/agent.log"),
             starting: None,
+            remember: Arc::new(|_| Ok(())),
         }
     }
 
@@ -306,7 +343,7 @@ mod tests {
         let config = json!({"local": {"command": "local-acp"}, "claude": {"command": "/no/such/claude-acp"}});
         let rows = agents(None, config.clone()).rows();
         let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Claude", "ChatGPT", "Antigravity", "local"]);
+        assert_eq!(titles, ["Claude", "ChatGPT", "Gemini", "local"]);
         assert!(rows
             .iter()
             .all(|r| r.id.starts_with(AGENT_ROW) && !r.deletable && !r.current));
@@ -316,7 +353,7 @@ mod tests {
         assert_eq!(rows[3].group, OTHER);
         assert_eq!(rows[3].detail, "local-acp · not installed");
         // On another agent, that one is marked and Codezal's own is there to go back to.
-        let rows = agents(Some("antigravity"), config).rows();
+        let rows = agents(Some("gemini"), config).rows();
         assert!(rows[2].current);
         let back = rows.last().unwrap();
         assert_eq!((back.id.as_str(), back.group.as_str()), (AGENT_ROW, API));

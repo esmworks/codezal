@@ -13,6 +13,7 @@ with the config file's other agents; choosing one switches to it in place, choos
 and an agent whose program is missing leaves the agent in use as it was.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -30,7 +31,7 @@ config = {"agents": {
     "locked": {"command": "python3", "args": ["-I", AGENT, locked_log, "signin"]},
     "newer": {"command": "python3", "args": ["-I", AGENT, locked_log, "v2"]},
     # A subscription's name takes the config's entry in place of the vendor's program.
-    "antigravity": {"command": "python3", "args": ["-I", AGENT, os.path.join(SCRATCH, "antigravity-calls.log")]},
+    "gemini": {"command": "python3", "args": ["-I", AGENT, os.path.join(SCRATCH, "gemini-calls.log")]},
     "absent": {"command": os.path.join(SCRATCH, "no-such-agent")},
 }}
 provider = Provider(lambda body: "Codezal's provider should not be asked")
@@ -99,7 +100,18 @@ finally:
 
 # Switching from /providers, starting on Codezal's own agent.
 switch_provider = Provider(lambda body: "Codezal answers")
-_, project, env = setup(SCRATCH, switch_provider, config=config, name="switch")
+switch_home, project, env = setup(SCRATCH, switch_provider, config=config, name="switch")
+state_file = os.path.join(switch_home, "state.json")
+
+
+def remembered():
+    try:
+        with open(state_file) as f:
+            return json.load(f).get("agent")
+    except FileNotFoundError:
+        return None
+
+
 tui = Tui([EXE], env, project, rows=40, cols=110)
 try:
     tui.wait_text("Enter send", START)
@@ -110,7 +122,7 @@ try:
     check(all(rows.values()), f"/providers has every group: {rows}", s)
     check(rows["Connected"][0] < rows["Subscription"][0] < rows["Not connected"][0],
           "the subscriptions are between the providers connected and those not", s)
-    for title in ("Claude", "ChatGPT", "Antigravity", "absent", "fake"):
+    for title in ("Claude", "ChatGPT", "Gemini", "absent", "fake"):
         check(s.find(title) is not None, f"{title} is listed", s)
 
     # A missing program is said in the transcript, which wraps, and nothing changes.
@@ -132,10 +144,11 @@ try:
 
     tui.type("/providers\r")
     tui.wait_text("Subscription")
-    tui.type("Antigravity")
+    tui.type("Gemini")
     tui.send("\r")
-    tui.wait_text("now on Antigravity", START)
+    tui.wait_text("now on Gemini", START)
     tui.wait_text("Fake Agent")
+    check(remembered() == "gemini", f"the agent switched to is kept for the next start: {remembered()}")
     tui.type("hello\r")
     tui.wait_text("Fake answer to: hello")
     # Codezal's mode, model and thinking level are gone with its agent.
@@ -152,11 +165,34 @@ try:
     tui.type("back again\r")
     tui.wait_text("Codezal answers")
 
+    check(remembered() is None, "going back to Codezal forgets the agent")
     tui.send("\x04")
     check(tui.exit() == 0, "codezal exits cleanly after switching")
 finally:
     tui.kill()
-with open(os.path.join(SCRATCH, "antigravity-calls.log")) as f:
+
+# The agent picked last starts with the next codezal; one that does not start gives way to Codezal's own.
+with open(state_file, "w") as f:
+    json.dump({"agent": "gemini"}, f)
+tui = Tui([EXE], env, project, rows=40, cols=110)
+try:
+    tui.wait_text("Fake Agent", START)
+    tui.send("\x04")
+    check(tui.exit() == 0, "codezal exits cleanly on the agent picked last")
+finally:
+    tui.kill()
+with open(state_file, "w") as f:
+    json.dump({"agent": "absent"}, f)
+tui = Tui([EXE], env, project, rows=40, cols=110)
+try:
+    tui.wait_text("did not start", START)
+    tui.type("still here\r")
+    tui.wait_text("Codezal answers")
+    tui.send("\x04")
+    check(tui.exit() == 0, "codezal exits cleanly on its own agent")
+finally:
+    tui.kill()
+with open(os.path.join(SCRATCH, "gemini-calls.log")) as f:
     calls = f.read().split()
 check("session/prompt" in calls, f"the message went to the agent switched to: {calls}")
 check(switch_provider.bodies, "Codezal's provider answered after switching back")
