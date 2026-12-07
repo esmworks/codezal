@@ -32,6 +32,7 @@ mod panel;
 mod pool;
 mod prompts;
 mod quote;
+mod rail;
 mod record;
 mod search;
 mod settings;
@@ -289,7 +290,14 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(el().grow(1.0).min_w(0.0).h_full().center().child(chat))
+                .child(
+                    el().grow(1.0)
+                        .min_w(0.0)
+                        .h_full()
+                        .center()
+                        .child(chat)
+                        .children(rail::view(s, p)),
+                )
                 .children(cards::shown(s, room).then(|| cards::column(s, p))),
         )
 }
