@@ -90,6 +90,37 @@ impl Sidebar {
     pub fn width(&self) -> f32 {
         self.saved.width.unwrap_or(WIDTH).clamp(MIN_W, MAX_W)
     }
+
+    /// What the column takes of the window: its width, or nothing while it is put away.
+    pub fn room(&self) -> f32 {
+        if self.saved.hidden { 0.0 } else { self.width() }
+    }
+
+    /// Puts the column away, or brings it back, as the next start will find it.
+    pub fn toggle(&mut self) {
+        self.saved.hidden = !self.saved.hidden;
+        self.save();
+    }
+}
+
+/// Where the button that puts the column away or brings it back starts from the window's left edge: past the
+/// window's own buttons, which sit over the column's top or, with the column away, over the chat's.
+pub const TOGGLE_LEFT: f32 = 76.0;
+
+/// The button that puts the column away or brings it back, beside the window's own buttons.
+pub fn toggle(p: &session_view::palette::Pal, hidden: bool) -> rune::El {
+    use rune::{el, icon};
+    el().key("sidebar-toggle")
+        .size(28.0, 28.0)
+        .radius(7.0)
+        .center()
+        .hover(p.hover)
+        .label(crate::words::sidebar_toggle())
+        .child(icon(&crate::icons::SIDEBAR, 14.0).color(if hidden { p.muted } else { p.faint }))
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.sidebar.toggle();
+            tx.instant();
+        })
 }
 
 /// The list as it stands now.

@@ -1,5 +1,5 @@
 //! What the sidebar keeps between runs and the agent has no place for: the order of the project folders and the
-//! ones added by hand, the pinned chats, the folded groups and the column's width. It lives beside codezal's own
+//! ones added by hand, the pinned chats, the folded groups and the column's width, and whether it is put away. It lives beside codezal's own
 //! files, in `desktop.json` of codezal's home, so an isolated home isolates it too. Which chats are archived is the
 //! agent's to keep, so the terminal UI and the window agree on it; `archived` holds what the agent's list says.
 
@@ -25,6 +25,8 @@ pub struct Saved {
     /// The archive section shows its chats.
     pub archive_open: bool,
     pub width: Option<f32>,
+    /// The column is put away, leaving the whole window to the chat.
+    pub hidden: bool,
 }
 
 /// codezal's home: `CODEZAL_HOME`, else `.codezal` in the home folder, as codezal itself finds it.

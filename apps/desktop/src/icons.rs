@@ -63,6 +63,12 @@ line_icon!(
 );
 
 line_icon!(
+    SIDEBAR,
+    "panel-left",
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#
+);
+
+line_icon!(
     PANEL,
     "panel-right",
     r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>"#

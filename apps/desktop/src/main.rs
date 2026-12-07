@@ -187,19 +187,17 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
                 .child(panel::toggle(p, s.panel.open)),
         )
     } else {
-        chat(s, p, cx.window_size().0 - s.sidebar.width())
+        chat(s, p, cx.window_size().0 - s.sidebar.room())
     };
-    let mut window = row()
-        .key("window")
-        .w_full()
-        .h_full()
-        .fill(p.bg_base)
-        .child(sidebar::view(s, p));
+    let mut window = row().key("window").w_full().h_full().fill(p.bg_base);
+    if !s.sidebar.saved.hidden {
+        window = window.child(sidebar::view(s, p));
+    }
     if !(s.panel.open && s.panel.full) {
         window = window.child(main);
     }
     if s.panel.open {
-        let room = cx.window_size().0 - s.sidebar.width();
+        let room = cx.window_size().0 - s.sidebar.room();
         // Filling the window, the panel is as wide as the room it takes.
         let width = if s.panel.full {
             room
@@ -219,6 +217,11 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
                 tx.instant();
             }
         })
+        // Over the column's top, or the chat's with the column away; drawn last so the panel never covers it.
+        .child(
+            el().pin(Some(sidebar::TOGGLE_LEFT), Some(8.0), None, None)
+                .child(sidebar::toggle(p, s.sidebar.saved.hidden)),
+        )
         .children(session_view::overlays(s, p, cx))
         .children(sidebar::overlays(s, p))
         .children(models::overlay(s, p, cx.window_size()))
@@ -247,12 +250,18 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
         .clone()
         .or_else(|| sidebar::title(s, session))
         .unwrap_or_default();
+    // With the column away, the title starts past the window's buttons and the column's.
+    let left = if s.sidebar.saved.hidden {
+        sidebar::TOGGLE_LEFT + 28.0 + 12.0
+    } else {
+        20.0
+    };
     // A bar of its own above the timeline, so the panel's button never sits on a message.
     let head = row()
         .key("chat-head")
         .w_full()
         .h(44.0)
-        .pl(20.0)
+        .pl(left)
         .pr(10.0)
         .gap(8.0)
         .center_y()
@@ -282,8 +291,8 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
         )
 }
 
-/// ⌘N starts a new chat wherever the focus is; ⌘G opens or closes the panel, ⇧⌘G shows the folder's changes,
-/// ⌘J a terminal, and ⌘, the settings, which Escape closes again.
+/// ⌘N starts a new chat wherever the focus is; ⌘B puts the sidebar away or brings it back, ⌘G opens or closes the
+/// panel, ⇧⌘G shows the folder's changes, ⌘J a terminal, and ⌘, the settings, which Escape closes again.
 fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command(',') {
         settings::toggle(s, tx);
@@ -308,6 +317,11 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         } else {
             s.toggle_panel();
         }
+        tx.instant();
+        return true;
+    }
+    if ev.is_command('b') {
+        s.sidebar.toggle();
         tx.instant();
         return true;
     }
@@ -337,7 +351,11 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// on the light theme turns dark body text heavy and soft-edged; without that growth the text keeps its design weight
 /// and reads crisp, as a web page with `-webkit-font-smoothing: antialiased` does. Other systems keep Rune's default.
 fn text_rendering() -> rune::FontSmoothing {
-    if cfg!(target_os = "macos") { rune::FontSmoothing::Off } else { rune::FontSmoothing::default() }
+    if cfg!(target_os = "macos") {
+        rune::FontSmoothing::Off
+    } else {
+        rune::FontSmoothing::default()
+    }
 }
 
 fn main() {

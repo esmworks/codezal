@@ -217,6 +217,10 @@ pub fn ago(secs: i64) -> String {
 
 // The right panel.
 
+pub fn sidebar_toggle() -> &'static str {
+    pick("Kenar çubuğu (⌘B)", "Sidebar (⌘B)")
+}
+
 pub fn panel_toggle() -> String {
     pick("Sağ panel (⌘G)", "Right panel (⌘G)").to_owned()
 }
