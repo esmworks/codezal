@@ -458,6 +458,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_provider_of_an_earlier_run_removed_and_added_again_is_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = provider("200 OK", r#"{"data":[{"id":"a"}]}"#).await;
+        let new = provider("200 OK", r#"{"data":[{"id":"b"}]}"#).await;
+        crate::added_providers::add(dir.path(), "my-lab", "My Lab", "openai", &old).unwrap();
+        auth::save(dir.path(), "my-lab", "old-key").unwrap();
+        let e = Engine::new(crate::Config::load(dir.path()).unwrap(), None).unwrap();
+        assert!(e.provider_entry("my-lab").unwrap().added);
+        handle(&e, REMOVE, &json!({"providerId": "my-lab"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let add = json!({"name": "My Lab", "apiType": "openai", "baseUrl": new});
+        let r = handle(&e, ADD, &add).await.unwrap().unwrap();
+        assert_eq!(r["providerId"], "my-lab");
+        assert_eq!(e.ready("my-lab").unwrap().base_url, new);
+        assert_eq!(e.key_source("my-lab"), Some("none"));
+        let all = e.provider_entries();
+        assert_eq!(all.iter().filter(|p| p.id == "my-lab").count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_provider_that_cannot_be_reached_or_refuses_is_not_added() {
         let dir = tempfile::tempdir().unwrap();
         let refused = provider("401 Unauthorized", "{}").await;

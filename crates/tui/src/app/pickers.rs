@@ -616,6 +616,13 @@ impl App {
             Action::Delete(id)
                 if kind == Kind::Providers && top.rows.iter().any(|r| r.id == id && r.removes) =>
             {
+                // The session's model would be left naming a provider that is gone.
+                if model_provider(&self.model) == Some(id.as_str()) {
+                    if let Some(top) = self.picker.last_mut() {
+                        top.note = Some("its model is in use; choose another model first".into());
+                    }
+                    return;
+                }
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
                     let r = client

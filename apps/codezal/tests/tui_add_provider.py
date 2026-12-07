@@ -6,7 +6,7 @@ first that fails.
 The steps ask for its kind of API, its address, its name and its key. A key the provider refuses is said and
 nothing is kept; the right one adds it, its models are listed to choose from, and a message goes to it. It is kept
 in providers.json, its key with the other keys, config.json is left as it was, and the next start lists it as
-connected. Two presses of Ctrl+D there remove it, with its key.
+connected. Two presses of Ctrl+D there remove it, with its key, once its model is no longer the one in use.
 """
 
 import json
@@ -101,6 +101,20 @@ try:
     tui.wait_text("Ctrl+D remove")
     tui.send("\x04")  # Ctrl+D
     tui.wait_text("Ctrl+D again removes this provider and its key")
+    tui.send("\x04")
+    # The model of the last run is still the one in use.
+    tui.wait_text("its model is in use; choose another model first")
+    tui.send("\x1b")
+    tui.send("\x1b")
+    tui.type("/model\r")
+    tui.wait_text("Models")
+    tui.type("fake::m\r")
+    tui.wait(lambda s: s.find("Models") is None, "another model is chosen")
+    tui.type("/providers\r")
+    tui.wait_text("My Lab")
+    tui.type("My Lab")
+    tui.wait_text("Ctrl+D remove")
+    tui.send("\x04")
     tui.send("\x04")
     tui.wait_text("removed My Lab and its key")
     with open(os.path.join(home, "providers.json")) as f:

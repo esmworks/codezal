@@ -1093,6 +1093,10 @@ impl App {
             }
             Done::Removed(id, r) => {
                 let name = self.provider_name(&id);
+                if r.is_ok() {
+                    self.models
+                        .retain(|(v, _)| pickers::model_provider(v) != Some(id.as_str()));
+                }
                 if let Some(top) = self.picker.last_mut() {
                     match r {
                         Ok(_) => top.info = Some(format!("removed {name} and its key")),

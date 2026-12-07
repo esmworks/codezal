@@ -102,21 +102,20 @@ struct Providers {
     listed: BTreeMap<String, Vec<ModelInfo>>,
     /// Providers a client added in this run (`_codezal/providers/add`), after the config's.
     added: Vec<ProviderEntry>,
-    /// Providers a client removed in this run (`_codezal/providers/remove`), left out from then on.
+    /// Providers of the config a client removed in this run (`_codezal/providers/remove`): left out, though one
+    /// added again under the same id is offered.
     removed: BTreeSet<String>,
 }
 
 impl Providers {
-    /// Provider `id` of `config` or added in this run, unless it was removed.
+    /// Provider `id`: the one added in this run, else the config's unless it was removed.
     fn entry<'a>(&'a self, config: &'a Config, id: &str) -> Option<&'a ProviderEntry> {
-        if self.removed.contains(id) {
-            return None;
-        }
-        config
-            .providers
-            .iter()
-            .chain(&self.added)
-            .find(|e| e.id == id)
+        self.added.iter().find(|e| e.id == id).or_else(|| {
+            config
+                .providers
+                .iter()
+                .find(|e| e.id == id && !self.removed.contains(id))
+        })
     }
 }
 
@@ -408,8 +407,8 @@ impl Engine {
     pub fn provider_entries(&self) -> Vec<ProviderEntry> {
         let mut all = self.config.providers.clone();
         if let Ok(p) = self.providers.read() {
+            all.retain(|e| !p.removed.contains(&e.id) && !p.added.iter().any(|a| a.id == e.id));
             all.extend(p.added.iter().cloned());
-            all.retain(|e| !p.removed.contains(&e.id));
         }
         all
     }
@@ -424,7 +423,6 @@ impl Engine {
     pub fn add_provider(&self, entry: ProviderEntry) {
         if let Ok(mut p) = self.providers.write() {
             p.added.retain(|e| e.id != entry.id);
-            p.removed.remove(&entry.id);
             p.logged_out.remove(&entry.id);
             p.logged_in.remove(&entry.id);
             p.added.push(entry);
