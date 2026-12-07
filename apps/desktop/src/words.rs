@@ -800,6 +800,10 @@ pub fn tokens(n: u64) -> String {
     format!("{shown}{unit}")
 }
 
+pub fn quote_selection() -> &'static str {
+    pick("Seçimi alıntıla", "Quote the selection")
+}
+
 pub fn turn_done() -> &'static str {
     pick("Yanıt hazır.", "The answer is ready.")
 }

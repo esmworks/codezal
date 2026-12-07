@@ -64,6 +64,8 @@ pub struct Host {
     pub open_in: crate::open_in::State,
     /// The cards saying a chat not shown needs the person.
     pub notify: crate::notify::State,
+    /// What is selected in the timeline, for the composer to quote.
+    pub quote: Option<String>,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
@@ -193,6 +195,7 @@ impl Host {
             find: Default::default(),
             open_in: Default::default(),
             notify: Default::default(),
+            quote: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
@@ -933,6 +936,9 @@ impl TimelineHost for Host {
     }
     fn find_row_hits(&self, row: &str) -> Option<(&[Vec<std::ops::Range<usize>>], Option<usize>)> {
         crate::find::row_hits(self, row)
+    }
+    fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
+        crate::quote::changed(s, change, tx);
     }
     /// A finished run lists the files it changed, each opening to its diff.
     fn turn_diffs(&self) -> bool {

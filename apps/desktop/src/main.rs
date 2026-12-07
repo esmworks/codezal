@@ -31,6 +31,7 @@ mod open_in;
 mod panel;
 mod pool;
 mod prompts;
+mod quote;
 mod record;
 mod search;
 mod settings;
@@ -225,6 +226,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(models::overlay(s, p, cx.window_size()))
         .children(search::overlay(s, p))
         .children(suggest::overlay(s, p))
+        .children(quote::overlay(s, p))
         .children(notify::overlay(s, p))
 }
 

@@ -249,3 +249,9 @@ line_icon!(
     "code",
     r#"<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>"#
 );
+
+line_icon!(
+    QUOTE,
+    "text-quote",
+    r#"<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>"#
+);
