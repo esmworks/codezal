@@ -503,6 +503,7 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
             .map_or_else(|| words::mode_name(&mode.current), |(_, n)| n.clone());
         items.push(chip(p, "mode", Some(glyph), name, tint));
     }
+    items.extend(crate::panel::background::chip(s, p));
     items.push(spacer().key("room").h(28.0).min_w(0.0));
     items.extend(crate::context::ring(s, p));
     // Another agent does the work by its own rules, which Codezal's modes and guards do not reach: its name says

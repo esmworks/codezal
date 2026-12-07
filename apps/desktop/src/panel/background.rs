@@ -16,6 +16,9 @@ use crate::{icons, words};
 
 /// How often the list of commands is asked for while the tab shows.
 const EVERY: f64 = 2.0;
+/// How often it is asked for while the tab is hidden, for the composer's count: during a turn, which may start
+/// one, and while one runs.
+const HIDDEN_EVERY: f64 = 5.0;
 /// How much of a command's output the tab reads: its end.
 const TAIL: u64 = 64 * 1024;
 
@@ -69,6 +72,8 @@ pub struct Background {
     /// The open subagent's work, by its call.
     history: Option<(String, Vec<Step>)>,
     pub error: Option<String>,
+    /// A turn ran at the last tick: the list is asked for once more when it ends, for what it left running.
+    was_live: bool,
 }
 
 impl Background {
@@ -285,15 +290,21 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     }
     let session = s.session.clone();
     let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
+    let live = s.live;
     let b = &mut s.panel.background;
     b.follow(session.as_deref());
     let Some(session) = session else { return false };
-    if !shows {
+    let ended = std::mem::replace(&mut b.was_live, live) && !live;
+    if ended {
+        b.ask_now();
+    }
+    if !shows && !live && !ended && b.busy() == 0 && b.asked.is_some() {
         return false;
     }
+    let every = if shows { EVERY } else { HIDDEN_EVERY };
     let mut changed = false;
     let clock = s.clock;
-    let due = b.asked.is_none_or(|t| clock - t >= EVERY);
+    let due = b.asked.is_none_or(|t| clock - t >= every);
     if due && !b.waiting {
         b.asked = Some(clock);
         b.waiting = true;
@@ -332,9 +343,47 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    let left = b.asked.map_or(0.0, |t| (t + EVERY - clock).max(0.05));
+    let left = b.asked.map_or(0.0, |t| (t + every - clock).max(0.05));
     tx.wake_after(Duration::from_secs_f64(left));
     changed
+}
+
+/// How many things the composer's count shows.
+fn counted(s: &Host) -> Option<usize> {
+    let n = s.panel.background.busy();
+    let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
+    (n > 0 && !shows && !s.foreign()).then_some(n)
+}
+
+/// The composer's count of what runs in the background, which opens the tab that lists it; none while nothing
+/// runs or the tab already shows.
+pub fn chip(s: &Host, p: &Pal) -> Option<El> {
+    let n = counted(s)?;
+    let label = words::running_in_background(n);
+    Some(
+        row()
+            .key("composer-background")
+            .h(28.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(7.0)
+            .center_y()
+            .hover(p.hover)
+            .role("button")
+            .label(label.clone())
+            .child(icon(&icons::LIST, 14.0).color(p.muted))
+            .child(
+                text(label)
+                    .font(style(13.0, 400.0))
+                    .color(p.muted)
+                    .truncate()
+                    .min_w(0.0),
+            )
+            .on_press(|s: &mut Host| {
+                let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+                s.panel.show(super::Tab::Background, &cwd, wake.as_ref());
+            }),
+    )
 }
 
 fn style(size: f32, weight: f32) -> TextStyle {
@@ -855,5 +904,22 @@ mod tests {
         assert_eq!(len, 100_000);
         assert!(s.starts_with('x') && s.lines().all(|l| l.len() == 99));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_composer_counts_what_runs_while_the_tab_is_hidden() {
+        let mut s = Host::for_test("/p");
+        assert_eq!(counted(&s), None);
+        s.panel.background.subs.push(Sub {
+            call: "c1".into(),
+            title: "Look around".into(),
+            status: ToolCallStatus::InProgress,
+            session: None,
+            calls: Vec::new(),
+        });
+        assert_eq!(counted(&s), Some(1));
+        s.panel.open = true;
+        s.panel.active = Some(super::super::Tab::Background);
+        assert_eq!(counted(&s), None);
     }
 }

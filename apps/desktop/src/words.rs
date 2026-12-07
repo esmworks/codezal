@@ -907,3 +907,11 @@ pub fn thinking_switched(name: &str) -> String {
         format!("Thinking: {name}")
     }
 }
+
+pub fn running_in_background(n: usize) -> String {
+    if tr() {
+        format!("{n} arka planda")
+    } else {
+        format!("{n} in the background")
+    }
+}
