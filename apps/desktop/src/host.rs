@@ -39,6 +39,8 @@ pub struct Host {
     pub new_agent: Option<String>,
     /// The chats started here with another agent, listed beside Codezal's own.
     pub record: crate::record::Record,
+    /// The file the record is kept in; none in tests, which keep nothing.
+    record_path: Option<std::path::PathBuf>,
     /// What Codezal's own agent is doing when it is not ready: starting, or why it stopped.
     pub status: Option<String>,
     pub cwd: String,
@@ -125,7 +127,8 @@ impl Host {
 
     pub fn new(cwd: String) -> Self {
         let mut s = Host::bare(cwd);
-        s.record = crate::record::Record::load(crate::record::path().as_deref());
+        s.record_path = crate::record::path();
+        s.record = crate::record::Record::load(s.record_path.as_deref());
         for c in &s.record.chats {
             s.pool.sessions.insert(c.session_id.clone(), c.agent.clone());
         }
@@ -150,6 +153,7 @@ impl Host {
             dock: Dock::default(),
             pool: crate::pool::Pool::default(),
             record: crate::record::Record::default(),
+            record_path: None,
             chat_agent: None,
             new_agent: None,
             status: Some("Starting codezal…".into()),
@@ -362,7 +366,7 @@ impl Host {
     }
 
     fn store_record(&self) {
-        if let Err(e) = self.record.store(crate::record::path().as_deref()) {
+        if let Err(e) = self.record.store(self.record_path.as_deref()) {
             eprintln!("codezal-desktop: could not keep the list of chats: {e}");
         }
     }
@@ -391,14 +395,43 @@ impl Host {
     /// Takes in what the agent sent; true when anything changed.
     pub fn drain(&mut self) -> bool {
         let news = self.pool.drain();
-        let changed = !news.is_empty();
+        let probed = self.pool.drain_probes();
+        let changed = !news.is_empty() || !probed.is_empty();
         for (from, m) in news {
             match from {
                 None => self.take(m),
                 Some(name) => self.take_other(name, m),
             }
         }
+        for (name, m) in probed {
+            self.take_probe(name, m);
+        }
         changed
+    }
+
+    /// What an agent started to learn its models sent: its session's options are kept as its models and it is
+    /// stopped, or why none came is kept for the model list to say, until the next start.
+    fn take_probe(&mut self, name: String, m: Incoming) {
+        let why = match m {
+            Incoming::Prepared {
+                result: Ok((_, state)),
+                ..
+            } => {
+                self.note_models(&name, &state);
+                (!self.record.models.contains_key(&name))
+                    .then(|| crate::words::offers_no_models().to_owned())
+            }
+            Incoming::Prepared {
+                result: Err(why), ..
+            }
+            | Incoming::Gone(why) => Some(why),
+            _ => return,
+        };
+        if let Some(why) = why {
+            self.models.unknown.insert(name.clone(), why);
+        }
+        // Its session goes with its program.
+        self.pool.probes.remove(&name);
     }
 
     /// What the other agent sent. Its start, stop and failures are its own, said where its chat is shown; they
@@ -971,6 +1004,33 @@ mod tests {
         s.new_session();
         assert!(s.on_home());
         assert_eq!(s.edit.text, "again");
+    }
+
+    #[test]
+    fn an_agent_started_to_learn_its_models_leaves_them_or_why_not() {
+        let mut s = Host::for_test("/p");
+        let prepared = |result| Incoming::Prepared {
+            cwd: "/p".into(),
+            result,
+        };
+        let options = json!({"configOptions": [{"id": "model", "type": "select", "currentValue": "pro",
+            "options": [{"value": "pro", "name": "Pro"}, {"value": "flash", "name": "Flash"}]}]});
+        s.take_probe("gemini".into(), prepared(Ok(("g1".into(), options))));
+        assert_eq!(
+            s.record.models.get("gemini").map(Vec::len),
+            Some(2),
+            "{:?}",
+            s.models.unknown
+        );
+        assert!(s.models.unknown.is_empty());
+        // One whose session names no models says so rather than being asked again.
+        s.take_probe("codex".into(), prepared(Ok(("x1".into(), json!({})))));
+        assert_eq!(
+            s.models.unknown.get("codex").map(String::as_str),
+            Some(crate::words::offers_no_models())
+        );
+        s.take_probe("claude".into(), prepared(Err("sign in first".into())));
+        assert_eq!(s.models.unknown.get("claude").map(String::as_str), Some("sign in first"));
     }
 
     #[test]

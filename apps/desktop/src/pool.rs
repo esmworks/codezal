@@ -3,6 +3,10 @@
 //! started with it. One other at a time keeps a second program from running for nothing: the window shows one
 //! chat at a time, and starting the other again costs only its start.
 //!
+//! An agent whose models are not known yet is also started on its own for a moment, apart from the one a chat
+//! uses: it opens one session, whose options name its models, and is stopped. Such a probe never stands for the
+//! agent of a chat, so a chat's program is neither started twice nor stopped by it.
+//!
 //! What each agent sends back is read with the agent it came from, so an answer of the other never stands for
 //! Codezal's own: its list of sessions, its stop or its failure stay its own.
 
@@ -49,6 +53,8 @@ pub struct Pool {
     pub other: Option<(String, Running)>,
     /// The agent of each session of another agent that the window knows; a session not here is Codezal's own's.
     pub sessions: HashMap<String, String>,
+    /// Agents started only to learn their models, by name.
+    pub probes: HashMap<String, Running>,
 }
 
 impl Pool {
@@ -90,6 +96,27 @@ impl Pool {
     /// The agent session `id` belongs to: `None` for Codezal's own.
     pub fn agent_of(&self, id: &str) -> Option<&str> {
         self.sessions.get(id).map(String::as_str)
+    }
+
+    /// Starts agent `name` on its own to learn its models, asking it for a session in `cwd`, unless one is on its
+    /// way already.
+    pub fn probe(&mut self, name: &str, launch: Result<Launch, String>, cwd: &str, wake: Waker) {
+        if self.probes.contains_key(name) {
+            return;
+        }
+        let r = Running::start(launch, wake);
+        r.agent.ask(crate::agent::Ask::Prepare {
+            cwd: cwd.to_owned(),
+        });
+        self.probes.insert(name.to_owned(), r);
+    }
+
+    /// What the probes sent since the last look, each with its agent's name.
+    pub fn drain_probes(&self) -> Vec<(String, Incoming)> {
+        self.probes
+            .iter()
+            .flat_map(|(name, r)| r.agent.drain().into_iter().map(|m| (name.clone(), m)))
+            .collect()
     }
 
     /// What every agent sent since the last look, each with the agent it came from.

@@ -736,6 +736,13 @@ pub fn providers_connected(n: usize) -> String {
     }
 }
 
+pub fn offers_no_models() -> &'static str {
+    pick(
+        "Bu ajan model seçeneği sunmuyor; kendi seçtiği modelle çalışır.",
+        "This agent offers no choice of model; it works with the one it picks.",
+    )
+}
+
 /// The row of an agent whose models are not known yet: picking it starts the new chat there, which lists them.
 pub fn start_with(agent: &str) -> String {
     if tr() {

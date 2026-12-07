@@ -6,7 +6,8 @@
 //! so the menu codezal offers with a session lists them too after a pick.
 //!
 //! On the home screen the other agents whose programs are here are listed too, each with the models its last
-//! session offered: a pick there starts the new chat on that agent with that model. A chat stays on the agent it
+//! session offered: a pick there starts the new chat on that agent with that model. One whose models are not known
+//! yet is started on its own for a moment as the list opens, to learn them. A chat stays on the agent it
 //! started on, so its list holds only that agent's models.
 
 use rune::{Align, El, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -71,6 +72,9 @@ pub struct State {
     pub agents: Vec<(String, String)>,
     /// A model picked on the home screen for an agent whose session was not there yet: set once it is.
     pub wanted: Option<String>,
+    /// By agent name, why its models could not be learnt, as when it is signed out; not asked again until the
+    /// next start.
+    pub unknown: std::collections::HashMap<String, String>,
 }
 
 /// Reads what `_codezal/models` gives.
@@ -121,6 +125,10 @@ pub fn toggle(s: &mut Host, tx: &mut Tx) {
         return;
     }
     s.models.agents = if home { other_agents() } else { Vec::new() };
+    let names: Vec<String> = s.models.agents.iter().map(|(n, _)| n.clone()).collect();
+    for name in names {
+        learn(s, &name);
+    }
     let st = &mut s.models;
     st.open = true;
     st.search = TextEdit::new("");
@@ -171,6 +179,23 @@ fn other_agents() -> Vec<(String, String)> {
         .filter(|c| c.installed && c.broken.is_none())
         .filter_map(|c| Some((c.name?, c.title)))
         .collect()
+}
+
+/// Starts agent `name` on its own to learn its models, when they are not known, it was not tried this run, and it
+/// is not the agent of new chats, whose own session tells them.
+fn learn(s: &mut Host, name: &str) {
+    let tells = s.chat_agent.as_deref() == Some(name);
+    if tells
+        || s.cwd.is_empty()
+        || s.record.models.contains_key(name)
+        || s.models.unknown.contains_key(name)
+    {
+        return;
+    }
+    let Some(wake) = s.waker.clone() else { return };
+    let cwd = s.cwd.clone();
+    s.pool
+        .probe(name, crate::agents::launch(name), &cwd, wake);
 }
 
 /// Agent `name`'s group: the models its session open now offers, else the ones its last session did.
@@ -571,7 +596,14 @@ pub fn overlay(s: &Host, p: &Pal, window: (f32, f32)) -> Vec<El> {
         _ if codezal && s.models.loading => note(p, words::loading_models()),
         None => note(p, words::no_matching_model()),
         Some(g) if g.models.is_empty() => match &g.agent {
-            Some(name) if s.on_home() => start_row(p, name, &g.name),
+            Some(name) if s.on_home() && s.pool.probes.contains_key(name) => {
+                note(p, words::loading_models())
+            }
+            // Why they could not be learnt, as a sign-in it needs, over the way to start a chat on it anyway.
+            Some(name) if s.on_home() => col()
+                .w_full()
+                .children(s.models.unknown.get(name).map(|why| note(p, why)))
+                .child(col().w_full().padding(6.0).child(start_row(p, name, &g.name))),
             _ => note(p, g.error.as_deref().unwrap_or(words::no_matching_model())),
         },
         Some(g) => {
