@@ -31,6 +31,8 @@ pub struct Host {
     pub edit: TextEdit,
     pub dock: Dock,
     pub agent: Option<Agent>,
+    /// The agent's name in `agents`, or the subscription's; `None` for Codezal's own.
+    pub agent_name: Option<String>,
     /// The agent as it described itself once started; `None` until then.
     pub peer: Option<codezal_client::Peer>,
     /// What the agent is doing when it is not ready: starting, or why it stopped.
@@ -97,6 +99,7 @@ impl Host {
             dock: Dock::default(),
             peer: None,
             agent: None,
+            agent_name: None,
             status: Some("Starting codezal…".into()),
             cwd,
             session: None,
@@ -166,6 +169,32 @@ impl Host {
             session: id.to_owned(),
             cwd: cwd.to_owned(),
         });
+    }
+
+    /// Starts `launch` in place of the agent in use. What belonged to the old one goes with it: its chats, the
+    /// choices it offered, its models and its plan's card; the window starts over on the home screen.
+    pub fn restart_agent(&mut self, launch: codezal_client::Launch) {
+        self.new_session();
+        self.agent = None;
+        self.peer = None;
+        self.status = Some(match &launch.name {
+            None => "Starting codezal…".into(),
+            Some(n) => format!("Starting {n}…"),
+        });
+        self.agent_name = launch.name.clone();
+        self.sessions.clear();
+        self.wanted = None;
+        self.relisting = false;
+        self.queued = None;
+        self.choices = crate::choices::State::default();
+        crate::models::forget(self);
+        self.cards = crate::cards::State::default();
+        self.prompts = crate::prompts::State::default();
+        self.settings.connection = Default::default();
+        self.settings.model = Default::default();
+        if let Some(wake) = self.waker.clone() {
+            self.agent = Some(Agent::start(Ok(launch), wake));
+        }
     }
 
     /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers

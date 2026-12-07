@@ -675,7 +675,9 @@ token of theirs and asks for no password.
 Other agents are named in `agents` in `~/.codezal/config.json`, with the program to start, its arguments and any
 variables to set for it; `/providers` lists them under the subscriptions. An entry named `claude`, `chatgpt` or
 `gemini` takes that subscription's place. `codezal --agent <name>` starts the UI on one of them, or on a
-subscription (the desktop app takes the same `--agent <name>`):
+subscription (the desktop app takes the same `--agent <name>`). The desktop app lists them under Settings ›
+Connection › Subscriptions: Use starts that agent in place of the one in use, on a new chat, and the desktop starts
+with it next time; its own choice, kept apart from the terminal UI's:
 
 ```json
 {

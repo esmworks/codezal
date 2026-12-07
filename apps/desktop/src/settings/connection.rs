@@ -40,6 +40,8 @@ pub struct State {
     pub other: super::add_provider::Form,
     /// The added provider whose Remove was pressed once; the second press removes it.
     pub removing: Option<String>,
+    /// The subscriptions and other agents, read as the page opens.
+    pub agents: Vec<crate::agents::Choice>,
 }
 
 /// Reads codezal's list of providers.
@@ -70,6 +72,13 @@ pub fn providers(v: &Value) -> Vec<Provider> {
 }
 
 pub fn enter(s: &mut Host) {
+    let st = &mut s.settings.connection;
+    st.agents = crate::agents::choices();
+    st.removing = None;
+    // Another agent answers none of codezal's own requests: its providers are not asked for.
+    if s.agent_name.is_some() {
+        return;
+    }
     s.settings.connection.loading = true;
     super::call(s, super::calls::Call::Providers);
 }
@@ -226,7 +235,17 @@ fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
 
 pub fn view(s: &Host, p: &Pal) -> Vec<El> {
     let st = &s.settings.connection;
-    let mut out = Vec::new();
+    let mut out = super::subscriptions::view(s, p);
+    if s.agent_name.is_some() {
+        if let Some(e) = &st.error {
+            out.push(
+                rune::text(e.clone())
+                    .font(style(13.0, 400.0))
+                    .color(p.danger),
+            );
+        }
+        return out;
+    }
     if st.list.is_empty() {
         out.push(note(p, if st.loading { words::loading() } else { "—" }));
     } else {

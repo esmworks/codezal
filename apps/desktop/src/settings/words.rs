@@ -415,6 +415,67 @@ pub fn key_source(source: &str, env: &str) -> String {
     }
 }
 
+// Connection › Subscriptions.
+
+pub fn subscriptions() -> &'static str {
+    pick("Abonelikler", "Subscriptions")
+}
+
+pub fn other_agents() -> &'static str {
+    pick("Diğer ajanlar", "Other agents")
+}
+
+pub fn use_it() -> &'static str {
+    pick("Kullan", "Use")
+}
+
+pub fn in_use() -> &'static str {
+    pick("Kullanımda", "In use")
+}
+
+pub fn signs_in_with(via: &str) -> String {
+    if tr() {
+        format!("{via} ile oturum açar; kendi aboneliğin kullanılır")
+    } else {
+        format!("Signs in with {via}; your own subscription is used")
+    }
+}
+
+pub fn not_installed(via: &str, install: &str, sign_in: &str) -> String {
+    if tr() {
+        format!("{via} kurulu değil. Kurmak için: {install}, sonra bir kez {sign_in} ile oturum aç")
+    } else {
+        format!(
+            "{via} is not installed. Install it with: {install}, then sign in once with {sign_in}"
+        )
+    }
+}
+
+pub fn agent_of_config() -> &'static str {
+    pick(
+        "Yapılandırma dosyasındaki bir ajan",
+        "An agent of the config file",
+    )
+}
+
+pub fn program_missing() -> &'static str {
+    pick("Programı bulunamadı", "Its program is not found")
+}
+
+pub fn codezal_own() -> &'static str {
+    pick(
+        "Kendi sağlayıcılarıyla, API anahtarlarınla",
+        "Its own providers, with your API keys",
+    )
+}
+
+pub fn providers_on_codezal() -> &'static str {
+    pick(
+        "API anahtarlı sağlayıcılar ve kendi adresin Codezal'ın kendi ajanında; Codezal'a dönünce burada görünür.",
+        "Providers with API keys and your own addresses belong to Codezal's own agent; they show here once you go back to Codezal.",
+    )
+}
+
 // Connection › Other provider.
 
 pub fn other_provider() -> &'static str {

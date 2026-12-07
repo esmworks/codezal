@@ -4,12 +4,14 @@
 //!
 //! It runs `codezal acp` (from `--codezal`, `CODEZAL_BIN`, beside this program, or on the PATH) and talks to it
 //! over ACP, so it sees what an editor or the terminal UI sees. With `--agent NAME` it runs instead the ACP agent
-//! that entry of `agents` in codezal's config file names, and offers only what that agent says it has. With `--snap FILE` it draws one frame without a
+//! that entry of `agents` in codezal's config file names, or that subscription, and offers only what that agent
+//! says it has; without it, the one picked last under Settings › Connection. With `--snap FILE` it draws one frame without a
 //! window; `--settle` waits first for what `--prompt` or `--session` started, and `--replay FILE` draws recorded
 //! updates (one ACP `session/update` a line) without an agent. The theme follows the system unless `--theme` says,
 //! and the language follows the system's unless `--lang` names one.
 
 mod agent;
+mod agents;
 mod cards;
 mod choices;
 mod fold;
@@ -27,7 +29,6 @@ mod theme;
 mod tool;
 mod words;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::Timelike;
@@ -39,41 +40,9 @@ use session_view::palette::{Pal, pal};
 use crate::agent::Agent;
 use crate::host::Host;
 
-fn arg(flag: &str) -> Option<String> {
+pub(crate) fn arg(flag: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
-}
-
-/// The codezal to run: the one asked for, else one beside this program (as in a release), else the PATH's.
-fn codezal() -> PathBuf {
-    if let Some(p) = arg("--codezal").or_else(|| std::env::var("CODEZAL_BIN").ok()) {
-        return PathBuf::from(p);
-    }
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| Some(e.parent()?.join("codezal")));
-    beside
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("codezal"))
-}
-
-/// The agent to run: Codezal's own, or the entry of `agents` that `--agent` names in codezal's config file. Only
-/// the user's own file is read, since an entry is a program to run.
-fn launch() -> Result<codezal_client::Launch, String> {
-    let Some(name) = arg("--agent") else {
-        return Ok(codezal_client::Launch::codezal(codezal()));
-    };
-    let home = std::env::var_os("CODEZAL_HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codezal")))
-        .ok_or("no home folder to find codezal's config file in")?;
-    let file = home.join("config.json");
-    let text = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let config: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    codezal_client::Launch::named(&config["agents"], &name)
 }
 
 fn init() -> Host {
@@ -136,7 +105,9 @@ fn setup(s: &mut Host, waker: Waker) {
     if arg("--replay").is_some() {
         return;
     }
-    s.agent = Some(Agent::start(launch(), waker));
+    let launch = agents::at_start(s.settings.prefs.agent.as_deref());
+    s.agent_name = launch.as_ref().ok().and_then(|l| l.name.clone());
+    s.agent = Some(Agent::start(launch, waker));
     // Opened once the list says which folder it belongs to: the agent runs its tools there.
     s.wanted = arg("--session");
     s.opening |= s.wanted.is_some();

@@ -23,7 +23,7 @@ pub fn enter(s: &mut Host) {
         return;
     }
     let (send, rx) = mpsc::channel();
-    let (exe, wake) = (crate::codezal(), s.waker.clone());
+    let (exe, wake) = (crate::agents::codezal(), s.waker.clone());
     std::thread::spawn(move || {
         let said = std::process::Command::new(exe)
             .arg("--version")
@@ -66,7 +66,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         .version
         .clone()
         .unwrap_or_else(|| words::loading().to_owned());
-    let exe = crate::codezal();
+    let exe = crate::agents::codezal();
     let mut rows = vec![
         line(
             p,

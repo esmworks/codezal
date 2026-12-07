@@ -12,6 +12,7 @@ pub mod model;
 mod personal;
 pub mod prefs;
 mod shortcuts;
+mod subscriptions;
 pub mod view;
 pub mod words;
 

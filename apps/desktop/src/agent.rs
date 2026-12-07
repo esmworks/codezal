@@ -199,7 +199,17 @@ pub type Inbox = Arc<Mutex<VecDeque<Incoming>>>;
 pub struct Agent {
     asks: mpsc::UnboundedSender<Ask>,
     inbox: Inbox,
-    _runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Agent {
+    /// An agent let go of, as when another is picked, stops without the window waiting on it: its tasks are
+    /// dropped, and the agent's process with them.
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 impl Agent {
@@ -220,7 +230,7 @@ impl Agent {
         Agent {
             asks,
             inbox,
-            _runtime: runtime,
+            runtime: Some(runtime),
         }
     }
 
