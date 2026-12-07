@@ -43,6 +43,9 @@ pub struct Fold {
     pub model: Option<ModelRef>,
     /// Where another agent said the person's messages can be branched at.
     pub cursors: crate::cursors::Cursors,
+    /// How many of the first messages are a moved chat's conversation before its session, which the session's
+    /// own places leave out.
+    pub earlier: usize,
 }
 
 impl Fold {
@@ -60,6 +63,7 @@ impl Fold {
             replaying: false,
             model: None,
             cursors: Default::default(),
+            earlier: 0,
         }
     }
 
@@ -170,7 +174,8 @@ impl Fold {
                 meta,
                 message_id,
             } => {
-                let text = block_text(content);
+                // The conversation before the session, sent ahead of a moved chat's first message, is shown as it was.
+                let text = crate::handoff::strip(&block_text(content)).to_owned();
                 let news = meta
                     .as_ref()
                     .and_then(|m| m.pointer("/codezal/news"))

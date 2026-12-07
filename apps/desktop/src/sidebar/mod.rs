@@ -348,6 +348,8 @@ fn delete(s: &mut Host, ids: &[String]) {
     }
     let mut recorded = false;
     for id in ids {
+        // A moved chat's earlier sessions go with it.
+        crate::handoff::forget(s, id);
         // A chat on another agent leaves the list; that agent keeps its history, as it keeps its other sessions.
         if s.record.remove(id) {
             recorded = true;

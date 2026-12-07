@@ -109,7 +109,7 @@ pub struct State {
 /// on its way.
 pub fn tick(s: &mut Host) {
     let_go_stale(s);
-    if s.pool.own.is_none() || s.agent_trouble().is_some() || !s.on_home() || s.wanted.is_some() {
+    if s.pool.own.is_none() || s.agent_trouble().is_some() || !s.fresh() || s.wanted.is_some() {
         return;
     }
     if s.cwd.is_empty() {
@@ -422,7 +422,7 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
         items.push(spacer().key("room").h(28.0).min_w(0.0));
         // On the home screen the model list is also how to start with another agent, so it stays at hand while
         // no session could be opened, as when a subscription is signed out.
-        if s.on_home() && !coming(s) {
+        if s.fresh() && !coming(s) {
             let label = match (s.peer().filter(|p| !p.codezal), &s.chat_agent) {
                 (Some(peer), _) => peer.title.clone(),
                 (None, Some(name)) => name.clone(),
@@ -563,7 +563,12 @@ mod tests {
         assert_eq!(s.choices.ahead, Ahead::Opening { cwd: "/p".into() });
         prepared(&mut s, None, "/p".into(), Err("no key".into()));
         assert!(s.choices.error.is_none());
-        prepared(&mut s, Some("claude"), "/p".into(), Ok(("c1".into(), json!({}))));
+        prepared(
+            &mut s,
+            Some("claude"),
+            "/p".into(),
+            Ok(("c1".into(), json!({}))),
+        );
         assert!(matches!(&s.choices.ahead, Ahead::Ready { session, .. } if session == "c1"));
     }
 

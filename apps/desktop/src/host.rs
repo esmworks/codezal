@@ -63,6 +63,8 @@ pub struct Host {
     pub search: crate::search::State,
     /// The row under each of the person's messages.
     pub prompts: crate::prompts::State,
+    /// A chat on its way to another agent, and the conversations so far of the chats that were moved.
+    pub handoff: crate::handoff::State,
     /// The logo and the home screen's texture, decoded once the window is set up.
     pub art: Option<crate::home::Art>,
     /// The person's first name, for the greeting.
@@ -130,7 +132,9 @@ impl Host {
         s.record_path = crate::record::path();
         s.record = crate::record::Record::load(s.record_path.as_deref());
         for c in &s.record.chats {
-            s.pool.sessions.insert(c.session_id.clone(), c.agent.clone());
+            s.pool
+                .sessions
+                .insert(c.session_id.clone(), c.agent.clone());
         }
         // Listed before Codezal's agent answers with its own.
         s.sessions = s.record.merge(Vec::new());
@@ -171,6 +175,7 @@ impl Host {
             cards: crate::cards::State::default(),
             search: crate::search::State::default(),
             prompts: crate::prompts::State::default(),
+            handoff: Default::default(),
             art: None,
             name: None,
             waker: None,
@@ -216,6 +221,7 @@ impl Host {
     /// An empty conversation in the current folder; the first message opens its session.
     pub fn new_session(&mut self) {
         self.leave();
+        self.handoff.moving = None;
         self.fold = RefCell::new(Fold::new(DRAFT));
         if self.chat_agent != self.new_agent {
             // The session opened ahead was the other agent's: one is opened with this one instead.
@@ -229,6 +235,7 @@ impl Host {
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.leave();
+        self.handoff.moving = None;
         // A chat started with another agent is opened by that agent, started now if it does not run. The session
         // opened ahead for new chats is let go of when that is another agent, which may stop the one it is on.
         let agent = self.pool.agent_of(id).map(str::to_owned);
@@ -240,6 +247,7 @@ impl Host {
         self.ensure_agent();
         self.cwd = cwd.to_owned();
         self.fold = RefCell::new(Fold::replay(id));
+        crate::handoff::reopen(self, id);
         self.session = Some(id.to_owned());
         self.opening = true;
         self.ask(Ask::Load {
@@ -262,7 +270,7 @@ impl Host {
 
     /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers
     /// would go nowhere.
-    fn leave(&mut self) {
+    pub(crate) fn leave(&mut self) {
         if let Some(s) = self.session.clone() {
             if self.live {
                 self.ask(Ask::Cancel { session: s.clone() });
@@ -303,7 +311,23 @@ impl Host {
 
     /// Nothing is open or on its way: the window shows the home screen.
     pub fn on_home(&self) -> bool {
+        self.fresh() && self.handoff.moving.is_none()
+    }
+
+    /// No session is open or on its way: the next message opens one, for a new chat or a chat moving to another
+    /// agent.
+    pub fn fresh(&self) -> bool {
         self.session.is_none() && self.queued.is_none() && !self.opening
+    }
+
+    /// Where the conversations so far of the chats moved to another agent are kept, beside the record.
+    pub fn kept_dir(&self) -> Option<std::path::PathBuf> {
+        Some(
+            self.record_path
+                .as_deref()?
+                .parent()?
+                .join("desktop-earlier"),
+        )
     }
 
     pub fn send(&mut self, text: String) {
@@ -314,6 +338,7 @@ impl Host {
         }
         match self.session.clone() {
             Some(session) if !self.opening => {
+                let sent = crate::handoff::wrap(self, &session, &text);
                 if let Some(agent) = self.pool.agent_of(&session).map(str::to_owned) {
                     self.note_chat(&session, &agent, &text);
                 }
@@ -323,12 +348,15 @@ impl Host {
                 fold.user(&text, self.now_ms);
                 drop(fold);
                 self.live = true;
-                self.ask(Ask::Prompt { session, text });
+                self.ask(Ask::Prompt {
+                    session,
+                    text: sent,
+                });
             }
             None if !self.opening => {
                 if let Some(session) = crate::choices::take_ahead(self) {
                     // The session opened ahead for the home screen becomes this chat.
-                    self.fold = RefCell::new(Fold::new(&session));
+                    self.fold = RefCell::new(crate::handoff::fold(self, &session));
                     self.session = Some(session);
                     self.ask(Ask::List);
                     self.send(text);
@@ -560,7 +588,10 @@ impl Host {
             Incoming::Update(n) => {
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
-                    if matches!(n.update, codezal_protocol::SessionUpdate::CursorUpdate { .. }) {
+                    if matches!(
+                        n.update,
+                        codezal_protocol::SessionUpdate::CursorUpdate { .. }
+                    ) {
                         crate::prompts::moved(self);
                     }
                     self.panel.background.note(&n.session_id, &n.update);
@@ -608,7 +639,7 @@ impl Host {
                     // A new one: the message that asked for it is sent into it below, after the model picked for
                     // it before it was there.
                     crate::models::apply_wanted(self, &session);
-                    self.fold = RefCell::new(Fold::new(&session));
+                    self.fold = RefCell::new(crate::handoff::fold(self, &session));
                     self.session = Some(session);
                 }
                 crate::prompts::changed(self);
@@ -948,7 +979,11 @@ impl DockHost for Host {
 
 /// The first line of a message, short enough for a chat's title.
 fn first_line(text: &str) -> String {
-    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     match line.char_indices().nth(60) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line.to_owned(),
@@ -1033,12 +1068,18 @@ mod tests {
             Some(crate::words::offers_no_models())
         );
         s.take_probe("claude".into(), prepared(Err("sign in first".into())));
-        assert_eq!(s.models.unknown.get("claude").map(String::as_str), Some("sign in first"));
+        assert_eq!(
+            s.models.unknown.get("claude").map(String::as_str),
+            Some("sign in first")
+        );
     }
 
     #[test]
     fn a_title_is_its_first_line_cut_short() {
-        assert_eq!(super::first_line("\n  Fix the build \nmore"), "Fix the build");
+        assert_eq!(
+            super::first_line("\n  Fix the build \nmore"),
+            "Fix the build"
+        );
         let long = "é".repeat(70);
         assert_eq!(super::first_line(&long).chars().count(), 61);
     }

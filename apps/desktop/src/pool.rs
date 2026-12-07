@@ -64,7 +64,11 @@ impl Pool {
 
     /// Makes `name` the other agent, started with `launch`, unless it already is. The one it replaces stops.
     pub fn start_other(&mut self, name: &str, launch: Result<Launch, String>, wake: Waker) {
-        if self.other.as_ref().is_some_and(|(n, r)| n == name && !r.gone) {
+        if self
+            .other
+            .as_ref()
+            .is_some_and(|(n, r)| n == name && !r.gone)
+        {
             return;
         }
         self.other = Some((name.to_owned(), Running::start(launch, wake)));

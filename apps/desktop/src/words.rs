@@ -736,6 +736,13 @@ pub fn providers_connected(n: usize) -> String {
     }
 }
 
+pub fn wait_for_turn() -> &'static str {
+    pick(
+        "Bu tur bitince başka bir ajana geçilebilir",
+        "Another agent can take over once this turn is over",
+    )
+}
+
 pub fn offers_no_models() -> &'static str {
     pick(
         "Bu ajan model seçeneği sunmuyor; kendi seçtiği modelle çalışır.",

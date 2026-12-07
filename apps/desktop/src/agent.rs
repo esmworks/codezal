@@ -607,10 +607,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                     json!({ "sessionId": session, "cursorId": cursor, "cwd": cwd, "mcpServers": [] }),
                 ),
             };
-            let result = client
-                .request(name, params)
-                .await
-                .map_err(|e| e.message);
+            let result = client.request(name, params).await.map_err(|e| e.message);
             Incoming::Forked { cwd, result }
         }
         Ask::Delete { session } => {

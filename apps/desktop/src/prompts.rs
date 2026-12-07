@@ -94,20 +94,23 @@ pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
         .iter()
         .filter_map(|c| {
             let index = c["index"].as_u64()?;
-            Some((usize::try_from(index).ok()?, c["text"].as_str()?.to_owned()))
+            let text = crate::handoff::strip(c["text"].as_str()?);
+            Some((usize::try_from(index).ok()?, text.to_owned()))
         })
         .collect();
-    let shown: Vec<(String, String)> = s
-        .fold
-        .borrow()
+    // A moved chat's conversation before this session is none of its places.
+    let fold = s.fold.borrow();
+    let shown: Vec<(String, String)> = fold
         .transcript
         .messages
         .iter()
+        .skip(fold.earlier)
         .filter_map(|m| match m {
             Message::User { id, text } => Some((id.clone(), text.clone())),
             _ => None,
         })
         .collect();
+    drop(fold);
     s.prompts.places = Some((session, matched(&shown, &points)));
     s.prompts.version += 1;
 }
@@ -219,7 +222,11 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
     let opened = result.and_then(|v| {
         let id = v["sessionId"].as_str().ok_or("no session")?.to_owned();
         let text = v["text"].as_str().map(str::to_owned);
-        Ok((id, text.or_else(|| asked.as_ref().map(|b| b.text.clone())).unwrap_or_default()))
+        Ok((
+            id,
+            text.or_else(|| asked.as_ref().map(|b| b.text.clone()))
+                .unwrap_or_default(),
+        ))
     });
     match opened {
         Ok((id, text)) => {

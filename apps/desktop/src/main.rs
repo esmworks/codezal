@@ -16,6 +16,7 @@ mod cards;
 mod choices;
 mod cursors;
 mod fold;
+mod handoff;
 mod home;
 mod host;
 mod icons;

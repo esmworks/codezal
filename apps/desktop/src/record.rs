@@ -5,6 +5,9 @@
 //! the models each agent offered last, which it tells only in an open session's options, so the model list can
 //! offer them before that agent's program runs.
 //!
+//! A chat moved to another agent (see [`crate::handoff`]) is listed by its latest session, and the record keeps
+//! the ones before it, which the list leaves out.
+//!
 //! Kept in `desktop-chats.json` of codezal's home, a file of its own beside the window's other files.
 
 use std::collections::BTreeMap;
@@ -39,6 +42,18 @@ pub struct Record {
     /// By agent name, the models its last session offered: each one's value and name.
     #[serde(default)]
     pub models: BTreeMap<String, Vec<(String, String)>>,
+    /// By the latest session of a chat moved to another agent, its sessions before, oldest first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub continued: BTreeMap<String, Vec<Part>>,
+}
+
+/// One of a moved chat's sessions, and its agent: Codezal's own for `None`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    pub session_id: String,
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -152,6 +167,50 @@ impl Record {
         true
     }
 
+    /// Chat `parts` went on in session `id` of `agent` (Codezal's own for `None`): the list shows it by `id`, under
+    /// the chat's title. Codezal's own lists a session of its own, so only another agent's is added here.
+    pub fn continue_chat(
+        &mut self,
+        id: &str,
+        agent: Option<&str>,
+        cwd: &str,
+        title: Option<&str>,
+        parts: Vec<Part>,
+        now: &str,
+    ) {
+        let left: Vec<&str> = parts.iter().map(|p| p.session_id.as_str()).collect();
+        let archived = self
+            .chats
+            .iter()
+            .any(|c| left.contains(&c.session_id.as_str()) && c.archived);
+        self.chats
+            .retain(|c| !left.contains(&c.session_id.as_str()));
+        for p in &parts {
+            self.continued.remove(&p.session_id);
+        }
+        if let Some(agent) = agent {
+            self.chats.push(Chat {
+                session_id: id.to_owned(),
+                agent: agent.to_owned(),
+                cwd: cwd.to_owned(),
+                title: title.map(str::to_owned),
+                // The agent would name it after the text it was sent.
+                named: title.is_some(),
+                archived,
+                updated_at: now.to_owned(),
+            });
+        }
+        self.continued.insert(id.to_owned(), parts);
+    }
+
+    /// Whether session `id` is one a chat went on from, which the list leaves out.
+    fn left(&self, id: &str) -> bool {
+        self.continued
+            .values()
+            .flatten()
+            .any(|p| p.session_id == id)
+    }
+
     /// Takes chat `id` off the list; its agent keeps its history. Whether it was one of the record's.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.chats.len();
@@ -161,15 +220,18 @@ impl Record {
 
     /// The chats as rows of the list of sessions, in the shape Codezal's agent lists its own.
     fn rows(&self) -> impl Iterator<Item = Value> + '_ {
-        self.chats.iter().map(|c| {
-            json!({
-                "sessionId": c.session_id,
-                "cwd": c.cwd,
-                "title": c.title,
-                "updatedAt": c.updated_at,
-                "_meta": {"codezal": {"agent": c.agent, "archived": c.archived}},
+        self.chats
+            .iter()
+            .filter(|c| !self.left(&c.session_id))
+            .map(|c| {
+                json!({
+                    "sessionId": c.session_id,
+                    "cwd": c.cwd,
+                    "title": c.title,
+                    "updatedAt": c.updated_at,
+                    "_meta": {"codezal": {"agent": c.agent, "archived": c.archived}},
+                })
             })
-        })
     }
 
     /// Codezal's list of its own sessions with the record's chats among them, newest first.
@@ -179,7 +241,7 @@ impl Record {
             .filter(|v| {
                 v["sessionId"]
                     .as_str()
-                    .is_none_or(|id| self.get(id).is_none())
+                    .is_none_or(|id| self.get(id).is_none() && !self.left(id))
             })
             .chain(self.rows())
             .collect();
@@ -204,7 +266,13 @@ mod tests {
     fn chats_on_other_agents_are_listed_with_codezal_s_own_newest_first() {
         let mut r = Record::default();
         r.touch("c1", "claude", "/p", None, "2026-12-07T10:00:00+00:00");
-        r.touch("c1", "claude", "/p", Some("Hello"), "2026-12-07T12:00:00+00:00");
+        r.touch(
+            "c1",
+            "claude",
+            "/p",
+            Some("Hello"),
+            "2026-12-07T12:00:00+00:00",
+        );
         r.touch("g1", "gemini", "/q", Some("Old"), "2026-12-01T09:00:00Z");
         assert_eq!(r.chats.len(), 2);
         let own = vec![
@@ -212,16 +280,23 @@ mod tests {
             json!({"sessionId": "z2", "cwd": "/p"}),
         ];
         let all = r.merge(own);
-        let ids: Vec<&str> = all.iter().map(|v| v["sessionId"].as_str().unwrap()).collect();
+        let ids: Vec<&str> = all
+            .iter()
+            .map(|v| v["sessionId"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["c1", "z1", "g1", "z2"]);
         assert_eq!(all[0]["title"], "Hello");
         assert_eq!(all[0]["_meta"]["codezal"]["agent"], "claude");
         assert!(r.set_archived("c1", true) && !r.set_archived("z1", true));
         assert_eq!(r.merge(Vec::new())[0]["_meta"]["codezal"]["archived"], true);
         // The agent's titles replace one the window guessed, not one typed for it.
-        assert!(r.retitle("c1", "Agent's") && r.get("c1").unwrap().title.as_deref() == Some("Agent's"));
+        assert!(
+            r.retitle("c1", "Agent's") && r.get("c1").unwrap().title.as_deref() == Some("Agent's")
+        );
         assert!(r.rename("g1", "New") && !r.rename("z1", "x"));
-        assert!(!r.retitle("g1", "Agent's") && r.get("g1").unwrap().title.as_deref() == Some("New"));
+        assert!(
+            !r.retitle("g1", "Agent's") && r.get("g1").unwrap().title.as_deref() == Some("New")
+        );
         assert!(r.remove("g1") && !r.remove("g1"));
     }
 
@@ -232,10 +307,67 @@ mod tests {
         r.rename("c1", "Named");
         assert!(r.branch("c1", "c2", false, "2026-12-07T11:00:00Z"));
         let b = r.get("c2").unwrap();
-        assert_eq!((b.title.as_deref(), b.named, b.agent.as_str()), (Some("Named"), false, "claude"));
+        assert_eq!(
+            (b.title.as_deref(), b.named, b.agent.as_str()),
+            (Some("Named"), false, "claude")
+        );
         assert!(r.branch("c2", "c3", true, "2026-12-07T12:00:00Z"));
         assert!(r.get("c2").is_none() && r.get("c3").is_some() && r.chats.len() == 2);
         assert!(!r.branch("z1", "z2", false, "2026-12-07T12:00:00Z"));
+    }
+
+    #[test]
+    fn a_moved_chat_is_listed_once_by_its_latest_session() {
+        let mut r = Record::default();
+        r.touch("c1", "claude", "/p", Some("Hi"), "2026-12-07T10:00:00Z");
+        r.set_archived("c1", true);
+        // Codezal's chat z1 went on with Claude in c1, then c1 with Gemini in g1.
+        let part = |id: &str, agent: Option<&str>| super::Part {
+            session_id: id.into(),
+            agent: agent.map(str::to_owned),
+        };
+        r.continue_chat(
+            "g1",
+            Some("gemini"),
+            "/p",
+            Some("Hi"),
+            vec![part("z1", None), part("c1", Some("claude"))],
+            "2026-12-07T12:00:00Z",
+        );
+        let g = r.get("g1").unwrap();
+        assert!(r.get("c1").is_none() && g.named && g.archived && g.agent == "gemini");
+        let own = vec![
+            json!({"sessionId": "z1", "cwd": "/p"}),
+            json!({"sessionId": "z2", "cwd": "/p"}),
+        ];
+        let ids: Vec<String> = r
+            .merge(own.clone())
+            .iter()
+            .map(|v| v["sessionId"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, ["g1", "z2"]);
+        // Back to Codezal's own in z3: Codezal lists it, and the chat's earlier sessions stay out.
+        r.continue_chat(
+            "z3",
+            None,
+            "/p",
+            Some("Hi"),
+            vec![
+                part("z1", None),
+                part("c1", Some("claude")),
+                part("g1", Some("gemini")),
+            ],
+            "2026-12-07T13:00:00Z",
+        );
+        assert!(r.chats.is_empty() && r.continued.len() == 1);
+        let mut own = own;
+        own.push(json!({"sessionId": "z3", "cwd": "/p"}));
+        let ids: Vec<String> = r
+            .merge(own)
+            .iter()
+            .map(|v| v["sessionId"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, ["z2", "z3"]);
     }
 
     #[test]
