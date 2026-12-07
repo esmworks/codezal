@@ -46,7 +46,7 @@ fn row(p: &Pal, c: &Choice, current: bool) -> El {
 /// The subscriptions and other agents, with Codezal's own to go back to while another is in use.
 pub fn view(s: &Host, p: &Pal) -> Vec<El> {
     let st = &s.settings.connection;
-    let current = s.agent_name.as_deref();
+    let current = s.chat_agent.as_deref();
     let mut out = Vec::new();
     let (subs, others): (Vec<&Choice>, Vec<&Choice>) =
         st.agents.iter().partition(|c| c.subscription.is_some());

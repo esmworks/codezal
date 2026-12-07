@@ -105,14 +105,16 @@ pub struct State {
     pub stale: bool,
 }
 
-/// Opens a session ahead for the home screen's folder, once the agent is ready and nothing else is on its way.
+/// Opens a session ahead for the home screen's folder, once the agent of new chats is ready and nothing else is
+/// on its way.
 pub fn tick(s: &mut Host) {
-    if s.agent.is_none() || s.status.is_some() || !s.on_home() || s.wanted.is_some() {
+    if s.pool.own.is_none() || s.agent_trouble().is_some() || !s.on_home() || s.wanted.is_some() {
         return;
     }
     if s.cwd.is_empty() {
         return;
     }
+    // One on its way is let go of too: its answer, when it comes, finds it no longer asked for and closes it.
     if std::mem::take(&mut s.choices.stale)
         && let Ahead::Ready { session, .. } = std::mem::take(&mut s.choices.ahead)
     {
@@ -408,7 +410,7 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
     items.push(spacer().key("room").h(28.0).min_w(0.0));
     // Another agent does the work by its own rules, which Codezal's modes and guards do not reach: its name says
     // whose they are.
-    if let Some(peer) = s.peer.as_ref().filter(|p| !p.codezal) {
+    if let Some(peer) = s.peer().filter(|p| !p.codezal) {
         items.push(
             text(peer.title.clone())
                 .key("composer-agent")

@@ -1,0 +1,105 @@
+//! The agents the window runs: Codezal's own, always, for its sessions, its providers and the list of chats, and
+//! beside it at most one other (a subscription's program, or another of the config file's agents) for the chats
+//! started with it. One other at a time keeps a second program from running for nothing: the window shows one
+//! chat at a time, and starting the other again costs only its start.
+//!
+//! What each agent sends back is read with the agent it came from, so an answer of the other never stands for
+//! Codezal's own: its list of sessions, its stop or its failure stay its own.
+
+use std::collections::HashMap;
+
+use codezal_client::{Launch, Peer};
+use rune::Waker;
+
+use crate::agent::{Agent, Incoming};
+
+/// One agent started.
+pub struct Running {
+    pub agent: Agent,
+    /// How it described itself, once it answered `initialize`.
+    pub peer: Option<Peer>,
+    /// Why it is not ready: starting, or why it stopped.
+    pub status: Option<String>,
+}
+
+impl Running {
+    fn start(launch: Result<Launch, String>, wake: Waker) -> Running {
+        let status = match &launch {
+            Ok(l) => match &l.name {
+                None => "Starting codezal…".to_owned(),
+                Some(n) => format!("Starting {n}…"),
+            },
+            Err(why) => why.clone(),
+        };
+        Running {
+            agent: Agent::start(launch, wake),
+            peer: None,
+            status: Some(status),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Pool {
+    pub own: Option<Running>,
+    /// The other agent, by its name in `agents` or the subscription's.
+    pub other: Option<(String, Running)>,
+    /// The agent of each session of another agent that the window knows; a session not here is Codezal's own's.
+    pub sessions: HashMap<String, String>,
+}
+
+impl Pool {
+    pub fn start_own(&mut self, launch: Launch, wake: Waker) {
+        self.own = Some(Running::start(Ok(launch), wake));
+    }
+
+    /// Makes `name` the other agent, started with `launch`, unless it already is. The one it replaces stops.
+    pub fn start_other(&mut self, name: &str, launch: Result<Launch, String>, wake: Waker) {
+        if self.other.as_ref().is_some_and(|(n, _)| n == name) {
+            return;
+        }
+        self.other = Some((name.to_owned(), Running::start(launch, wake)));
+    }
+
+    /// Agent `name`, or Codezal's own for `None`, if it runs.
+    pub fn get(&self, name: Option<&str>) -> Option<&Running> {
+        match name {
+            None => self.own.as_ref(),
+            Some(n) => self
+                .other
+                .as_ref()
+                .filter(|(other, _)| other == n)
+                .map(|(_, r)| r),
+        }
+    }
+
+    pub fn get_mut(&mut self, name: Option<&str>) -> Option<&mut Running> {
+        match name {
+            None => self.own.as_mut(),
+            Some(n) => self
+                .other
+                .as_mut()
+                .filter(|(other, _)| other == n)
+                .map(|(_, r)| r),
+        }
+    }
+
+    /// The agent session `id` belongs to: `None` for Codezal's own.
+    pub fn agent_of(&self, id: &str) -> Option<&str> {
+        self.sessions.get(id).map(String::as_str)
+    }
+
+    /// What every agent sent since the last look, each with the agent it came from.
+    pub fn drain(&self) -> Vec<(Option<String>, Incoming)> {
+        let mut out: Vec<(Option<String>, Incoming)> = self
+            .own
+            .iter()
+            .flat_map(|r| r.agent.drain())
+            .map(|m| (None, m))
+            .collect();
+        if let Some((name, r)) = &self.other {
+            out.extend(r.agent.drain().into_iter().map(|m| (Some(name.clone()), m)));
+        }
+        out
+    }
+}

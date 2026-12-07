@@ -112,6 +112,46 @@ pub enum Ask {
     },
 }
 
+impl Ask {
+    /// The session it is about, which says the agent it goes to; none for what is asked of Codezal's own agent
+    /// or of the agent a new chat starts on.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            Ask::Load { session, .. }
+            | Ask::Configure { session, .. }
+            | Ask::Prompt { session, .. }
+            | Ask::Cancel { session }
+            | Ask::Close { session }
+            | Ask::Jobs { session }
+            | Ask::StopJob { session, .. }
+            | Ask::StopSubagent { session, .. }
+            | Ask::CancelAlarm { session }
+            | Ask::Rename { session, .. }
+            | Ask::Delete { session }
+            | Ask::Archive { session, .. }
+            | Ask::Checkpoints { session }
+            | Ask::Rewind { session, .. }
+            | Ask::Fork { session, .. }
+            | Ask::History { session, .. } => Some(session),
+            Ask::New { .. }
+            | Ask::Prepare { .. }
+            | Ask::Models
+            | Ask::Quota { .. }
+            | Ask::List
+            | Ask::Settings(_) => None,
+        }
+    }
+
+    /// Whether it is for Codezal's own agent whatever chat is shown: the list of chats, the providers' models, the
+    /// plan and the settings are Codezal's.
+    pub fn codezal_only(&self) -> bool {
+        matches!(
+            self,
+            Ask::Models | Ask::Quota { .. } | Ask::List | Ask::Settings(_)
+        )
+    }
+}
+
 /// What the agent sent back, in the order it came.
 pub enum Incoming {
     /// The agent is running and has answered `initialize`, describing itself.

@@ -168,7 +168,7 @@ fn agent_models(s: &Host) -> Provider {
         .unwrap_or_default();
     Provider {
         id: "agent".into(),
-        name: s.peer.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        name: s.peer().map(|p| p.title.clone()).unwrap_or_default(),
         models,
         error: None,
     }

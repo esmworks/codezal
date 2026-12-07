@@ -21,6 +21,7 @@ mod icons;
 mod launch;
 mod models;
 mod panel;
+mod pool;
 mod prompts;
 mod search;
 mod settings;
@@ -37,7 +38,6 @@ use session_view::TimelineHost;
 use session_view::composer::dock as composer_dock;
 use session_view::palette::{Pal, pal};
 
-use crate::agent::Agent;
 use crate::host::Host;
 
 pub(crate) fn arg(flag: &str) -> Option<String> {
@@ -105,9 +105,13 @@ fn setup(s: &mut Host, waker: Waker) {
     if arg("--replay").is_some() {
         return;
     }
-    let launch = agents::at_start(s.settings.prefs.agent.as_deref());
-    s.agent_name = launch.as_ref().ok().and_then(|l| l.name.clone());
-    s.agent = Some(Agent::start(launch, waker));
+    // Codezal's own agent always runs: it keeps the list of chats and the providers. A chat on another agent starts
+    // that one beside it.
+    s.pool
+        .start_own(codezal_client::Launch::codezal(agents::codezal()), waker);
+    s.new_agent = agents::at_start(s.settings.prefs.agent.as_deref());
+    s.chat_agent = s.new_agent.clone();
+    s.ensure_agent();
     // Opened once the list says which folder it belongs to: the agent runs its tools there.
     s.wanted = arg("--session");
     s.opening |= s.wanted.is_some();

@@ -40,17 +40,21 @@ fn config() -> Result<Value, String> {
     Ok(config["agents"].clone())
 }
 
-/// The agent to start with: the one `--agent` names, else the one picked last, else Codezal's own. One picked last
-/// whose program is gone, or whose entry is, is passed over for Codezal's own rather than leaving the window on an
-/// agent that cannot start; Settings › Connection still lists it to pick again.
-pub fn at_start(remembered: Option<&str>) -> Result<Launch, String> {
+/// Starts agent `name`: the config file's entry of that name, else the subscription of that name.
+pub fn launch(name: &str) -> Result<Launch, String> {
+    Launch::named(&config()?, name)
+}
+
+/// The agent new chats start on at first: the one `--agent` names, else the one picked last, else Codezal's own
+/// (`None`). One picked last whose program is gone, or whose entry is, is passed over for Codezal's own rather
+/// than leaving new chats on an agent that cannot start; it is still offered to pick again.
+pub fn at_start(remembered: Option<&str>) -> Option<String> {
     if let Some(name) = crate::arg("--agent") {
-        return Launch::named(&config()?, &name);
+        return Some(name);
     }
-    let picked = remembered
-        .and_then(|name| Launch::named(&config().ok()?, name).ok())
-        .filter(installed);
-    Ok(picked.unwrap_or_else(|| Launch::codezal(codezal())))
+    let name = remembered?;
+    launch(name).ok().filter(installed)?;
+    Some(name.to_owned())
 }
 
 /// One agent the Connection page offers.
@@ -100,22 +104,18 @@ pub fn choices() -> Vec<Choice> {
     out
 }
 
-/// Starts agent `name` (Codezal's own for `None`) in place of the one in use, and keeps it for the next start.
+/// Makes agent `name` (Codezal's own for `None`) the one new chats start on, and keeps it for the next start.
+/// Chats already started stay with their own agent.
 pub fn switch(s: &mut Host, name: Option<String>, tx: &mut Tx) {
-    let launch = match &name {
-        None => Ok(Launch::codezal(codezal())),
-        Some(n) => config().and_then(|agents| Launch::named(&agents, n)),
-    };
-    let launch = match launch {
-        Ok(l) => l,
-        Err(why) => {
-            s.settings.connection.error = Some(why);
-            tx.instant();
-            return;
-        }
-    };
-    s.settings.prefs.agent = name;
+    if let Some(n) = &name
+        && let Err(why) = launch(n)
+    {
+        s.settings.connection.error = Some(why);
+        tx.instant();
+        return;
+    }
+    s.settings.prefs.agent = name.clone();
     s.settings.save();
-    s.restart_agent(launch);
+    s.use_agent(name);
     crate::settings::close(s, tx);
 }

@@ -76,7 +76,7 @@ pub fn enter(s: &mut Host) {
     st.agents = crate::agents::choices();
     st.removing = None;
     // Another agent answers none of codezal's own requests: its providers are not asked for.
-    if s.agent_name.is_some() {
+    if s.chat_agent.is_some() {
         return;
     }
     s.settings.connection.loading = true;
@@ -236,7 +236,7 @@ fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
 pub fn view(s: &Host, p: &Pal) -> Vec<El> {
     let st = &s.settings.connection;
     let mut out = super::subscriptions::view(s, p);
-    if s.agent_name.is_some() {
+    if s.chat_agent.is_some() {
         if let Some(e) = &st.error {
             out.push(
                 rune::text(e.clone())

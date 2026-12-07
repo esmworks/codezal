@@ -17,7 +17,7 @@ use session_view::palette::Pal;
 use session_view::{TimelineHost, ViewState};
 use tokio::sync::oneshot;
 
-use crate::agent::{Agent, Ask, Incoming};
+use crate::agent::{Ask, Incoming};
 use crate::fold::Fold;
 
 /// The id the timeline shows before a session is opened: the first message opens one.
@@ -30,12 +30,14 @@ pub struct Host {
     pub view: ViewState,
     pub edit: TextEdit,
     pub dock: Dock,
-    pub agent: Option<Agent>,
-    /// The agent's name in `agents`, or the subscription's; `None` for Codezal's own.
-    pub agent_name: Option<String>,
-    /// The agent as it described itself once started; `None` until then.
-    pub peer: Option<codezal_client::Peer>,
-    /// What the agent is doing when it is not ready: starting, or why it stopped.
+    /// Codezal's own agent and the other one in use, if any.
+    pub pool: crate::pool::Pool,
+    /// The agent of the chat shown, and of a new chat on the home screen: its name in `agents`, or the
+    /// subscription's; `None` for Codezal's own.
+    pub chat_agent: Option<String>,
+    /// The agent new chats start on, as picked last; `None` for Codezal's own.
+    pub new_agent: Option<String>,
+    /// What Codezal's own agent is doing when it is not ready: starting, or why it stopped.
     pub status: Option<String>,
     pub cwd: String,
     pub session: Option<String>,
@@ -83,10 +85,40 @@ pub struct Host {
 }
 
 impl Host {
-    /// Whether the agent is another ACP agent rather than Codezal's own: it answers none of the `_codezal/*`
-    /// requests, so what needs them is neither asked nor offered.
+    /// Whether the chat shown is with another ACP agent rather than Codezal's own: it answers none of the
+    /// `_codezal/*` requests, so what needs them is neither asked nor offered.
     pub fn foreign(&self) -> bool {
-        self.peer.as_ref().is_some_and(|p| !p.codezal)
+        self.chat_agent.is_some()
+    }
+
+    /// The chat's agent as it described itself, once it has.
+    pub fn peer(&self) -> Option<&codezal_client::Peer> {
+        self.pool.get(self.chat_agent.as_deref())?.peer.as_ref()
+    }
+
+    /// Starts the chat's agent when it is another that does not run yet.
+    pub fn ensure_agent(&mut self) {
+        let Some(name) = self.chat_agent.clone() else {
+            return;
+        };
+        if self.pool.get(Some(&name)).is_some() {
+            return;
+        }
+        if let Some(wake) = self.waker.clone() {
+            self.pool
+                .start_other(&name, crate::agents::launch(&name), wake);
+        }
+    }
+
+    /// Why the chat's agent cannot be asked now: starting, or why it stopped.
+    pub fn agent_trouble(&self) -> Option<&str> {
+        match &self.chat_agent {
+            None => self.status.as_deref(),
+            Some(n) => match self.pool.get(Some(n)) {
+                Some(r) => r.status.as_deref(),
+                None => Some("starting"),
+            },
+        }
     }
 
     pub fn new(cwd: String) -> Self {
@@ -97,9 +129,9 @@ impl Host {
             view: ViewState::default(),
             edit: TextEdit::new(""),
             dock: Dock::default(),
-            peer: None,
-            agent: None,
-            agent_name: None,
+            pool: crate::pool::Pool::default(),
+            chat_agent: None,
+            new_agent: None,
             status: Some("Starting codezal…".into()),
             cwd,
             session: None,
@@ -128,13 +160,18 @@ impl Host {
         }
     }
 
+    /// Sends `ask` to the agent it is for: Codezal's own for its list of chats, its providers, the plan and the
+    /// settings; a session's own agent for what is about a session; the chat's agent for a new session.
     pub fn ask(&self, ask: Ask) {
-        // An agent that keeps no list of sessions would only answer with an error each time the list is read.
-        if matches!(ask, Ask::List) && self.peer.as_ref().is_some_and(|p| !p.list_sessions) {
-            return;
-        }
-        if let Some(a) = &self.agent {
-            a.ask(ask);
+        let target = if ask.codezal_only() {
+            None
+        } else if let Some(id) = ask.session() {
+            self.pool.agent_of(id)
+        } else {
+            self.chat_agent.as_deref()
+        };
+        if let Some(r) = self.pool.get(target) {
+            r.agent.ask(ask);
         }
     }
 
@@ -156,11 +193,20 @@ impl Host {
     pub fn new_session(&mut self) {
         self.leave();
         self.fold = RefCell::new(Fold::new(DRAFT));
+        if self.chat_agent != self.new_agent {
+            // The session opened ahead was the other agent's: one is opened with this one instead.
+            self.chat_agent = self.new_agent.clone();
+            self.choices.stale = true;
+            self.ensure_agent();
+        }
     }
 
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.leave();
+        // A chat started with another agent is opened by that agent, started now if it does not run.
+        self.chat_agent = self.pool.agent_of(id).map(str::to_owned);
+        self.ensure_agent();
         self.cwd = cwd.to_owned();
         self.fold = RefCell::new(Fold::replay(id));
         self.session = Some(id.to_owned());
@@ -171,30 +217,14 @@ impl Host {
         });
     }
 
-    /// Starts `launch` in place of the agent in use. What belonged to the old one goes with it: its chats, the
-    /// choices it offered, its models and its plan's card; the window starts over on the home screen.
-    pub fn restart_agent(&mut self, launch: codezal_client::Launch) {
-        self.new_session();
-        self.agent = None;
-        self.peer = None;
-        self.status = Some(match &launch.name {
-            None => "Starting codezal…".into(),
-            Some(n) => format!("Starting {n}…"),
-        });
-        self.agent_name = launch.name.clone();
-        self.sessions.clear();
-        self.wanted = None;
-        self.relisting = false;
+    /// Makes `name` (Codezal's own for `None`) the agent of new chats, on the home screen. The session opened
+    /// ahead for the old one is closed; Codezal's own keeps running for the list of chats.
+    pub fn use_agent(&mut self, name: Option<String>) {
+        self.new_agent = name;
         self.queued = None;
-        self.choices = crate::choices::State::default();
         crate::models::forget(self);
-        self.cards = crate::cards::State::default();
-        self.prompts = crate::prompts::State::default();
-        self.settings.connection = Default::default();
-        self.settings.model = Default::default();
-        if let Some(wake) = self.waker.clone() {
-            self.agent = Some(Agent::start(Ok(launch), wake));
-        }
+        self.new_session();
+        self.choices.stale = true;
     }
 
     /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers
@@ -241,6 +271,7 @@ impl Host {
     }
 
     pub fn send(&mut self, text: String) {
+        self.ensure_agent();
         // A mode or model just picked is set before the message that is to run with it.
         if crate::choices::hold(self, &text) {
             return;
@@ -281,22 +312,85 @@ impl Host {
 
     /// Takes in what the agent sent; true when anything changed.
     pub fn drain(&mut self) -> bool {
-        let Some(agent) = &self.agent else {
-            return false;
-        };
-        let news = agent.drain();
+        let news = self.pool.drain();
         let changed = !news.is_empty();
-        for m in news {
-            self.take(m);
+        for (from, m) in news {
+            match from {
+                None => self.take(m),
+                Some(name) => self.take_other(name, m),
+            }
         }
         changed
+    }
+
+    /// What the other agent sent. Its start, stop and failures are its own, said where its chat is shown; they
+    /// leave the window's status, which is Codezal's own agent's, alone. It is never asked for the list of chats.
+    fn take_other(&mut self, name: String, m: Incoming) {
+        let shown = self.chat_agent.as_deref() == Some(name.as_str());
+        match m {
+            Incoming::Ready(peer) => {
+                if let Some(r) = self.pool.get_mut(Some(&name)) {
+                    r.peer = Some(peer);
+                    r.status = None;
+                }
+            }
+            Incoming::Gone(why) => {
+                if let Some(r) = self.pool.get_mut(Some(&name)) {
+                    r.status = Some(why.clone());
+                }
+                if shown {
+                    if self.live {
+                        let now = self.now_ms;
+                        self.fold
+                            .borrow_mut()
+                            .end(crate::fold::Ended::Failed(why.clone()), now);
+                    }
+                    self.live = false;
+                    self.opening = false;
+                    self.settled = true;
+                    self.choices.error = Some(why);
+                    crate::prompts::gone(self);
+                }
+            }
+            Incoming::Failed(why) => {
+                self.opening = false;
+                self.settled = true;
+                if shown {
+                    self.choices.error = Some(why);
+                }
+            }
+            Incoming::Sessions(_) => {}
+            Incoming::Opened { ref session, .. } => {
+                self.pool.sessions.insert(session.clone(), name);
+                self.take(m);
+            }
+            Incoming::Prepared {
+                result: Ok((ref session, _)),
+                ..
+            } => {
+                self.pool.sessions.insert(session.clone(), name);
+                self.take(m);
+            }
+            Incoming::Forked {
+                result: Ok(ref v), ..
+            } => {
+                if let Some(id) = v["sessionId"].as_str() {
+                    self.pool.sessions.insert(id.to_owned(), name);
+                }
+                self.take(m);
+            }
+            m => self.take(m),
+        }
     }
 
     fn take(&mut self, m: Incoming) {
         let now = self.now_ms;
         match m {
             Incoming::Ready(peer) => {
-                self.peer = Some(peer);
+                if let Some(r) = self.pool.own.as_mut() {
+                    r.peer = Some(peer);
+                    r.status = None;
+                }
                 self.status = None;
                 self.ask(Ask::List);
             }
