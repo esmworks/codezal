@@ -454,6 +454,7 @@ impl Session {
             used,
             size: eng.context_window(model.as_deref()),
             cost: self.cost().await,
+            meta: None,
         }
     }
 
@@ -846,7 +847,7 @@ impl Session {
                             }
                             let tokens = Tokens { input: input_tokens, output: output_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens };
                             self.charge(eng, provider_id.as_deref(), &model, tokens).await;
-                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.context_window(model_override.as_deref()), cost: self.cost().await });
+                            self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.context_window(model_override.as_deref()), cost: self.cost().await, meta: None });
                         }
                         Some(Ok(ModelEvent::Finished(r))) => break StreamEnd::Done(Some(r)),
                         Some(Err(e)) => { stream_error = Some(e); break StreamEnd::Done(None); }

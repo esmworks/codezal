@@ -182,7 +182,7 @@ pub async fn run(o: Options) -> Result<()> {
                         SessionUpdate::Plan { entries } => {
                             out.event(json!({"type": "plan", "entries": entries}));
                         }
-                        SessionUpdate::UsageUpdate { used, size, cost } => {
+                        SessionUpdate::UsageUpdate { used, size, cost, .. } => {
                             out.event(json!({"type": "usage", "used": used, "size": size, "cost": cost}));
                         }
                         _ => {}

@@ -299,6 +299,7 @@ impl Session {
                 used: after as u64,
                 size: window,
                 cost: self.cost().await,
+                meta: None,
             },
         );
         // One the user asked for is reported by the caller, as the answer to the request.

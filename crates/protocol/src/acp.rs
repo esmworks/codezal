@@ -336,6 +336,9 @@ pub enum SessionUpdate {
         /// What the session has cost so far, when the prices of the models it used are known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,
+        /// What the agent adds of its own, such as how much of its plan's limits is used.
+        #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     #[serde(other)]
     Unknown,

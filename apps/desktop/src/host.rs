@@ -131,6 +131,11 @@ impl Host {
         let mut s = Host::bare(cwd);
         s.record_path = crate::record::path();
         s.record = crate::record::Record::load(s.record_path.as_deref());
+        let quota = s
+            .record_path
+            .as_deref()
+            .and_then(|p| Some(p.parent()?.join("desktop-quota.json")));
+        s.cards.quota.load(quota);
         for c in &s.record.chats {
             s.pool
                 .sessions
@@ -586,6 +591,12 @@ impl Host {
                 }
             }
             Incoming::Update(n) => {
+                // A plan's use is the agent's, whichever of its chats told it.
+                if let codezal_protocol::SessionUpdate::UsageUpdate { meta: Some(m), .. } =
+                    &n.update
+                {
+                    crate::cards::quota::told(self, &n.session_id, m);
+                }
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
                     if matches!(
