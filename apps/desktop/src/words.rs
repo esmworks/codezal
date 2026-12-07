@@ -800,6 +800,29 @@ pub fn tokens(n: u64) -> String {
     format!("{shown}{unit}")
 }
 
+pub fn open_in(app: &str) -> String {
+    if tr() {
+        format!("Klasörü aç: {app}")
+    } else {
+        format!("Open the folder in {app}")
+    }
+}
+
+pub fn open_in_pick() -> &'static str {
+    pick(
+        "Hangi uygulamada açılacağını seç",
+        "Pick the app to open it in",
+    )
+}
+
+pub fn open_in_failed(app: &str, why: &str) -> String {
+    if tr() {
+        format!("{app} açılamadı: {why}")
+    } else {
+        format!("Could not open {app}: {why}")
+    }
+}
+
 pub fn context_used(used: &str, size: &str, percent: u64) -> String {
     if tr() {
         format!("Bağlam: {used} / {size} token (%{percent})")

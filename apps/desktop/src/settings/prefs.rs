@@ -54,6 +54,8 @@ pub struct Prefs {
     /// The agent new chats start on, picked last in the home screen's model list or under Connection: by its name in
     /// `agents` or the subscription's; none is Codezal's own.
     pub agent: Option<String>,
+    /// The app a chat's folder opens in from its head bar, by its id; none is Finder.
+    pub open_in: Option<String>,
 }
 
 impl Default for Prefs {
@@ -66,6 +68,7 @@ impl Default for Prefs {
             cards: true,
             recent_models: Vec::new(),
             agent: None,
+            open_in: None,
         }
     }
 }
@@ -111,6 +114,7 @@ mod tests {
             cards: true,
             recent_models: vec!["go::glm-5.1".into()],
             agent: Some("claude".into()),
+            open_in: Some("zed".into()),
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);

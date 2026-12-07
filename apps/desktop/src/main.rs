@@ -26,6 +26,7 @@ mod host;
 mod icons;
 mod launch;
 mod models;
+mod open_in;
 mod panel;
 mod pool;
 mod prompts;
@@ -112,6 +113,7 @@ fn setup(s: &mut Host, waker: Waker) {
     opencode_i18n::set_locale(&settings::language(arg("--lang"), &s.settings.prefs));
     s.art = Some(home::Art::load(waker.clone()));
     find::setup(s, waker.clone());
+    open_in::setup(s);
     if arg("--replay").is_some() {
         return;
     }
@@ -142,7 +144,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | settings::poll(s, tx)
         | search::tick(s)
         | suggest::tick(s)
-        | find::poll(s, tx);
+        | find::poll(s, tx)
+        | open_in::tick(s);
     choices::tick(s);
     prompts::tick(s);
     cards::tick(s);
@@ -266,6 +269,7 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
                 .min_w(0.0),
         )
         .children(find::bar(s, p))
+        .child(open_in::button(s, p))
         .child(panel::toggle(p, s.panel.open));
     col()
         .key("main")

@@ -666,6 +666,7 @@ dependencies = [
  "objc2-web-kit",
  "opencode-code-view",
  "opencode-feature-find",
+ "opencode-feature-open-in",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
@@ -2784,6 +2785,22 @@ dependencies = [
  "rune-kit",
  "rune-theme-opencode",
  "session-view",
+]
+
+[[package]]
+name = "opencode-feature-open-in"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=f2f10e875705ced4ec9e62e9d5cbd1707217e29a#f2f10e875705ced4ec9e62e9d5cbd1707217e29a"
+dependencies = [
+ "browser-policy",
+ "harness-log",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "rune",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
