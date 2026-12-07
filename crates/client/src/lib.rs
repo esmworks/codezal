@@ -5,7 +5,7 @@
 //! named in the config file ([`Launch`]); what that agent offers is read from its `initialize` answer ([`Peer`]).
 
 mod launch;
-mod models;
+mod options;
 mod peer;
 
 pub use launch::{names as agent_names, Launch};
@@ -68,8 +68,8 @@ pub struct AcpClient {
     /// are no signals the agent is stopped by closing its stdin, and this is not read.
     #[cfg_attr(not(unix), allow(dead_code))]
     stop_group: bool,
-    /// Sessions whose models the agent lists the earlier way; see [`models`].
-    models: models::ModelLists,
+    /// What it takes to show each session's options in the front ends' forms; see [`options`].
+    options: options::Options,
 }
 
 #[cfg(windows)]
@@ -156,7 +156,7 @@ impl AcpClient {
             child: tokio::sync::Mutex::new(Some(child)),
             peer: OnceLock::new(),
             stop_group: !launch.is_codezal(),
-            models: models::ModelLists::default(),
+            options: options::Options::default(),
         });
         let pending = client.pending.clone();
         let out = client.out.clone();
@@ -257,17 +257,18 @@ impl AcpClient {
                 ));
             }
         }
-        if let Some((sid, value)) = self.models.switch(method, &params) {
+        if let Some((sid, value)) = self.options.switch(method, &params) {
             self.call(
-                models::SET_MODEL,
+                options::SET_MODEL,
                 json!({"sessionId": sid, "modelId": value}),
             )
             .await?;
-            return Ok(self.models.switched(&sid, &value));
+            return Ok(self.options.switched(&sid, &value));
         }
+        let params = self.options.outgoing(method, params);
         let asked = params["sessionId"].as_str().map(str::to_string);
         let mut answer = self.call(method, params).await?;
-        self.models.adapt(method, asked.as_deref(), &mut answer);
+        self.options.adapt(method, asked.as_deref(), &mut answer);
         Ok(answer)
     }
 
