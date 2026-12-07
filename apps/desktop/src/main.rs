@@ -333,6 +333,13 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+/// How the window rasterises text. Rune's macOS default grows every glyph the way CoreText's font smoothing does, which
+/// on the light theme turns dark body text heavy and soft-edged; without that growth the text keeps its design weight
+/// and reads crisp, as a web page with `-webkit-font-smoothing: antialiased` does. Other systems keep Rune's default.
+fn text_rendering() -> rune::FontSmoothing {
+    if cfg!(target_os = "macos") { rune::FontSmoothing::Off } else { rune::FontSmoothing::default() }
+}
+
 fn main() {
     // Opened from Finder or the Dock, the window has the system's bare PATH; codezal's tools need the shell's.
     if launch::from_bundle()
@@ -359,6 +366,7 @@ fn main() {
     };
     App::new(spec)
         .gpu_backend(rune::GpuBackend::Metal)
+        .font_smoothing(text_rendering())
         .color_scheme(prefs.theme.scheme())
         .menu_item(
             MenuItem::new(settings::words::settings_menu(), settings::toggle)
