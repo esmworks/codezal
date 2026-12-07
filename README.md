@@ -176,7 +176,8 @@ needs none. The provider is asked for its models first and kept only when it ans
 such as some gateways, is kept with a note saying so), in `~/.codezal/providers.json`
 (in the format of `providers` below, without the key), so `config.json` stays as you wrote it; a provider of the
 same id there wins. Ctrl+D on its row, pressed twice, removes it again with its key; on one of `config.json` it
-only forgets the saved key. The desktop app asks the same in one form, under Settings › Connection › Other provider.
+only forgets the saved key. The desktop app asks the same in one form, under Settings › Connection › Other provider, and
+removes one again from its row with two presses of Remove.
 
 `CODEZAL_MODEL` overrides the model. A config file looks like this; a key is named in it, never written:
 

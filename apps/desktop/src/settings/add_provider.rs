@@ -1,12 +1,14 @@
 //! Connection › Other provider: a provider at an address of the person's, OpenAI or Anthropic compatible. Its kind
 //! of API, its address, its name and its key are filled in together; codezal then asks it for its models and keeps
-//! it only when it answers, with its key in the same file as any other typed key.
+//! it only when it answers, with its key in the same file as any other typed key. One added so is removed again from
+//! its row, with its key, by two presses.
 
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Value, json};
 use session_view::palette::Pal;
 
 use super::calls::Call;
+use super::connection::Provider;
 use super::view::{button, line, section, style};
 use super::words;
 use crate::host::Host;
@@ -137,6 +139,91 @@ pub fn added(s: &mut Host, r: Result<Value, String>) {
             }
         }
     }
+}
+
+/// The provider a model id such as `lab::model` belongs to.
+fn provider_of(model: &str) -> Option<&str> {
+    model.split_once("::").map(|(p, _)| p)
+}
+
+/// Whether a chat or new chats use one of provider `id`'s models: it cannot go while they do.
+fn in_use(s: &Host, id: &str) -> bool {
+    let open = s.choices.open.as_ref().map(|(_, c)| c);
+    let current = crate::choices::current(s).map(|(_, c)| c);
+    open.into_iter()
+        .chain(current)
+        .filter_map(|c| c.model.as_ref())
+        .chain(s.settings.model.model.as_ref())
+        .any(|m| provider_of(&m.current) == Some(id))
+}
+
+fn remove(s: &mut Host, id: &str, name: &str, tx: &mut Tx) {
+    let st = &mut s.settings.connection;
+    if st.removing.as_deref() != Some(id) {
+        st.removing = Some(id.to_owned());
+        st.error = None;
+        tx.instant();
+        return;
+    }
+    st.removing = None;
+    if in_use(s, id) {
+        s.settings.connection.error = Some(words::remove_in_use(name));
+        tx.instant();
+        return;
+    }
+    s.settings.connection.notice = None;
+    super::call(
+        s,
+        Call::Remove {
+            provider: id.to_owned(),
+            name: name.to_owned(),
+        },
+    );
+    tx.instant();
+}
+
+/// The control of an added provider's row: Remove, then, once pressed, a second press to confirm it.
+pub fn remove_control(s: &Host, p: &Pal, pr: &Provider) -> El {
+    let (id, name) = (pr.id.clone(), pr.name.clone());
+    let asked = s.settings.connection.removing.as_deref() == Some(pr.id.as_str());
+    let press = button(
+        p,
+        &format!("remove-{}", pr.id),
+        if asked {
+            words::remove_confirm()
+        } else {
+            words::remove()
+        },
+    )
+    .on_press_tx(move |s: &mut Host, tx: &mut Tx| remove(s, &id, &name, tx));
+    if !asked {
+        return press;
+    }
+    row()
+        .gap(8.0)
+        .child(
+            button(p, &format!("remove-cancel-{}", pr.id), words::cancel()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.settings.connection.removing = None;
+                    tx.instant();
+                },
+            ),
+        )
+        .child(press)
+}
+
+/// Codezal removed the provider, or said why not.
+pub fn removed(s: &mut Host, name: String, r: Result<Value, String>) {
+    let st = &mut s.settings.connection;
+    match r {
+        Ok(_) => {
+            st.error = None;
+            st.notice = Some(words::removed(&name));
+        }
+        Err(e) => st.error = Some(e),
+    }
+    // Even a removal that failed half way may have changed what can be called.
+    super::connection::providers_changed(s);
 }
 
 fn api_button(p: &Pal, api: Api, current: Api) -> El {
@@ -319,7 +406,9 @@ pub fn view(s: &Host, p: &Pal) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, host, params};
+    use super::{Api, host, in_use, params, provider_of};
+    use crate::choices::Choices;
+    use crate::settings::model::Choice;
     use serde_json::json;
 
     #[test]
@@ -335,5 +424,31 @@ mod tests {
         assert!(params(Api::OpenAi, "localhost:11434", "x", "").is_err());
         assert!(params(Api::OpenAi, "https://", "", "").is_err());
         assert_eq!(host("http://127.0.0.1:8080/v1"), "127.0.0.1");
+    }
+
+    #[test]
+    fn a_model_id_names_its_provider_before_the_double_colon() {
+        assert_eq!(provider_of("my-lab::lab-model"), Some("my-lab"));
+        assert_eq!(provider_of("org/model"), None);
+    }
+
+    #[test]
+    fn a_provider_whose_model_the_open_chat_uses_is_in_use() {
+        let mut s = crate::host::Host::new("/nowhere".into());
+        assert!(!in_use(&s, "my-lab"));
+        let model = Choice {
+            id: "model".into(),
+            current: "my-lab::lab-model".into(),
+            options: Vec::new(),
+        };
+        s.choices.open = Some((
+            "chat".into(),
+            Choices {
+                model: Some(model),
+                ..Choices::default()
+            },
+        ));
+        assert!(in_use(&s, "my-lab"));
+        assert!(!in_use(&s, "my"));
     }
 }

@@ -15,6 +15,8 @@ pub enum Call {
     Logout { provider: String },
     /// Adds a provider at an address of the person's, once it answers with its models.
     Add { params: Value },
+    /// Removes a provider added here, with its key.
+    Remove { provider: String, name: String },
     /// The model and thinking level new chats get, and the choices for each, read from a session made for the
     /// purpose and closed again. With `set`, that option is changed first, which codezal keeps for new chats.
     Defaults {
@@ -32,6 +34,10 @@ pub enum Answer {
     },
     LoggedOut(Result<Value, String>),
     Added(Result<Value, String>),
+    Removed {
+        name: String,
+        result: Result<Value, String>,
+    },
     Defaults(Result<Value, String>),
 }
 
@@ -69,6 +75,15 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
         )),
         Call::Add { params } => {
             Answer::Added(result(client.request(method::PROVIDERS_ADD, params).await))
+        }
+        Call::Remove { provider, name } => {
+            let r = client
+                .request(method::PROVIDERS_REMOVE, json!({ "providerId": provider }))
+                .await;
+            Answer::Removed {
+                name,
+                result: result(r),
+            }
         }
         Call::Defaults { cwd, set } => Answer::Defaults(defaults(client, cwd, set).await),
     }

@@ -38,6 +38,8 @@ pub struct State {
     pub error: Option<String>,
     /// The provider being added at an address of the person's.
     pub other: super::add_provider::Form,
+    /// The added provider whose Remove was pressed once; the second press removes it.
+    pub removing: Option<String>,
 }
 
 /// Reads codezal's list of providers.
@@ -181,6 +183,8 @@ fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
     }
     let id = pr.id.clone();
     let control = match pr.key.as_str() {
+        // One added here goes with its key; forgetting the key alone would leave it unusable.
+        _ if pr.added => super::add_provider::remove_control(s, p, pr),
         "saved" => button(p, &format!("disconnect-{id}"), words::disconnect()).on_press_tx(
             move |s: &mut Host, tx: &mut Tx| {
                 super::call(

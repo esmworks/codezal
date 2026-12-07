@@ -501,6 +501,30 @@ pub fn added(name: &str) -> String {
     }
 }
 
+pub fn remove() -> &'static str {
+    pick("Kaldır", "Remove")
+}
+
+pub fn remove_confirm() -> &'static str {
+    pick("Anahtarıyla kaldır", "Remove with its key")
+}
+
+pub fn remove_in_use(name: &str) -> String {
+    if tr() {
+        format!("{name} kaldırılamadı: modeli kullanımda; önce başka bir model seç")
+    } else {
+        format!("{name} was not removed: its model is in use; choose another model first")
+    }
+}
+
+pub fn removed(name: &str) -> String {
+    if tr() {
+        format!("{name} ve anahtarı kaldırıldı")
+    } else {
+        format!("Removed {name} and its key")
+    }
+}
+
 pub fn keys_file() -> &'static str {
     pick("Anahtar dosyası", "Key file")
 }
