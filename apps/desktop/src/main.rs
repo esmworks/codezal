@@ -18,6 +18,7 @@ mod cards;
 mod choices;
 mod context;
 mod cursors;
+mod find;
 mod fold;
 mod handoff;
 mod home;
@@ -98,7 +99,7 @@ fn replay(s: &mut Host, path: &str) {
     }
     fold.end(fold::Ended::Done, at + 400);
     s.session = Some("replay".into());
-    s.fold = std::cell::RefCell::new(fold);
+    s.fold = fold;
     s.status = None;
     s.settled = true;
 }
@@ -110,6 +111,7 @@ fn setup(s: &mut Host, waker: Waker) {
     // The composer's words and the window's own come from the same locale.
     opencode_i18n::set_locale(&settings::language(arg("--lang"), &s.settings.prefs));
     s.art = Some(home::Art::load(waker.clone()));
+    find::setup(s, waker.clone());
     if arg("--replay").is_some() {
         return;
     }
@@ -139,7 +141,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | panel::browser::tick(s, tx)
         | settings::poll(s, tx)
         | search::tick(s)
-        | suggest::tick(s);
+        | suggest::tick(s)
+        | find::poll(s, tx);
     choices::tick(s);
     prompts::tick(s);
     cards::tick(s);
@@ -235,7 +238,6 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
         .child(composer_dock(s, p));
     let title = s
         .fold
-        .borrow()
         .title
         .clone()
         .or_else(|| sidebar::title(s, session))
@@ -263,6 +265,7 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
+        .children(find::bar(s, p))
         .child(panel::toggle(p, s.panel.open));
     col()
         .key("main")
@@ -282,7 +285,8 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
 }
 
 /// ⌘N starts a new chat wherever the focus is; ⌘B puts the sidebar away or brings it back, ⌘G opens or closes the
-/// panel, ⇧⌘G shows the folder's changes, ⌘J a terminal, and ⌘, the settings, which Escape closes again.
+/// panel, ⇧⌘G shows the folder's changes, ⌘J a terminal, ⌘F finds in the chat, and ⌘, the settings, which Escape
+/// closes again.
 fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command(',') {
         settings::toggle(s, tx);
@@ -299,6 +303,9 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
             // The panel is not on screen behind the settings, so its keys wait.
             return false;
         }
+    }
+    if find::key(s, ev, tx) {
+        return true;
     }
     if ev.mods.cmd && matches!(ev.key, Key::Command('g' | 'G')) {
         if ev.mods.shift {

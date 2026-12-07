@@ -1,6 +1,5 @@
 //! The window's state, and what the timeline, the composer and the dock ask of it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use codezal_protocol::{
@@ -47,7 +46,7 @@ pub struct Host {
     pub status: Option<String>,
     pub cwd: String,
     pub session: Option<String>,
-    pub fold: RefCell<Fold>,
+    pub fold: Fold,
     /// A turn of the open session is running.
     pub live: bool,
     /// A session is being opened; what the person typed meanwhile waits for it.
@@ -59,6 +58,8 @@ pub struct Host {
     pub away: crate::away::State,
     pub steer: crate::steer::State,
     pub suggest: crate::suggest::State,
+    /// Find in the chat shown.
+    pub find: crate::find::Find,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
@@ -177,7 +178,7 @@ impl Host {
             status: Some("Starting codezal…".into()),
             cwd,
             session: None,
-            fold: RefCell::new(Fold::new(DRAFT)),
+            fold: Fold::new(DRAFT),
             live: false,
             opening: false,
             queued: None,
@@ -185,6 +186,7 @@ impl Host {
             away: Default::default(),
             steer: Default::default(),
             suggest: Default::default(),
+            find: Default::default(),
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
@@ -240,7 +242,7 @@ impl Host {
     pub fn new_session(&mut self) {
         self.leave();
         self.handoff.moving = None;
-        self.fold = RefCell::new(Fold::new(DRAFT));
+        self.fold = Fold::new(DRAFT);
         if self.chat_agent != self.new_agent {
             // The session opened ahead was the other agent's: one is opened with this one instead.
             self.chat_agent = self.new_agent.clone();
@@ -269,7 +271,7 @@ impl Host {
             return;
         }
         self.cwd = cwd.to_owned();
-        self.fold = RefCell::new(Fold::replay(id));
+        self.fold = Fold::replay(id);
         crate::handoff::reopen(self, id);
         self.session = Some(id.to_owned());
         crate::steer::restore(self, id);
@@ -369,10 +371,9 @@ impl Host {
                 }
                 let model = self.model_now();
                 let images = crate::attach::sending(self);
-                let mut fold = self.fold.borrow_mut();
+                let fold = &mut self.fold;
                 fold.model = model;
                 fold.user_with(&text, &images, self.now_ms);
-                drop(fold);
                 self.live = true;
                 self.ask(Ask::Prompt {
                     session,
@@ -383,7 +384,7 @@ impl Host {
             None if !self.opening => {
                 if let Some(session) = crate::choices::take_ahead(self) {
                     // The session opened ahead for the home screen becomes this chat.
-                    self.fold = RefCell::new(crate::handoff::fold(self, &session));
+                    self.fold = crate::handoff::fold(self, &session);
                     self.session = Some(session);
                     self.ask(Ask::List);
                     self.send(text);
@@ -510,9 +511,7 @@ impl Host {
                 if shown {
                     if self.live {
                         let now = self.now_ms;
-                        self.fold
-                            .borrow_mut()
-                            .end(crate::fold::Ended::Failed(why.clone()), now);
+                        self.fold.end(crate::fold::Ended::Failed(why.clone()), now);
                     }
                     self.live = false;
                     self.opening = false;
@@ -634,7 +633,7 @@ impl Host {
                     return;
                 }
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
-                    self.fold.borrow_mut().apply(&n.update, now);
+                    self.fold.apply(&n.update, now);
                     if matches!(
                         n.update,
                         codezal_protocol::SessionUpdate::CursorUpdate { .. }
@@ -658,7 +657,7 @@ impl Host {
                 if self.session.as_deref() == Some(session.as_str()) {
                     self.live = true;
                     let model = self.model_now();
-                    self.fold.borrow_mut().model = model;
+                    self.fold.model = model;
                 }
             }
             Incoming::Opened {
@@ -678,7 +677,7 @@ impl Host {
                 crate::choices::opened(self, &session, &state);
                 if self.session.as_deref() == Some(session.as_str()) {
                     // A loaded session: its history has been replayed.
-                    self.fold.borrow_mut().replayed(now);
+                    self.fold.replayed(now);
                     if self.queued.is_none() {
                         self.settled = true;
                     }
@@ -686,7 +685,7 @@ impl Host {
                     // A new one: the message that asked for it is sent into it below, after the model picked for
                     // it before it was there.
                     crate::models::apply_wanted(self, &session);
-                    self.fold = RefCell::new(crate::handoff::fold(self, &session));
+                    self.fold = crate::handoff::fold(self, &session);
                     self.session = Some(session);
                 }
                 crate::prompts::changed(self);
@@ -719,7 +718,7 @@ impl Host {
                 }
                 if self.session.as_deref() == Some(session.as_str()) {
                     let next = crate::steer::after(self, &session, &how, true);
-                    self.fold.borrow_mut().end(how, now);
+                    self.fold.end(how, now);
                     self.live = false;
                     self.pending.retain(|p| p.session() != session);
                     self.settled = true;
@@ -893,7 +892,7 @@ impl TimelineHost for Host {
         Some(self.session_id())
     }
     fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
-        let fold = self.fold.borrow();
+        let fold = &self.fold;
         (fold.transcript.session == session).then(|| f(&fold.transcript))
     }
     fn is_session_live(&self, session: &str) -> bool {
@@ -909,6 +908,22 @@ impl TimelineHost for Host {
     /// Copy lives in the row under the message, with going back and branching.
     fn user_menu(&self, _p: &Pal, _s: &str, _id: &str, _body: &str, _pending: bool) -> Option<El> {
         None
+    }
+    fn find_row_version(&self, row: &str) -> u64 {
+        crate::find::row_version(self, row)
+    }
+    fn find_text_highlights(&self, p: &Pal, row: &str) -> Vec<rune::TextHighlight> {
+        crate::find::text_highlights(self, p, row)
+    }
+    fn find_markdown_highlights(
+        &self,
+        p: &Pal,
+        row: &str,
+    ) -> Vec<(&[std::ops::Range<usize>], rune_kit::Highlight)> {
+        crate::find::markdown_highlights(self, p, row)
+    }
+    fn find_row_hits(&self, row: &str) -> Option<(&[Vec<std::ops::Range<usize>>], Option<usize>)> {
+        crate::find::row_hits(self, row)
     }
     fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
         crate::prompts::view(self, p, id)

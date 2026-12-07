@@ -272,7 +272,7 @@ pub fn start(s: &mut Host, agent: Option<String>, value: String) -> Result<(), S
             .find(|v| v["sessionId"].as_str() == Some(from.as_str()))
             .and_then(|v| v["title"].as_str())
             .map(str::to_owned);
-        let kept = keep(&s.fold.borrow().transcript.messages);
+        let kept = keep(&s.fold.transcript.messages);
         s.leave();
         s.session = None;
         s.handoff.moving = Some(Moving { parts, title, kept });
@@ -288,7 +288,7 @@ pub fn start(s: &mut Host, agent: Option<String>, value: String) -> Result<(), S
     crate::choices::let_go_stale(s);
     s.ensure_agent();
     s.models.wanted = (!value.is_empty()).then_some(value);
-    s.fold = std::cell::RefCell::new(fold(s, crate::host::DRAFT));
+    s.fold = fold(s, crate::host::DRAFT);
     Ok(())
 }
 
@@ -375,7 +375,6 @@ pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
     };
     let sent = s
         .fold
-        .borrow()
         .transcript
         .messages
         .iter()
@@ -395,7 +394,7 @@ pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
     s.leave();
     s.session = None;
     s.handoff.moving = Some(moving);
-    s.fold = std::cell::RefCell::new(fold(s, crate::host::DRAFT));
+    s.fold = fold(s, crate::host::DRAFT);
     crate::prompts::put_back(s, &sent);
     s.choices.error = Some(why.clone());
     true
@@ -453,9 +452,10 @@ pub fn reopen(s: &mut Host, id: &str) {
         }
     }
     let kept = &s.handoff.kept[id];
-    let mut f = s.fold.borrow_mut();
+    let f = &mut s.fold;
     f.transcript.messages = shown(kept, id);
     f.earlier = kept.len();
+    f.touch();
 }
 
 /// Chat `id` was deleted: its earlier sessions of Codezal's own go too, and what was kept of it.

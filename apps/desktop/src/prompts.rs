@@ -9,7 +9,6 @@
 //! [`crate::cursors`]), and only branching is the agent's: going back branches there too, and the branch takes
 //! the chat's place in the list. The chat gone back from stays in the agent's own history.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use opencode_kit::model::Message;
@@ -100,7 +99,7 @@ pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
         })
         .collect();
     // A moved chat's conversation before this session is none of its places.
-    let fold = s.fold.borrow();
+    let fold = &s.fold;
     let shown: Vec<(String, String)> = fold
         .transcript
         .messages
@@ -111,7 +110,6 @@ pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
             _ => None,
         })
         .collect();
-    drop(fold);
     s.prompts.places = Some((session, matched(&shown, &points)));
     s.prompts.version += 1;
 }
@@ -135,7 +133,7 @@ fn matched(shown: &[(String, String)], points: &[(usize, String)]) -> HashMap<St
 fn place(s: &Host, id: &str) -> Option<(String, At)> {
     if s.foreign() {
         let session = s.session.clone()?;
-        let cursor = s.fold.borrow().cursors.before(id)?.to_owned();
+        let cursor = s.fold.cursors.before(id)?.to_owned();
         return Some((session, At::Cursor(cursor)));
     }
     let (session, places) = s.prompts.places.as_ref()?;
@@ -146,15 +144,10 @@ fn place(s: &Host, id: &str) -> Option<(String, At)> {
 
 /// The words of the person's message `id`.
 fn said(s: &Host, id: &str) -> Option<String> {
-    s.fold
-        .borrow()
-        .transcript
-        .messages
-        .iter()
-        .find_map(|m| match m {
-            Message::User { id: i, text } if i == id => Some(text.clone()),
-            _ => None,
-        })
+    s.fold.transcript.messages.iter().find_map(|m| match m {
+        Message::User { id: i, text } if i == id => Some(text.clone()),
+        _ => None,
+    })
 }
 
 fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
@@ -166,7 +159,7 @@ fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
         cursor @ At::Cursor(_) => return branch(s, session, cursor, id, true, tx),
     };
     // The agent sends what is left of the history before it answers, as it does when a chat opens.
-    s.fold = RefCell::new(Fold::replay(&session));
+    s.fold = Fold::replay(&session);
     crate::handoff::reopen(s, &session);
     s.prompts.busy = true;
     s.prompts.version += 1;
@@ -183,7 +176,7 @@ pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
     }
     match result {
         Ok(v) => {
-            s.fold.borrow_mut().replayed(s.now_ms);
+            s.fold.replayed(s.now_ms);
             let text =
                 crate::handoff::went_back(s, &session, v["text"].as_str().unwrap_or_default());
             put_back(s, text);

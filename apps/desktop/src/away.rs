@@ -3,7 +3,6 @@
 //! agent keeps running for it, and what it asks the person waits for them to come back. A turn that ends while its
 //! chat is away closes the session, as leaving it would have.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use codezal_protocol::SessionNotification;
@@ -50,7 +49,7 @@ pub fn keep(s: &mut Host) -> bool {
     if !s.live || s.opening {
         return false;
     }
-    let fold = s.fold.replace(Fold::new(crate::host::DRAFT));
+    let fold = std::mem::replace(&mut s.fold, Fold::new(crate::host::DRAFT));
     let choices = match s.choices.open.take() {
         Some((open, c)) if open == session => Some(c),
         other => {
@@ -76,7 +75,7 @@ pub fn back(s: &mut Host, id: &str) -> bool {
         return false;
     };
     s.cwd = away.cwd;
-    s.fold = RefCell::new(away.fold);
+    s.fold = away.fold;
     if let Some(c) = away.choices {
         s.choices.open = Some((id.to_owned(), c));
     }
@@ -209,15 +208,15 @@ mod tests {
     }
 
     fn said(s: &Host) -> String {
-        format!("{:?}", s.fold.borrow().transcript.messages)
+        format!("{:?}", s.fold.transcript.messages)
     }
 
     #[test]
     fn a_chat_left_mid_turn_goes_on_and_is_found_as_it_is() {
         let mut s = Host::for_test("/p");
         s.session = Some("a".into());
-        s.fold = RefCell::new(Fold::new("a"));
-        s.fold.borrow_mut().user("hello", 0);
+        s.fold = Fold::new("a");
+        s.fold.user("hello", 0);
         s.live = true;
         s.new_session();
         assert!(running(&s, "a"));

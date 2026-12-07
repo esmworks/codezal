@@ -665,7 +665,9 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "opencode-code-view",
+ "opencode-feature-find",
  "opencode-i18n",
+ "opencode-kernel",
  "opencode-kit",
  "portable-pty",
  "rune",
@@ -2768,6 +2770,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencode-feature-find"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=f2f10e875705ced4ec9e62e9d5cbd1707217e29a#f2f10e875705ced4ec9e62e9d5cbd1707217e29a"
+dependencies = [
+ "memchr",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "session-view",
+]
+
+[[package]]
 name = "opencode-i18n"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode-rune?rev=f2f10e875705ced4ec9e62e9d5cbd1707217e29a#f2f10e875705ced4ec9e62e9d5cbd1707217e29a"
@@ -2776,6 +2795,15 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "opencode-kernel"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=f2f10e875705ced4ec9e62e9d5cbd1707217e29a#f2f10e875705ced4ec9e62e9d5cbd1707217e29a"
+dependencies = [
+ "opencode-i18n",
+ "rune",
 ]
 
 [[package]]

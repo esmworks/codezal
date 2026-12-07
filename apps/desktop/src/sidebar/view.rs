@@ -68,7 +68,7 @@ fn chat_row(s: &Host, p: &Pal, r: &Row, archived: bool) -> El {
     let marked = s.sidebar.marks.iter().any(|m| m == r.id);
     let (id, cwd) = (r.id.to_owned(), r.cwd.to_owned());
     // The agent names a new chat after the list was read; the open one takes the name as it arrives.
-    let title = match s.fold.borrow().title.clone() {
+    let title = match s.fold.title.clone() {
         Some(t) if open && r.untitled() => t,
         _ => r.title.to_owned(),
     };

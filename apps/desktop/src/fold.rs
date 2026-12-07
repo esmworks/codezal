@@ -48,6 +48,15 @@ pub struct Fold {
     /// How many of the first messages are a moved chat's conversation before its session, which the session's
     /// own places leave out.
     pub earlier: usize,
+    /// Moves whenever the transcript may have changed, so what reads it again only then (find in the chat) knows.
+    pub version: u64,
+}
+
+/// Versions are drawn from one count, so a chat opened again never repeats a number its earlier fold had.
+static VERSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_version() -> u64 {
+    VERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Fold {
@@ -67,7 +76,13 @@ impl Fold {
             model: None,
             cursors: Default::default(),
             earlier: 0,
+            version: next_version(),
         }
+    }
+
+    /// The transcript changed, or may have.
+    pub fn touch(&mut self) {
+        self.version = next_version();
     }
 
     /// A fold the agent replays a stored history into, as `session/load` and going back do.
@@ -80,6 +95,7 @@ impl Fold {
 
     /// The replay is over: the last reply is finished, and what comes next runs now.
     pub fn replayed(&mut self, now: i64) {
+        self.touch();
         self.end(Ended::Done, now);
         self.replaying = false;
     }
@@ -109,6 +125,7 @@ impl Fold {
 
     /// Takes back the person's message shown under `id`, as when the agent refused it; true when it was there.
     pub fn unsay(&mut self, id: &str) -> bool {
+        self.touch();
         let Some(at) = self
             .transcript
             .messages
@@ -129,6 +146,7 @@ impl Fold {
 
     /// The person's words, with the agent's id for them when it replays them.
     fn said(&mut self, text: &str, theirs: Option<&str>, now: i64) -> String {
+        self.touch();
         self.close(now);
         let id = self.id("u");
         self.cursors.said(&id, theirs, text);
@@ -157,6 +175,7 @@ impl Fold {
 
     /// Ends the turn that ran: a reply still open is finished, its unfinished calls with it.
     pub fn end(&mut self, how: Ended, now: i64) {
+        self.touch();
         // A message sent during the turn splits its replies; a call still running in an earlier one ends too.
         let why = match &how {
             Ended::Done => None,
@@ -221,6 +240,7 @@ impl Fold {
     }
 
     pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
+        self.touch();
         match update {
             SessionUpdate::UserMessageChunk {
                 content:
@@ -598,6 +618,16 @@ mod tests {
             Part::Tool { status, .. } => assert_eq!(status, &ToolStatus::Error),
             p => panic!("{p:?}"),
         }
+    }
+
+    #[test]
+    fn a_new_fold_and_each_change_to_one_take_a_version_not_seen_before() {
+        let mut f = Fold::new("v");
+        let first = f.version;
+        f.user("hi", 1);
+        let after = f.version;
+        assert_ne!(first, after);
+        assert_ne!(Fold::new("v").version, after);
     }
 
     #[test]

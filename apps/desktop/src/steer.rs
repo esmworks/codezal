@@ -37,7 +37,7 @@ pub fn send(s: &mut Host, text: String) {
     let images = crate::attach::sending(s);
     if s.peer().is_some_and(|p| p.steering) {
         let now = s.now_ms;
-        let shown = s.fold.borrow_mut().user_with(&text, &images, now);
+        let shown = s.fold.user_with(&text, &images, now);
         s.ask(Ask::Steer {
             session,
             text,
@@ -66,7 +66,7 @@ pub fn answered(s: &mut Host, session: &str, h: Held, shown: &str, result: Resul
     };
     let current = s.session.as_deref() == Some(session);
     if current {
-        s.fold.borrow_mut().unsay(shown);
+        s.fold.unsay(shown);
     } else {
         crate::away::unsay(s, session, shown);
     }
@@ -156,20 +156,19 @@ pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     use crate::fold::Fold;
 
     fn chat(live: bool) -> Host {
         let mut s = Host::for_test("/p");
         s.session = Some("a".into());
-        s.fold = RefCell::new(Fold::new("a"));
+        s.fold = Fold::new("a");
         s.live = live;
         s
     }
 
     fn said(s: &Host) -> String {
-        format!("{:?}", s.fold.borrow().transcript.messages)
+        format!("{:?}", s.fold.transcript.messages)
     }
 
     #[test]
@@ -196,7 +195,7 @@ mod tests {
     #[test]
     fn a_refused_steer_leaves_the_timeline_and_waits_or_comes_back() {
         let mut s = chat(true);
-        let shown = s.fold.borrow_mut().user("late", 0);
+        let shown = s.fold.user("late", 0);
         let h = Held {
             text: "late".into(),
             images: Vec::new(),
@@ -205,7 +204,7 @@ mod tests {
         assert!(!said(&s).contains("late"));
         assert_eq!(held(&s, "a"), 1, "the turn still runs");
         let mut s = chat(false);
-        let shown = s.fold.borrow_mut().user("late", 0);
+        let shown = s.fold.user("late", 0);
         answered(&mut s, "a", h, &shown, Err("no turn".into()));
         assert_eq!(s.edit.text, "late", "the turn was over");
     }

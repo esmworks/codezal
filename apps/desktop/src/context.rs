@@ -91,7 +91,7 @@ fn trim(s: String) -> String {
 
 /// The ring for the open chat, once its agent has said how full it is.
 pub fn ring(s: &Host, p: &Pal) -> Option<El> {
-    let (used, size) = s.fold.borrow().context?;
+    let (used, size) = s.fold.context?;
     let share = percent(used, size)?;
     let tint = if share >= 95.0 {
         p.danger
