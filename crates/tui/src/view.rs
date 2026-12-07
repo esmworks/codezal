@@ -376,12 +376,17 @@ pub fn draw(f: &mut Frame, app: &App) {
         .search
         .as_ref()
         .map(|s| s.hint(keys.label(Action::HistorySearch).as_deref()));
-    // What the keys bound to them do during a turn, for those that have one.
-    let working = [
-        (Action::Send, "adds to the turn"),
-        (Action::Queue, "sends after it"),
-        (Action::Stop, "stops"),
-    ]
+    // What the keys bound to them do during a turn, for those that have one. An agent without steering gets a
+    // message sent during a turn only after it, whichever key sent it.
+    let working = if app.peer.steering {
+        &[
+            (Action::Send, "adds to the turn"),
+            (Action::Queue, "sends after it"),
+            (Action::Stop, "stops"),
+        ][..]
+    } else {
+        &[(Action::Send, "sends after it"), (Action::Stop, "stops")][..]
+    }
     .iter()
     .filter_map(|(a, what)| keys.label(*a).map(|k| format!("{k} {what}")))
     .collect::<Vec<_>>()

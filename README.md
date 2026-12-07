@@ -672,9 +672,10 @@ That agent does the work with its own tools, settings and account, so Codezal's 
 commands and providers do not apply, and the status line shows the agent's name. The UI offers what the agent said it
 has in `initialize`: the commands only Codezal's agent carries out (`/rewind`, `/redo`, `/branch`, `/branches`,
 `/rename`, `/jobs`, `/agents`, `/providers`) are left out, and so are `/sessions` and `/resume` when it cannot list
-or open stored sessions. `/model` lists the models from the session's options. A message sent during a turn waits
-for the turn's end unless the agent takes `_session/steering`, and pictures are left out of messages when it takes
-none. Codezal never signs in on the agent's behalf: when the agent asks to be signed in (error `-32000`), the UI
+or open stored sessions. `/model` lists the models from the session's options, or from its `models` for an agent
+that lists them there and switches with `session/set_model`. `/help` stays the UI's own, with the agent's commands
+among the rest. A message sent during a turn waits for the turn's end unless the agent takes `_session/steering`,
+and pictures are left out of messages when it takes none. Codezal never signs in on the agent's behalf: when the agent asks to be signed in (error `-32000`), the UI
 shows the ways the agent lists, to be done in the agent's own program, under that program's terms.
 
 ## Development

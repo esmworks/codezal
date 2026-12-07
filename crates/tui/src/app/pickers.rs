@@ -156,6 +156,7 @@ impl App {
                 })
                 .collect();
             screen.set_rows(rows);
+            screen.providers = false;
             self.picker.push(screen);
             return;
         }

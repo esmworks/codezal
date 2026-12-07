@@ -38,8 +38,13 @@ impl AgentCommand {
     /// the list shows after the name: one already written as `<required> [optional]` is kept and "no arguments" is
     /// dropped. Any other is free text, which ACP does not mark as needed or not, so it goes in square brackets,
     /// "(optional)" taken off: a command the agent runs without it is not held back for words it does not need.
+    /// An agent's own `help` is left out: the TUI's `/help` lists the agent's commands too, along with the keys,
+    /// which the agent's would leave out of reach.
     pub fn from_announced(c: &serde_json::Value) -> Option<Self> {
         let name = c.get("name")?.as_str()?.to_string();
+        if name == "help" {
+            return None;
+        }
         let description = c
             .get("description")
             .and_then(|d| d.as_str())
@@ -174,8 +179,12 @@ pub fn matches(input: &str, agent: &[AgentCommand]) -> Vec<Item> {
 /// How well `query` matches `name`, lower is better: a prefix beats a run of letters further in, which beats
 /// letters scattered in order. None when the letters do not all appear in order.
 pub fn score(query: &str, name: &str) -> Option<u32> {
-    if name.starts_with(query) {
+    // A whole name typed out is the one meant, before the longer names it begins ("/mode" before "/model").
+    if name == query {
         return Some(0);
+    }
+    if name.starts_with(query) {
+        return Some(1);
     }
     if let Some(at) = name.find(query) {
         return Some(100 + at as u32);
@@ -224,6 +233,9 @@ mod tests {
         assert_eq!(all.first().map(String::as_str), Some("new"));
         assert_eq!(all.last().map(String::as_str), Some("skill:deploy"));
         assert_eq!(all.len(), BUILT_IN.len() + 1);
+        // A whole name typed out comes before the longer ones it begins.
+        assert_eq!(names("/mode", &[])[0], "mode");
+        assert_eq!(names("/mod", &[])[0], "model");
     }
 
     #[test]
@@ -270,6 +282,11 @@ mod tests {
         assert_eq!(free.args.as_deref(), Some("[additional instructions]"));
         assert!(!free.needs_args());
         assert_eq!(read(serde_json::Value::Null).args, None);
+        // The TUI's own /help, which lists the agent's commands, is kept.
+        assert!(AgentCommand::from_announced(
+            &serde_json::json!({"name": "help", "description": "x"})
+        )
+        .is_none());
     }
 
     #[test]

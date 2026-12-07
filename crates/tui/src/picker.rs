@@ -104,6 +104,8 @@ pub struct Screen {
     pub secret: String,
     /// Lines shown above the key field.
     pub prompt: Vec<String>,
+    /// Whether Tab in a model list opens the providers: only Codezal's own agent has them.
+    pub providers: bool,
 }
 
 /// A line of the list: a group's name, or a row (its index in `rows`).
@@ -151,6 +153,7 @@ impl Screen {
             provider: None,
             secret: String::new(),
             prompt: Vec::new(),
+            providers: true,
         }
     }
 
@@ -314,7 +317,7 @@ impl Screen {
                 self.selected = (self.selected + page.max(1)).min(len - 1)
             }
             KeyCode::Tab if matches!(self.kind, Kind::Sessions { .. }) => return Action::Toggle,
-            KeyCode::Tab if self.kind == Kind::Model => return Action::Providers,
+            KeyCode::Tab if self.kind == Kind::Model && self.providers => return Action::Providers,
             KeyCode::Char('a') if ctrl && matches!(self.kind, Kind::Sessions { .. }) => {
                 if let Some(r) = self.selected_row() {
                     return Action::Archive(r.id.clone());
@@ -398,7 +401,10 @@ impl Screen {
     /// The keys this picker takes, for its last line.
     pub fn hints(&self) -> String {
         match self.kind {
-            Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
+            Kind::Model if self.providers => {
+                "↑↓ choose · Enter use · Tab providers · Esc back".into()
+            }
+            Kind::Model => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Mode | Kind::Thinking => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Agents => "↑↓ choose · Enter see its work · Esc back".into(),
             Kind::Jobs => "↑↓ choose · Enter see its output · Ctrl+D stop · Esc back".into(),
@@ -615,6 +621,10 @@ mod tests {
         let mut s = Screen::new(Kind::Model, "Models");
         s.set_rows(vec![row("p::alpha", "P", true)]);
         assert_eq!(s.key(key(KeyCode::Tab), 5), Action::Providers);
+        // Another agent's models: no providers behind Tab, and the last line does not offer them.
+        s.providers = false;
+        assert_ne!(s.key(key(KeyCode::Tab), 5), Action::Providers);
+        assert!(!s.hints().contains("providers"));
         for c in "zeta-1".chars() {
             s.key(key(KeyCode::Char(c)), 5);
         }

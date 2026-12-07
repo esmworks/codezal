@@ -5,6 +5,7 @@
 //! named in the config file ([`Launch`]); what that agent offers is read from its `initialize` answer ([`Peer`]).
 
 mod launch;
+mod models;
 mod peer;
 
 pub use launch::{names as agent_names, Launch};
@@ -67,6 +68,8 @@ pub struct AcpClient {
     /// are no signals the agent is stopped by closing its stdin, and this is not read.
     #[cfg_attr(not(unix), allow(dead_code))]
     stop_group: bool,
+    /// Sessions whose models the agent lists the earlier way; see [`models`].
+    models: models::ModelLists,
 }
 
 #[cfg(windows)]
@@ -153,6 +156,7 @@ impl AcpClient {
             child: tokio::sync::Mutex::new(Some(child)),
             peer: OnceLock::new(),
             stop_group: !launch.is_codezal(),
+            models: models::ModelLists::default(),
         });
         let pending = client.pending.clone();
         let out = client.out.clone();
@@ -253,6 +257,22 @@ impl AcpClient {
                 ));
             }
         }
+        if let Some((sid, value)) = self.models.switch(method, &params) {
+            self.call(
+                models::SET_MODEL,
+                json!({"sessionId": sid, "modelId": value}),
+            )
+            .await?;
+            return Ok(self.models.switched(&sid, &value));
+        }
+        let asked = params["sessionId"].as_str().map(str::to_string);
+        let mut answer = self.call(method, params).await?;
+        self.models.adapt(method, asked.as_deref(), &mut answer);
+        Ok(answer)
+    }
+
+    /// Sends request `method` and waits for its answer.
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match self.pending.lock() {

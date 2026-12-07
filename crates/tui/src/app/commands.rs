@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::keys::Keymap;
+use codezal_client::Peer;
 
 /// The line under the word on a new screen: enough to send a first message, and where the rest is. One short line
 /// fits a narrow pane whole; the full list would be cut off at its end, where the commands are. The keys are the
@@ -19,72 +20,147 @@ pub fn start_line(keys: &Keymap) -> String {
     parts.join(" · ")
 }
 
-/// A row of the keys `/help` lists: an action with the keys it is bound to, an action pressed twice, or keys that
-/// are no action.
+/// A row of the keys `/help` lists: an action with the keys it is bound to, the same with other words, an action
+/// pressed twice, or keys that are no action.
 enum KeyRow {
     Action(Action),
+    Says(Action, &'static str),
     Twice(Action, &'static str),
     Fixed(&'static str, &'static str),
 }
 
-const KEY_ROWS: &[KeyRow] = &[
-    KeyRow::Action(Action::Send),
-    KeyRow::Action(Action::Queue),
-    KeyRow::Fixed("↑↓", "messages typed before, in an empty input"),
-    KeyRow::Fixed("↓", "past the last of them, the subagents of the session"),
-    KeyRow::Action(Action::Newline),
-    KeyRow::Fixed("@", "name a file or folder"),
-    KeyRow::Fixed(
-        "!command",
-        "run it here; its output goes with your next message (!! sends a message starting with !)",
+/// When `/help` lists a key row: another agent has neither Codezal's modes nor its rewinding, subagents or
+/// background commands, and adds a message sent during a turn only when it takes steering.
+#[derive(Clone, Copy)]
+enum When {
+    Always,
+    Codezal,
+    Foreign,
+    Steering,
+    NoSteering,
+    /// While the command of that name (without its `/`) is offered.
+    Offers(&'static str),
+}
+
+impl When {
+    fn holds(self, peer: &Peer, hidden: &[&str]) -> bool {
+        match self {
+            When::Always => true,
+            When::Codezal => peer.codezal,
+            When::Foreign => !peer.codezal,
+            When::Steering => peer.steering,
+            When::NoSteering => !peer.steering,
+            When::Offers(cmd) => !hidden.contains(&cmd),
+        }
+    }
+}
+
+const KEY_ROWS: &[(KeyRow, When)] = &[
+    (KeyRow::Action(Action::Send), When::Steering),
+    (
+        KeyRow::Says(Action::Send, "send; during a turn, after it"),
+        When::NoSteering,
     ),
-    KeyRow::Action(Action::HistorySearch),
-    KeyRow::Action(Action::OpenEditor),
-    KeyRow::Fixed(
-        "Ctrl+W, Ctrl+U, Ctrl+K",
-        "delete a word, to the line's start, to its end",
+    (KeyRow::Action(Action::Queue), When::Always),
+    (
+        KeyRow::Fixed("↑↓", "messages typed before, in an empty input"),
+        When::Always,
     ),
-    KeyRow::Fixed(
-        "Ctrl+A, Ctrl+E, Alt+←→",
-        "line start, line end, a word back or on",
+    (
+        KeyRow::Fixed("↓", "past the last of them, the subagents of the session"),
+        When::Offers("agents"),
     ),
-    KeyRow::Action(Action::PastePicture),
-    KeyRow::Action(Action::CycleMode),
-    KeyRow::Action(Action::Stop),
-    KeyRow::Twice(Action::Stop, "go back to an earlier message"),
-    KeyRow::Action(Action::Interrupt),
-    KeyRow::Action(Action::Quit),
-    KeyRow::Fixed("wheel", "scroll"),
-    KeyRow::Action(Action::PageUp),
-    KeyRow::Action(Action::PageDown),
-    KeyRow::Action(Action::ScrollTop),
-    KeyRow::Action(Action::ScrollBottom),
-    KeyRow::Action(Action::ToggleDetails),
-    KeyRow::Action(Action::ToggleThoughts),
-    KeyRow::Action(Action::Sessions),
-    KeyRow::Action(Action::Models),
-    KeyRow::Action(Action::Rewind),
-    KeyRow::Fixed("drag", "copy text"),
-    KeyRow::Fixed("click a group or a thought", "open or close it"),
-    KeyRow::Fixed("click a subagent", "see its work; or /agents"),
-    KeyRow::Fixed(
-        "in its work",
-        "←→ the others, ↑ back, ↓ the list, Esc Esc stop it",
+    (KeyRow::Action(Action::Newline), When::Always),
+    (KeyRow::Fixed("@", "name a file or folder"), When::Always),
+    (
+        KeyRow::Fixed(
+            "!command",
+            "run it here; its output goes with your next message (!! sends a message starting with !)",
+        ),
+        When::Always,
     ),
-    KeyRow::Fixed(
-        "/jobs",
-        "commands running in the background: see one's output, Ctrl+D stop one",
+    (KeyRow::Action(Action::HistorySearch), When::Always),
+    (KeyRow::Action(Action::OpenEditor), When::Always),
+    (
+        KeyRow::Fixed(
+            "Ctrl+W, Ctrl+U, Ctrl+K",
+            "delete a word, to the line's start, to its end",
+        ),
+        When::Always,
+    ),
+    (
+        KeyRow::Fixed(
+            "Ctrl+A, Ctrl+E, Alt+←→",
+            "line start, line end, a word back or on",
+        ),
+        When::Always,
+    ),
+    (KeyRow::Action(Action::PastePicture), When::Always),
+    (KeyRow::Action(Action::CycleMode), When::Codezal),
+    (
+        KeyRow::Says(Action::CycleMode, "next of the agent's modes"),
+        When::Foreign,
+    ),
+    (KeyRow::Action(Action::Stop), When::Codezal),
+    (
+        KeyRow::Says(Action::Stop, "stop the turn, or clear the input"),
+        When::Foreign,
+    ),
+    (
+        KeyRow::Twice(Action::Stop, "go back to an earlier message"),
+        When::Offers("rewind"),
+    ),
+    (KeyRow::Action(Action::Interrupt), When::Always),
+    (KeyRow::Action(Action::Quit), When::Always),
+    (KeyRow::Fixed("wheel", "scroll"), When::Always),
+    (KeyRow::Action(Action::PageUp), When::Always),
+    (KeyRow::Action(Action::PageDown), When::Always),
+    (KeyRow::Action(Action::ScrollTop), When::Always),
+    (KeyRow::Action(Action::ScrollBottom), When::Always),
+    (KeyRow::Action(Action::ToggleDetails), When::Always),
+    (KeyRow::Action(Action::ToggleThoughts), When::Always),
+    (KeyRow::Action(Action::Sessions), When::Offers("sessions")),
+    (KeyRow::Action(Action::Models), When::Always),
+    (KeyRow::Action(Action::Rewind), When::Offers("rewind")),
+    (KeyRow::Fixed("drag", "copy text"), When::Always),
+    (
+        KeyRow::Fixed("click a group or a thought", "open or close it"),
+        When::Always,
+    ),
+    (
+        KeyRow::Fixed("click a subagent", "see its work; or /agents"),
+        When::Offers("agents"),
+    ),
+    (
+        KeyRow::Fixed(
+            "in its work",
+            "←→ the others, ↑ back, ↓ the list, Esc Esc stop it",
+        ),
+        When::Offers("agents"),
+    ),
+    (
+        KeyRow::Fixed(
+            "/jobs",
+            "commands running in the background: see one's output, Ctrl+D stop one",
+        ),
+        When::Offers("jobs"),
     ),
 ];
 
-/// The keys `/help` lists, with what each does, as `keys` binds them. An action without a key is left out.
-pub(super) fn key_rows(keys: &Keymap) -> Vec<(String, &'static str)> {
+/// The keys `/help` lists, with what each does, as `keys` binds them, for what `peer` can do; `hidden` are the
+/// commands it cannot carry out. An action without a key is left out.
+pub(super) fn key_rows(keys: &Keymap, peer: &Peer, hidden: &[&str]) -> Vec<(String, &'static str)> {
     KEY_ROWS
         .iter()
-        .filter_map(|row| match row {
+        .filter(|(_, when)| when.holds(peer, hidden))
+        .filter_map(|(row, _)| match row {
             KeyRow::Action(a) => {
                 let bound = keys.labels(*a);
                 (!bound.is_empty()).then(|| (bound, crate::keys::info(*a).help))
+            }
+            KeyRow::Says(a, what) => {
+                let bound = keys.labels(*a);
+                (!bound.is_empty()).then_some((bound, *what))
             }
             KeyRow::Twice(a, what) => keys.label(*a).map(|k| (format!("{k} {k}"), *what)),
             KeyRow::Fixed(k, what) => Some((k.to_string(), *what)),
@@ -93,8 +169,9 @@ pub(super) fn key_rows(keys: &Keymap) -> Vec<(String, &'static str)> {
 }
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
-/// a name and its description are not read as one run of words.
-pub fn help_text(agent: &[crate::slash::AgentCommand], hidden: &[&str], keys: &Keymap) -> String {
+/// a name and its description are not read as one run of words. Only what `peer` can do is listed.
+pub fn help_text(agent: &[crate::slash::AgentCommand], peer: &Peer, keys: &Keymap) -> String {
+    let hidden = foreign::hidden(peer);
     let commands: Vec<(String, &str)> = crate::slash::BUILT_IN
         .iter()
         .filter(|(name, _, _)| !hidden.contains(name))
@@ -113,7 +190,7 @@ pub fn help_text(agent: &[crate::slash::AgentCommand], hidden: &[&str], keys: &K
             (name, c.description.as_str())
         }))
         .collect();
-    let keys = key_rows(keys);
+    let keys = key_rows(keys, peer, &hidden);
     let mut text = String::new();
     for (title, rows) in [("keys", keys), ("commands", commands)] {
         if !text.is_empty() {
@@ -178,7 +255,7 @@ impl App {
         match cmd {
             "/help" => self.entries.push(Entry::Help(help_text(
                 &self.commands,
-                &foreign::hidden(&self.peer),
+                &self.peer,
                 crate::keys::current(),
             ))),
             "/quit" | "/exit" => self.quit = true,
@@ -254,6 +331,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Codezal's own agent, as it answers `initialize`.
+    fn codezal() -> Peer {
+        Peer::from_initialize(&json!({
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": {"list": {}},
+                "_meta": {"steering": {"supported": true}, "codezal": {}}
+            }
+        }))
+    }
 
     #[test]
     fn help_lists_keys_then_commands_in_aligned_columns() {
@@ -263,8 +352,8 @@ mod tests {
             "ship it\nUse this skill whenever a release is due.",
         )];
         let keys = Keymap::default();
-        let rows = key_rows(&keys);
-        let text = help_text(&agent, &[], &keys);
+        let rows = key_rows(&keys, &codezal(), &[]);
+        let text = help_text(&agent, &codezal(), &keys);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "keys");
         let commands = lines.iter().position(|l| *l == "commands").unwrap();
@@ -304,21 +393,13 @@ mod tests {
             &mut problems,
         );
         assert!(problems.is_empty(), "{problems:?}");
-        let text = help_text(&[], &[], &keys);
+        let text = help_text(&[], &codezal(), &keys);
         assert!(text.contains("  Ctrl+F "), "{text}");
         assert!(!text.contains("Ctrl+R"), "{text}");
         assert!(text.contains("  Ctrl+X Ctrl+X "), "{text}");
         assert!(text.contains("  F2 "), "{text}");
         // An action without a key is not listed.
-        assert!(!help_text(&[], &[], &Keymap::default()).contains("as /sessions"));
-        // A command the agent cannot carry out is not listed among the commands.
-        let commands = |hidden: &[&str]| {
-            let text = help_text(&[], hidden, &Keymap::default());
-            let at = text.find("\ncommands\n").unwrap();
-            text[at..].to_string()
-        };
-        assert!(commands(&[]).contains("\n  /rewind "));
-        assert!(!commands(&["rewind"]).contains("\n  /rewind "));
+        assert!(!help_text(&[], &codezal(), &Keymap::default()).contains("as /sessions"));
         assert_eq!(
             start_line(&Keymap::default()),
             "Enter send · Ctrl+J new line · Esc stop · /help keys and commands"
@@ -327,5 +408,49 @@ mod tests {
             start_line(&keys),
             "Enter send · Ctrl+J new line · Ctrl+X stop · /help keys and commands"
         );
+    }
+
+    #[test]
+    fn help_lists_only_what_another_agent_can_do() {
+        let other = Peer::from_initialize(&json!({"agentCapabilities": {"loadSession": true}}));
+        let split = |peer: &Peer| {
+            let text = help_text(&[], peer, &Keymap::default());
+            let at = text.find("\ncommands\n").unwrap();
+            (text[..at].to_string(), text[at..].to_string())
+        };
+        let (keys, commands) = split(&codezal());
+        assert!(commands.contains("\n  /rewind ") && commands.contains("\n  /sessions "));
+        for row in [
+            "full access, auto, ask, plan",
+            "  Esc Esc ",
+            "/jobs",
+            "click a subagent",
+            "during a turn, add to it",
+        ] {
+            assert!(keys.contains(row), "{row}: {keys}");
+        }
+        let (keys, commands) = split(&other);
+        assert!(!commands.contains("\n  /rewind ") && !commands.contains("\n  /sessions "));
+        assert!(commands.contains("\n  /resume "));
+        // Its modes, stopping and messages during a turn are its own; Codezal's rewinding, subagents and background
+        // commands are not there.
+        for row in [
+            "full access",
+            "Esc Esc",
+            "/jobs",
+            "subagent",
+            "go back to an earlier message",
+            "add to it",
+            "as /sessions",
+        ] {
+            assert!(!keys.contains(row), "{row}: {keys}");
+        }
+        for row in [
+            "next of the agent's modes",
+            "stop the turn, or clear the input",
+            "during a turn, after it",
+        ] {
+            assert!(keys.contains(row), "{row}: {keys}");
+        }
     }
 }
