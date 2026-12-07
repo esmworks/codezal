@@ -242,8 +242,13 @@ impl App {
     pub(super) fn open_providers(&mut self) {
         let mut screen = crate::picker::Screen::new(crate::picker::Kind::Providers, "Providers");
         if !self.peer.codezal {
-            // Only Codezal's agent has providers; another lists the agents to switch to, Codezal among them.
+            // Only Codezal's agent has providers: they are the ones it listed last, and picking one goes back to
+            // it. Started on another agent, it is asked for them on its own.
             screen.set_rows(self.provider_rows());
+            if self.agent.providers.is_empty() {
+                screen.loading = true;
+                self.list_own_providers();
+            }
             self.picker.push(screen);
             return;
         }
@@ -260,8 +265,12 @@ impl App {
     }
 
     pub(super) fn provider_rows(&self) -> Vec<crate::picker::Row> {
-        let mut rows: Vec<crate::picker::Row> = self
-            .providers
+        // On another agent, none of Codezal's providers is the one in use.
+        let (providers, own) = match self.peer.codezal {
+            true => (&self.providers, true),
+            false => (&self.agent.providers, false),
+        };
+        let mut rows: Vec<crate::picker::Row> = providers
             .iter()
             .filter_map(|p| {
                 let id = p["providerId"].as_str()?.to_string();
@@ -283,7 +292,7 @@ impl App {
                         "Not connected"
                     }
                     .to_string(),
-                    current: p["active"].as_bool().unwrap_or(false),
+                    current: own && p["active"].as_bool().unwrap_or(false),
                     deletable: p["key"] == "saved",
                     id,
                 })
@@ -587,6 +596,11 @@ impl App {
                 });
             }
             Action::Delete(id) if kind == Kind::Jobs => self.stop_job(id),
+            Action::Delete(_) if kind == Kind::Providers && !self.peer.codezal => {
+                if let Some(top) = self.picker.last_mut() {
+                    top.note = Some("go back to Codezal first, then forget the key there".into());
+                }
+            }
             Action::Delete(id) if kind == Kind::Providers => {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());
                 tokio::spawn(async move {
@@ -606,6 +620,7 @@ impl App {
                 });
             }
             Action::Providers => self.open_providers(),
+            Action::NewKey(id) if !self.peer.codezal => self.switch_then(agents::Then::Key(id)),
             Action::NewKey(id) => self.open_key(&id),
             Action::Typed(model) => {
                 // A typed model goes to the provider of the list, else to the one in use.
@@ -681,7 +696,12 @@ impl App {
                 }
                 Kind::Providers => {
                     let connected = top.selected_row().is_some_and(|r| r.group == "Connected");
-                    if connected {
+                    if !self.peer.codezal {
+                        self.switch_then(match connected {
+                            true => agents::Then::Models(id),
+                            false => agents::Then::Key(id),
+                        });
+                    } else if connected {
                         self.open_models(Some(id));
                     } else {
                         self.open_key(&id);

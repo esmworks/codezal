@@ -155,12 +155,16 @@ try:
     status = s.line(s.rows - 1)
     check("full-access" not in status and "thinking" not in status, f"the status line is the agent's: {status}")
 
+    # Codezal's providers stay listed on another agent; picking one goes back to Codezal for it.
     tui.type("/providers\r")
     tui.wait_text("API keys")
-    check(s.find("Ctrl+K") is None, "another agent's /providers offers no keys", s)
-    tui.type("Codezal")
+    check(s.find("OpenRouter") is not None, "another agent's /providers still lists Codezal's providers", s)
+    tui.type("OpenRouter")
     tui.send("\r")
     tui.wait_text("now on Codezal", START)
+    tui.wait_text("OpenRouter key")
+    tui.send("\x1b")
+    tui.wait(lambda s: s.find("OpenRouter key") is None, "the key field closes")
     tui.wait(lambda s: s.find("Fake Agent") is None, "the status line no longer names the agent")
     tui.type("back again\r")
     tui.wait_text("Codezal answers")
@@ -177,6 +181,11 @@ with open(state_file, "w") as f:
 tui = Tui([EXE], env, project, rows=40, cols=110)
 try:
     tui.wait_text("Fake Agent", START)
+    # Started on another agent, Codezal's own is asked for its providers.
+    tui.type("/providers\r")
+    tui.wait_text("OpenRouter", START)
+    tui.send("\x1b")
+    tui.wait(lambda s: s.find("OpenRouter") is None, "/providers closes")
     tui.send("\x04")
     check(tui.exit() == 0, "codezal exits cleanly on the agent picked last")
 finally:

@@ -24,6 +24,19 @@ pub(crate) struct Agents {
     pub starting: Option<(String, Option<&'static str>)>,
     /// Keeps the one switched to for the next start.
     pub remember: crate::Remember,
+    /// Codezal's providers as its agent last listed them, so `/providers` shows them on another agent too.
+    pub providers: Vec<Value>,
+    /// What to open once Codezal's own agent is back, for a provider picked while another was in use.
+    pub then: Option<Then>,
+}
+
+/// A provider's screen to open after going back to Codezal's own agent.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Then {
+    /// Its models: it is connected.
+    Models(String),
+    /// The field for its key.
+    Key(String),
 }
 
 /// The group of the subscriptions in `/providers`, between the providers connected and those not.
@@ -44,6 +57,8 @@ impl Agents {
             log: opts.log.clone(),
             starting: None,
             remember: opts.remember.clone(),
+            providers: Vec::new(),
+            then: None,
         }
     }
 
@@ -233,6 +248,35 @@ impl App {
         });
     }
 
+    /// Goes back to Codezal's own agent for a provider picked on another, and opens `then` for it there.
+    pub(super) fn switch_then(&mut self, then: Then) {
+        self.agent.then = Some(then);
+        self.switch_agent(AGENT_ROW);
+        if self.agent.starting.is_none() {
+            self.agent.then = None;
+        }
+    }
+
+    /// Asks Codezal's own agent for its providers, starting it only for that, when another agent is in use and
+    /// none were listed yet (it was the agent picked last).
+    pub(super) fn list_own_providers(&self) {
+        let (own, tx) = (self.agent.own.clone(), self.done_tx.clone());
+        let log = crate::default_log(&self.agent.home);
+        tokio::spawn(async move {
+            let r = match foreign::start(&own, &log).await {
+                Ok((client, _events)) => {
+                    let r = client.request(method::PROVIDERS_REACHABLE, json!({})).await;
+                    client.shutdown().await;
+                    r
+                }
+                Err(e) => Err(RpcError::internal(format!(
+                    "Codezal's agent did not start: {e:#}"
+                ))),
+            };
+            let _ = tx.send(Done::Providers(r));
+        });
+    }
+
     /// Whether nothing runs that the agent in use would leave unfinished: a turn, a question to the person, a
     /// command of theirs. Asked when a switch is asked for and again when the next agent answers, since the
     /// picker can be closed and a message sent while it starts.
@@ -291,6 +335,14 @@ impl App {
             };
             self.info(how);
         }
+        let then = self.agent.then.take();
+        if let Some(then) = then.filter(|_| self.peer.codezal && self.session.is_some()) {
+            self.providers = self.agent.providers.clone();
+            match then {
+                Then::Models(id) => self.open_models(Some(id)),
+                Then::Key(id) => self.open_key(&id),
+            }
+        }
         if let Err(e) = (self.agent.remember)(self.agent.current.name.as_deref()) {
             self.error(format!("the next start will not remember this agent: {e}"));
         }
@@ -300,6 +352,7 @@ impl App {
     /// A switch whose agent did not start.
     pub(super) fn not_switched(&mut self, why: String) {
         let (title, _) = self.agent.starting.take().unwrap_or_default();
+        self.agent.then = None;
         match self
             .picker
             .iter_mut()
@@ -335,6 +388,8 @@ mod tests {
             log: PathBuf::from("/tmp/agent.log"),
             starting: None,
             remember: Arc::new(|_| Ok(())),
+            providers: Vec::new(),
+            then: None,
         }
     }
 

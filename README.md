@@ -657,8 +657,8 @@ connected and those not, the subscriptions: Claude, ChatGPT and Gemini, each thr
 signs in with its own login under its own terms (`claude-agent-acp` with Claude Code's, `codex-acp` with Codex's,
 `agy acp` with Antigravity's). Choosing one starts that program and opens a new session with it; the agent in use is
 kept until it answers. A program that is not installed is named with the command that installs it and the one that
-signs in to it; Codezal installs neither itself, since the program is of no use before its sign-in. Codezal is
-listed there too while another agent is in use, to go back to. The agent picked there is the one the next `codezal`
+signs in to it; Codezal installs neither itself, since the program is of no use before its sign-in. Codezal and its
+providers stay listed there while another agent is in use: picking a provider goes back to Codezal for it. The agent picked there is the one the next `codezal`
 starts with, unless `--agent`, `--model` or `--resume` asks for another; when it does not start, Codezal's own
 starts in its place and says why. Codezal never signs in for these programs, reads no
 token of theirs and asks for no password.

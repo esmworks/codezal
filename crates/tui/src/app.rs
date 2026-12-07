@@ -1003,6 +1003,7 @@ impl App {
             Done::Providers(r) => match r {
                 Ok(v) => {
                     self.providers = v["providers"].as_array().cloned().unwrap_or_default();
+                    self.agent.providers = self.providers.clone();
                     if let Some(f) = v["authFile"].as_str() {
                         self.auth_file = Some(f.to_string());
                     }
