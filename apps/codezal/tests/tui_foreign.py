@@ -112,14 +112,11 @@ try:
     for title in ("Claude", "ChatGPT", "Gemini", "absent", "fake"):
         check(s.find(title) is not None, f"{title} is listed", s)
 
-    # A missing program is said, and nothing changes.
+    # A missing program is said in the transcript, which wraps, and nothing changes.
     tui.type("absent")
     tui.send("\r")
-    tui.wait_text("is not installed")
-    tui.send("\x1b")  # clears the search
-    tui.wait_text("Subscription")
-    tui.send("\x1b")
-    tui.wait(lambda s: s.find("Subscription") is None, "Esc closes /providers")
+    tui.wait_text("no-such-agent is not installed")
+    check(s.find("Subscription") is None, "/providers is closed to show why", s)
     check(s.find("Fake Agent") is None, "the agent in use is still Codezal's", s)
 
     tui.type("/providers\r")

@@ -24,6 +24,9 @@ pub struct Subscription {
     pub args: &'static [&'static str],
     /// How to install the program when it is missing.
     pub install: &'static str,
+    /// Variables to set to where a program is found on `PATH`, unless the environment sets them: the adapter
+    /// then runs the person's own installation, signed in as they signed it in.
+    pub finds: &'static [(&'static str, &'static str)],
 }
 
 pub const SUBSCRIPTIONS: &[Subscription] = &[
@@ -34,6 +37,8 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         program: "claude-agent-acp",
         args: &[],
         install: "npm install -g @agentclientprotocol/claude-agent-acp",
+        // Without it the adapter looks for a copy of Claude Code it may not have been installed with.
+        finds: &[("CLAUDE_CODE_EXECUTABLE", "claude")],
     },
     Subscription {
         name: "chatgpt",
@@ -42,6 +47,7 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         program: "codex-acp",
         args: &[],
         install: "npm install -g @zed-industries/codex-acp",
+        finds: &[],
     },
     Subscription {
         name: "gemini",
@@ -50,6 +56,7 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         program: "agy",
         args: &["acp"],
         install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        finds: &[],
     },
 ];
 
@@ -63,10 +70,22 @@ impl Subscription {
         if agents.get(self.name).is_some() {
             return Launch::from_config(agents, self.name);
         }
+        let env = self
+            .finds
+            .iter()
+            .filter(|(var, _)| std::env::var_os(var).is_none())
+            .filter_map(|(var, program)| {
+                let found = find(
+                    Path::new(program),
+                    &std::env::var_os("PATH").unwrap_or_default(),
+                )?;
+                Some((var.to_string(), found.display().to_string()))
+            })
+            .collect();
         Ok(Launch {
             program: PathBuf::from(self.program),
             args: self.args.iter().map(|a| a.to_string()).collect(),
-            env: Vec::new(),
+            env,
             name: Some(self.name.to_string()),
         })
     }
@@ -86,21 +105,28 @@ pub fn installed(launch: &Launch) -> bool {
         .map(|(_, v)| std::ffi::OsString::from(v))
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| found_in(&dir, program))
+    find(program, &path).is_some()
 }
 
-fn found_in(dir: &Path, name: &Path) -> bool {
-    if dir.join(name).is_file() {
-        return true;
+/// The first file `name` names in a folder of `path`, with Windows' program extensions where it has none.
+fn find(name: &Path, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|dir| found_in(&dir, name))
+}
+
+fn found_in(dir: &Path, name: &Path) -> Option<PathBuf> {
+    let plain = dir.join(name);
+    if plain.is_file() {
+        return Some(plain);
     }
     if cfg!(windows) && name.extension().is_none() {
         let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
         return exts
             .split(';')
             .filter(|e| !e.is_empty())
-            .any(|e| dir.join(format!("{}{e}", name.display())).is_file());
+            .map(|e| dir.join(format!("{}{e}", name.display())))
+            .find(|p| p.is_file());
     }
-    false
+    None
 }
 
 #[cfg(test)]

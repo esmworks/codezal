@@ -150,11 +150,7 @@ impl App {
             self.picker.clear();
             return;
         }
-        if self.busy()
-            || self.permission.is_some()
-            || self.question.is_some()
-            || self.shell.is_some()
-        {
+        if !self.can_switch() {
             note(
                 self,
                 "a turn or a command is running; stop it with Esc first".into(),
@@ -179,7 +175,10 @@ impl App {
                 ),
                 None => format!("{} is not installed", program_name(&launch)),
             };
-            return note(self, why);
+            // In the transcript, which wraps: the picker's one line would cut the command off.
+            self.picker.clear();
+            self.error(why);
+            return;
         }
         let title = match named {
             Some(s) => s.title.to_string(),
@@ -200,6 +199,13 @@ impl App {
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Done::Started(launch, log, r));
         });
+    }
+
+    /// Whether nothing runs that the agent in use would leave unfinished: a turn, a question to the person, a
+    /// command of theirs. Asked when a switch is asked for and again when the next agent answers, since the
+    /// picker can be closed and a message sent while it starts.
+    pub(super) fn can_switch(&self) -> bool {
+        !self.busy() && self.permission.is_none() && self.question.is_none() && self.shell.is_none()
     }
 
     /// The agent started for a switch answered, or failed to. On an answer it takes the old one's place, which is
@@ -239,6 +245,10 @@ impl App {
         self.tokens = (0, 0);
         self.cache_read = None;
         self.queued.clear();
+        self.wake_pending = None;
+        self.alarm = None;
+        self.jobs_of = None;
+        self.jobs_asked = false;
         self.instruction_files.clear();
         self.mcp_servers.clear();
         if self.new_session().await {

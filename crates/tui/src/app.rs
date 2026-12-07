@@ -591,10 +591,14 @@ pub async fn run(opts: Options) -> Result<()> {
                     match d {
                         // The next agent's messages are read from here on, before the old one is stopped: the end
                         // of the old one's would otherwise read as the agent gone.
-                        Done::Started(launch, log, Ok((client, next))) => {
+                        Done::Started(launch, log, Ok((client, next))) if app.can_switch() => {
                             events = next;
                             let old = app.switched(launch, log, client).await;
                             tokio::spawn(async move { old.shutdown().await });
+                        }
+                        Done::Started(_, _, Ok((client, _))) => {
+                            tokio::spawn(async move { client.shutdown().await });
+                            app.not_switched("a turn started meanwhile; choose it again when it ends".into());
                         }
                         Done::Started(_, _, Err(why)) => app.not_switched(why),
                         d => app.on_done(d),
