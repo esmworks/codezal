@@ -166,6 +166,7 @@ fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
     };
     // The agent sends what is left of the history before it answers, as it does when a chat opens.
     s.fold = RefCell::new(Fold::replay(&session));
+    crate::handoff::reopen(s, &session);
     s.prompts.busy = true;
     s.prompts.version += 1;
     s.ask(Ask::Rewind { session, index });
@@ -182,7 +183,9 @@ pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
     match result {
         Ok(v) => {
             s.fold.borrow_mut().replayed(s.now_ms);
-            put_back(s, v["text"].as_str().unwrap_or_default());
+            let text =
+                crate::handoff::went_back(s, &session, v["text"].as_str().unwrap_or_default());
+            put_back(s, text);
             changed(s);
             s.ask(Ask::List);
         }
@@ -231,13 +234,15 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
     match opened {
         Ok((id, text)) => {
             // Another agent's chats are listed from the record: the branch is kept there, under the chat's title.
+            // A moved chat's branch keeps the conversation before its session.
             if let Some(b) = &asked {
                 let now = chrono::Utc::now().to_rfc3339();
-                if s.record.branch(&b.from, &id, b.replaces, &now) {
-                    s.keep_record();
-                }
+                s.record.branch(&b.from, &id, b.replaces, &now);
+                crate::handoff::branched(s, &b.from, &id, b.replaces);
+                s.keep_record();
             }
             s.open_session(&id, &cwd);
+            let text = crate::handoff::went_back(s, &id, &text).to_owned();
             put_back(s, &text);
             s.ask(Ask::List);
         }

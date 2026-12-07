@@ -60,6 +60,7 @@ pub enum KeptPart {
 }
 
 /// A chat on its way to another agent: its next message opens the new session.
+#[derive(Clone)]
 pub struct Moving {
     /// The chat's sessions so far, oldest first.
     parts: Vec<Part>,
@@ -72,6 +73,12 @@ pub struct State {
     pub moving: Option<Moving>,
     /// The conversations so far read or written this run, by the session they lead to.
     kept: HashMap<String, Vec<Kept>>,
+    /// A moved chat's first message is on its way in this session: the record as it was before, and the move, to
+    /// put back when the agent turns the message down, which leaves the session with nothing of the chat.
+    trying: Option<(String, crate::record::Record, Moving)>,
+    /// A moved chat's session went back to before its first message, which carried the conversation so far: the
+    /// next message carries it again.
+    again: Option<String>,
 }
 
 /// The conversation `messages` as it is kept: the person's words, the replies' words and calls, and the notices.
@@ -116,24 +123,27 @@ pub fn keep(messages: &[Message]) -> Vec<Kept> {
 }
 
 /// The kept conversation as the timeline shows it, its ids its own.
-pub fn shown(kept: &[Kept]) -> Vec<Message> {
+pub fn shown(kept: &[Kept], session: &str) -> Vec<Message> {
     kept.iter()
         .enumerate()
         .map(|(n, k)| {
-            let id = format!("e{n:05}");
+            let id = format!("e{session}-{n:05}");
             match k {
                 Kept::User { text } => Message::User {
                     id,
                     text: text.clone(),
                 },
+                // Finished: the timeline would take a reply with no end for one still being written.
                 Kept::Assistant { parts } => Message::Assistant(Assistant {
                     id: id.clone(),
+                    completed: Some(0),
                     parts: parts
                         .iter()
-                        .map(|p| match p {
+                        .enumerate()
+                        .map(|(i, p)| match p {
                             KeptPart::Text { text } => Shown::Text { text: text.clone() },
                             KeptPart::Tool { name, title, input } => Shown::Tool {
-                                id: format!("{id}-{title}"),
+                                id: format!("{id}-{i}"),
                                 name: name.clone(),
                                 status: ToolStatus::Completed,
                                 title: title.clone(),
@@ -180,11 +190,28 @@ pub fn wrapped(kept: &[Kept], text: &str) -> String {
             )),
             Kept::Notice { .. } | Kept::Moved { .. } => None,
         })
+        // A reply that quotes the marks would end the carried text early when a replay takes it out.
+        .map(|l: String| {
+            l.replace(OPEN, "<codezal-handoff\u{2060}>")
+                .replace(CLOSE, "</codezal-handoff\u{2060}>")
+        })
         .collect();
     let mut room = BUDGET;
     let mut from = lines.len();
     while from > 0 && lines[from - 1].len() < room {
         room -= lines[from - 1].len();
+        from -= 1;
+    }
+    // The last message alone over the budget goes as its end.
+    let mut carried = lines[from..].to_vec();
+    if carried.is_empty()
+        && let Some(last) = lines.last()
+    {
+        let cut = last.len() - BUDGET;
+        let cut = (cut..last.len())
+            .find(|&i| last.is_char_boundary(i))
+            .unwrap_or(last.len());
+        carried.push(format!("…{}", &last[cut..]));
         from -= 1;
     }
     let left_out = if from > 0 {
@@ -195,7 +222,7 @@ pub fn wrapped(kept: &[Kept], text: &str) -> String {
     format!(
         "{OPEN}\nThis conversation was begun with another agent. What was said so far follows, oldest first; it is \
          context to go on from, and the message after it is the one to answer.\n\n{left_out}{}\n{CLOSE}\n\n{text}",
-        lines[from..].join("\n\n")
+        carried.join("\n\n")
     )
 }
 
@@ -273,7 +300,7 @@ pub fn fold(s: &Host, id: &str) -> Fold {
         kept.push(Kept::Moved {
             agent: agent_title(s.chat_agent.as_deref()),
         });
-        f.transcript.messages = shown(&kept);
+        f.transcript.messages = shown(&kept, id);
         f.earlier = kept.len();
     }
     f
@@ -283,21 +310,24 @@ pub fn fold(s: &Host, id: &str) -> Fold {
 /// conversation so far, the chat kept as that session's from now on. Any other message is sent as it is.
 pub fn wrap(s: &mut Host, session: &str, text: &str) -> String {
     let Some(m) = s.handoff.moving.take() else {
+        if s.handoff.again.as_deref() == Some(session) {
+            s.handoff.again = None;
+            if let Some(kept) = s.handoff.kept.get(session) {
+                return wrapped(kept, text);
+            }
+        }
         return text.to_owned();
     };
+    s.handoff.trying = Some((session.to_owned(), s.record.clone(), m.clone()));
     let agent = s.pool.agent_of(session).map(str::to_owned);
     let mut kept = m.kept;
     kept.push(Kept::Moved {
         agent: agent_title(agent.as_deref()),
     });
     let message = wrapped(&kept, text);
-    let left = m.parts.last().map(|p| p.session_id.clone());
     s.handoff.kept.insert(session.to_owned(), kept.clone());
     if let Some(path) = file(s, session) {
         write(&path, &kept);
-    }
-    if let Some(path) = left.and_then(|id| file(s, &id)) {
-        let _ = std::fs::remove_file(path);
     }
     let now = chrono::Utc::now().to_rfc3339();
     let cwd = s.cwd.clone();
@@ -324,16 +354,98 @@ pub fn wrap(s: &mut Host, session: &str, text: &str) -> String {
     message
 }
 
+/// The turn of `session` ended: one that carried a moved chat's first message and failed (a sign-in it needs,
+/// say) leaves that session with nothing of the chat, so the chat is put back as it was, still moving, with the
+/// message in the composer and why above it. Whether it was put back.
+pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
+    if s.handoff
+        .trying
+        .as_ref()
+        .is_none_or(|(id, ..)| id != session)
+    {
+        return false;
+    }
+    let (_, before, moving) = s.handoff.trying.take().expect("just checked");
+    let crate::fold::Ended::Failed(why) = how else {
+        // The chat is that session's now: what was kept for the one it left goes.
+        if let Some(path) = moving.parts.last().and_then(|p| file(s, &p.session_id)) {
+            let _ = std::fs::remove_file(path);
+        }
+        return false;
+    };
+    let sent = s
+        .fold
+        .borrow()
+        .transcript
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    s.record = before;
+    s.handoff.kept.remove(session);
+    if let Some(path) = file(s, session) {
+        let _ = std::fs::remove_file(path);
+    }
+    s.keep_record();
+    s.live = false;
+    s.leave();
+    s.session = None;
+    s.handoff.moving = Some(moving);
+    s.fold = std::cell::RefCell::new(fold(s, crate::host::DRAFT));
+    crate::prompts::put_back(s, &sent);
+    s.choices.error = Some(why.clone());
+    true
+}
+
+/// Chat `from` was branched into session `to`: the branch keeps the conversation before `from`'s session, and
+/// takes it over when it `replaces` it, as going back does.
+pub fn branched(s: &mut Host, from: &str, to: &str, replaces: bool) {
+    let Some(parts) = s.record.continued.get(from).cloned() else {
+        return;
+    };
+    let kept = s.handoff.kept.get(from).cloned().or_else(|| read(s, from));
+    if replaces {
+        s.record.continued.remove(from);
+        s.handoff.kept.remove(from);
+        if let Some(path) = file(s, from) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    s.record.continued.insert(to.to_owned(), parts);
+    if let Some(kept) = kept {
+        if let Some(path) = file(s, to) {
+            write(&path, &kept);
+        }
+        s.handoff.kept.insert(to.to_owned(), kept);
+    }
+}
+
+/// Session `session` went back to before a message that carried the conversation so far, `text` as it was sent:
+/// the next message carries it again. The person's words of it.
+pub fn went_back<'a>(s: &mut Host, session: &str, text: &'a str) -> &'a str {
+    let words = strip(text);
+    if words.len() != text.len() {
+        s.handoff.again = Some(session.to_owned());
+    }
+    words
+}
+
+fn read(s: &Host, id: &str) -> Option<Vec<Kept>> {
+    let bytes = std::fs::read(file(s, id)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Puts the conversation before chat `id`'s session ahead of what its replay brings.
 pub fn reopen(s: &mut Host, id: &str) {
     if !s.record.continued.contains_key(id) {
         return;
     }
     if !s.handoff.kept.contains_key(id) {
-        let read = file(s, id)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice::<Vec<Kept>>(&b).ok());
-        match read {
+        match read(s, id) {
             Some(kept) => {
                 s.handoff.kept.insert(id.to_owned(), kept);
             }
@@ -342,14 +454,21 @@ pub fn reopen(s: &mut Host, id: &str) {
     }
     let kept = &s.handoff.kept[id];
     let mut f = s.fold.borrow_mut();
-    f.transcript.messages = shown(kept);
+    f.transcript.messages = shown(kept, id);
     f.earlier = kept.len();
 }
 
 /// Chat `id` was deleted: its earlier sessions of Codezal's own go too, and what was kept of it.
 pub fn forget(s: &mut Host, id: &str) {
     for p in s.record.continued.remove(id).unwrap_or_default() {
-        if p.agent.is_none() {
+        // A branch of the chat keeps the sessions it shares with it.
+        let shared = s
+            .record
+            .continued
+            .values()
+            .flatten()
+            .any(|q| q.session_id == p.session_id);
+        if p.agent.is_none() && !shared {
             s.ask(Ask::Delete {
                 session: p.session_id,
             });
@@ -417,8 +536,11 @@ mod tests {
         assert!(!sent.contains("news") && !sent.contains("Gemini") && sent.ends_with("\n\ngo on"));
         assert_eq!(strip(&sent), "go on");
         assert_eq!(strip("plain"), "plain");
+        // Marks quoted in the conversation so far do not end it.
+        let quoting = vec![Kept::User { text: sent.clone() }];
+        assert_eq!(strip(&wrapped(&quoting, "again")), "again");
         // Kept as shown, it reads back the same.
-        assert_eq!(keep(&shown(&kept)), kept);
+        assert_eq!(keep(&shown(&kept, "s1")), kept);
     }
 
     #[test]

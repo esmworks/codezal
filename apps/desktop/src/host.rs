@@ -660,6 +660,10 @@ impl Host {
                 }
             }
             Incoming::Ended { session, how } => {
+                if crate::handoff::ended(self, &session, &how) {
+                    self.ask(Ask::List);
+                    return;
+                }
                 if self.session.as_deref() == Some(session.as_str()) {
                     self.fold.borrow_mut().end(how, now);
                     self.live = false;

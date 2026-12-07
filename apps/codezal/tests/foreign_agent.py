@@ -1,6 +1,6 @@
 """A small ACP agent that is not Codezal's, for the terminal UI to drive with `codezal --agent`.
 
-Usage: foreign_agent.py <log file> [signin] [v2] [load] [cursors]. Every method the client calls is written to the log,
+Usage: foreign_agent.py <log file> [signin] [v2] [load] [cursors] [refuse]. Every method the client calls is written to the log,
 one per line.
 It answers ACP's own requests and nothing of Codezal's (`_codezal/*`, `providers/*`), takes no messages during a
 turn and no pictures, and answers a message with "Fake answer to: <text>". With `signin` it asks to be signed in
@@ -9,7 +9,8 @@ uniquely and opens one again with `session/load`, replaying the message it was l
 `load cursors` it keeps each session's whole history and replays it, and to a client that declared
 `session.cursors` it announces a cursor before each message but the first: in a replay anchored before the message,
 for a message sent now after the answer before it, as an agent does that is not told the id of what it was sent.
-`session/fork` at one of them starts a session with the history before it.
+`session/fork` at one of them starts a session with the history before it. With `refuse` it turns every message
+down, as an agent does whose limit is used up.
 """
 
 import json
@@ -19,6 +20,7 @@ import sys
 LOG, SIGNIN, V2 = sys.argv[1], "signin" in sys.argv[2:], "v2" in sys.argv[2:]
 LOAD = "load" in sys.argv[2:]
 CURSORS = "cursors" in sys.argv[2:]
+REFUSE = "refuse" in sys.argv[2:]
 told = False
 # What each session was last sent, kept beside the log so a later run of the agent can replay it.
 SENT = LOG + ".sent.json"
@@ -135,6 +137,8 @@ def answer(method, params):
                 "modes": {"currentModeId": "default",
                           "availableModes": [{"id": "default", "name": "Default"}]},
                 "configOptions": options()}
+    if REFUSE and method == "session/prompt":
+        return (-32603, "Usage limit reached")
     if LOAD and CURSORS and method in ("session/load", "session/prompt", "session/fork"):
         got = answer_with_cursors(method, params)
         if got is not None:
