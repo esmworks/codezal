@@ -235,6 +235,7 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
             .pb(26.0),
         )
         .child(card)
+        .children(crate::welcome::card(s, p))
         .children(s.settings.prefs.cards.then_some(picks))
         .child(
             text(words::stats(chats, projects))

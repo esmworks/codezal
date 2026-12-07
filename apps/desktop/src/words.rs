@@ -915,3 +915,31 @@ pub fn running_in_background(n: usize) -> String {
         format!("{n} in the background")
     }
 }
+
+pub fn welcome_title() -> &'static str {
+    pick("Codezal'a hoş geldin", "Welcome to Codezal")
+}
+
+pub fn welcome_reach() -> &'static str {
+    pick(
+        "Ajan bu bilgisayarda senin izinlerinle çalışır: komut çalıştırır, dosyaları okur ve değiştirir. Ne kadarını \
+         sormadan yapacağını yazma alanındaki izin modundan seçersin.",
+        "The agent works on this computer with your permissions: it runs commands and reads and changes files. How \
+         much it does without asking is set by the permission mode in the composer.",
+    )
+}
+
+pub fn welcome_keys() -> &'static str {
+    pick(
+        "⌘N yeni sohbet · ⌘K ara · ⌘F sohbette bul · ⌘, ayarlar",
+        "⌘N new chat · ⌘K search · ⌘F find in chat · ⌘, settings",
+    )
+}
+
+pub fn welcome_connect() -> &'static str {
+    pick("Bağlantıyı ayarla", "Set up a connection")
+}
+
+pub fn welcome_done() -> &'static str {
+    pick("Anladım", "Got it")
+}
