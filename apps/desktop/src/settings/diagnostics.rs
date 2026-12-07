@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use rune::{El, Tx};
 use session_view::palette::Pal;
 
-use super::view::{button, line, section, value};
+use super::view::{button, line, section, toggle, value};
 use super::words;
 use crate::host::Host;
 
@@ -111,5 +111,24 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         Some(&format!("{} · {}", log.display(), words::agent_log_about())),
         reveal(p, "reveal-log", log),
     ));
-    vec![section(p, "environment", words::environment(), rows)]
+    let details = s.settings.prefs.details;
+    let replies = vec![line(
+        p,
+        "details",
+        words::details(),
+        Some(words::details_about()),
+        toggle(
+            p,
+            "details",
+            details,
+            true,
+            move |s: &mut Host, tx: &mut Tx| {
+                super::set_prefs(s, tx, |prefs| prefs.details = !details);
+            },
+        ),
+    )];
+    vec![
+        section(p, "environment", words::environment(), rows),
+        section(p, "replies", words::replies(), replies),
+    ]
 }

@@ -60,6 +60,8 @@ pub struct Prefs {
     pub notify: bool,
     /// The home screen's first word was put away.
     pub welcomed: bool,
+    /// Each finished turn tells its numbers under its reply: time to first output, tool calls, tokens.
+    pub details: bool,
 }
 
 impl Default for Prefs {
@@ -75,6 +77,7 @@ impl Default for Prefs {
             open_in: None,
             notify: true,
             welcomed: false,
+            details: false,
         }
     }
 }
@@ -123,6 +126,7 @@ mod tests {
             open_in: Some("zed".into()),
             notify: false,
             welcomed: true,
+            details: true,
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);
@@ -130,7 +134,7 @@ mod tests {
         let old = Prefs::load(Some(&path));
         assert_eq!(old.theme, Theme::Light);
         assert!(old.greet && old.cards && !old.keep_awake && old.recent_models.is_empty());
-        assert!(old.notify && !old.welcomed);
+        assert!(old.notify && !old.welcomed && !old.details);
         assert_eq!(old.agent, None);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());

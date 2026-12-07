@@ -210,6 +210,8 @@ pub enum Incoming {
     Ended {
         session: String,
         how: Ended,
+        /// What the turn used, as the agent counts it; none when it says nothing.
+        usage: Option<codezal_protocol::Usage>,
     },
     /// The answer to [`Ask::Steer`], with the message it was for.
     Steered {
@@ -440,6 +442,7 @@ fn forward(
                     .await;
                 let _ = done.send(Incoming::Ended {
                     session: session_id,
+                    usage: usage(&r),
                     how: ended(&client, r),
                 });
             });
@@ -553,6 +556,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .await;
             Incoming::Ended {
                 session,
+                usage: usage(&r),
                 how: ended(client, r),
             }
         }
@@ -733,6 +737,12 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
 }
 
 /// How a turn ended, from the answer to the request that ran it.
+/// The tokens a turn used, from its answer.
+fn usage(r: &Result<Value, RpcError>) -> Option<codezal_protocol::Usage> {
+    let v = r.as_ref().ok()?.get("usage")?;
+    serde_json::from_value(v.clone()).ok()
+}
+
 fn ended(client: &AcpClient, r: Result<Value, RpcError>) -> Ended {
     match r {
         Ok(v) if v["stopReason"] == "cancelled" => Ended::Stopped,

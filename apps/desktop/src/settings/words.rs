@@ -106,8 +106,8 @@ pub fn keywords(page: super::Page) -> &'static str {
         ),
         Agents => pick("ajan alt ajan subagent görev", "agent subagent task"),
         Diagnostics => pick(
-            "sürüm günlük klasör ev hata",
-            "version log folder home debug",
+            "sürüm günlük klasör ev hata tur ayrıntı token süre",
+            "version log folder home debug turn details tokens timing",
         ),
         Archive => pick(
             "arşiv geri al sil eski sohbet",
@@ -839,5 +839,20 @@ pub fn subagents_about() -> &'static str {
     pick(
         "Model bir işi bu ajanlardan birine verebilir. Yeni bir ajan, projenin ya da ev klasörünüzün .agents/agents (ya da .claude/agents) klasörüne konan, açıklaması olan bir Markdown dosyasıdır.",
         "The model can hand a task to one of these agents. A new one is a Markdown file with a description, put in .agents/agents (or .claude/agents) in the project or your home folder.",
+    )
+}
+
+pub fn replies() -> &'static str {
+    pick("Yanıtlar", "Replies")
+}
+
+pub fn details() -> &'static str {
+    pick("Tur ayrıntıları", "Turn details")
+}
+
+pub fn details_about() -> &'static str {
+    pick(
+        "Her bitmiş turun altında ilk çıktıya kadar geçen süre, araç çağrıları ve ajanın saydığı tokenlar yazar.",
+        "Under each finished turn: the time to its first output, its tool calls and the tokens the agent counted.",
     )
 }

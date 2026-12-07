@@ -714,7 +714,11 @@ impl Host {
                     self.give_back();
                 }
             }
-            Incoming::Ended { session, how } => {
+            Incoming::Ended {
+                session,
+                how,
+                usage,
+            } => {
                 crate::notify::tell(self, &session, crate::notify::News::Ended(&how));
                 if crate::handoff::ended(self, &session, &how) {
                     self.ask(Ask::List);
@@ -728,6 +732,7 @@ impl Host {
                 }
                 if self.session.as_deref() == Some(session.as_str()) {
                     let next = crate::steer::after(self, &session, &how, true);
+                    self.fold.used(usage);
                     self.fold.end(how, now);
                     self.live = false;
                     self.pending.retain(|p| p.session() != session);
@@ -964,6 +969,16 @@ impl TimelineHost for Host {
             .and_then(|(_, c)| c.model.as_ref())
             .and_then(|m| m.options.iter().find(|(v, _)| *v == model.id))
             .map_or_else(|| model.id.clone(), |(_, name)| name.clone())
+    }
+    fn message_footer(
+        &self,
+        p: &Pal,
+        info: &session_view::timeline::MessageFooterInfo<'_>,
+    ) -> Vec<El> {
+        crate::trace::footer(self, p, info)
+    }
+    fn message_footer_version(&self) -> u64 {
+        crate::trace::version(self)
     }
     session_view::delegate_view_state!(view);
 }

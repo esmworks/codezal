@@ -943,3 +943,44 @@ pub fn welcome_connect() -> &'static str {
 pub fn welcome_done() -> &'static str {
     pick("Anladım", "Got it")
 }
+
+pub fn first_output_after(ms: i64) -> String {
+    let secs = opencode_i18n::fraction_digits(ms as f64 / 1000.0, 1, 1);
+    if tr() {
+        format!("İlk çıktı {secs} sn")
+    } else {
+        format!("First output {secs} s")
+    }
+}
+
+pub fn tool_calls(n: usize) -> String {
+    if tr() {
+        format!("{n} araç çağrısı")
+    } else if n == 1 {
+        "1 tool call".to_owned()
+    } else {
+        format!("{n} tool calls")
+    }
+}
+
+/// The turn's tokens: what it sent, summed over its requests, the part of that read from the cache, and what came
+/// back.
+pub fn tokens_used(input: u64, output: u64, cached: u64) -> String {
+    let n = |v: u64| opencode_i18n::integer(v as i64);
+    match (tr(), cached > 0) {
+        (true, true) => format!(
+            "{} girdi ({} önbellekten) · {} çıktı token",
+            n(input),
+            n(cached),
+            n(output)
+        ),
+        (true, false) => format!("{} girdi · {} çıktı token", n(input), n(output)),
+        (false, true) => format!(
+            "{} in ({} cached) · {} out tokens",
+            n(input),
+            n(cached),
+            n(output)
+        ),
+        (false, false) => format!("{} in · {} out tokens", n(input), n(output)),
+    }
+}

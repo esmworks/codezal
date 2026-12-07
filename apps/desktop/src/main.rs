@@ -41,6 +41,7 @@ mod steer;
 mod suggest;
 mod theme;
 mod tool;
+mod trace;
 mod welcome;
 mod words;
 

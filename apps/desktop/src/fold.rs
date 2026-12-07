@@ -56,6 +56,8 @@ pub struct Fold {
     /// The files each finished run changed, by the id of the message that started it, as the timeline's list of
     /// changed files under a run reads them.
     pub diffs: HashMap<String, Vec<Value>>,
+    /// What each run used, by the message it started from, as the agent counted it at the run's end.
+    pub usage: HashMap<String, codezal_protocol::Usage>,
 }
 
 struct Run {
@@ -91,6 +93,7 @@ impl Fold {
             version: next_version(),
             run: None,
             diffs: HashMap::new(),
+            usage: HashMap::new(),
         }
     }
 
@@ -239,6 +242,14 @@ impl Fold {
         }
         self.close(now);
         self.finish_run();
+    }
+
+    /// What the run used, as the agent counted it at its end.
+    pub fn used(&mut self, usage: Option<codezal_protocol::Usage>) {
+        if let (Some(u), Some(run)) = (usage, &self.run) {
+            self.usage.insert(run.from.clone(), u);
+            self.touch();
+        }
     }
 
     /// The run is over: what it changed is kept for the list under it, and the timeline is told where it ended.
