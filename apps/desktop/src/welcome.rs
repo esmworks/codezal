@@ -65,6 +65,13 @@ pub fn card(s: &Host, p: &Pal) -> Option<El> {
     )
 }
 
+/// Someone who has chatted here before has met the window already: the first open's word is for a new one.
+pub fn known(s: &mut Host) {
+    if !s.settings.prefs.welcomed && !s.record.chats.is_empty() {
+        put_away(s);
+    }
+}
+
 fn put_away(s: &mut Host) {
     s.settings.prefs.welcomed = true;
     s.settings.save();

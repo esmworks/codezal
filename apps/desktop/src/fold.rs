@@ -58,6 +58,8 @@ pub struct Fold {
     pub diffs: HashMap<String, Vec<Value>>,
     /// What each run used, by the message it started from, as the agent counted it at the run's end.
     pub usage: HashMap<String, codezal_protocol::Usage>,
+    /// Lines made while a run went, for its end.
+    markers: Vec<NoticeKind>,
 }
 
 struct Run {
@@ -94,6 +96,7 @@ impl Fold {
             run: None,
             diffs: HashMap::new(),
             usage: HashMap::new(),
+            markers: Vec::new(),
         }
     }
 
@@ -117,8 +120,13 @@ impl Fold {
         self.replaying = false;
     }
 
-    /// A line the window adds between messages, such as a change of model the person made.
+    /// A line the window adds between messages, such as a change of model the person made. One made while a run
+    /// goes waits for its end, so it does not sit under a reply still being written.
     pub fn marker(&mut self, kind: NoticeKind) {
+        if self.run.is_some() {
+            self.markers.push(kind);
+            return;
+        }
         let id = self.id("n");
         self.transcript
             .messages
@@ -164,6 +172,7 @@ impl Fold {
         set_user_files(id, Vec::new());
         if self.run.as_ref().is_some_and(|r| r.from == id) {
             self.run = None;
+            self.flush_markers();
         }
         // The reply the agent's output goes to keeps its place.
         self.open = match self.open {
@@ -270,6 +279,13 @@ impl Fold {
             id,
             kind: NoticeKind::Idle,
         }));
+        self.flush_markers();
+    }
+
+    fn flush_markers(&mut self) {
+        for kind in std::mem::take(&mut self.markers) {
+            self.marker(kind);
+        }
     }
 
     /// A call changed file `path` from `old` (none: it was made) to `new`: the run keeps it, and the reply the
@@ -915,6 +931,17 @@ mod tests {
     fn a_marker_goes_after_what_was_said_and_moves_the_version() {
         let mut f = Fold::new("s1");
         f.user("hi", 0);
+        // Made while the run goes, it waits for the run's end.
+        f.marker(NoticeKind::Text("Thinking: High".into()));
+        assert!(matches!(
+            f.transcript.messages.last(),
+            Some(Message::User { .. })
+        ));
+        f.end(Ended::Done, 1);
+        assert!(matches!(
+            f.transcript.messages.last(),
+            Some(Message::Notice(Notice { kind: NoticeKind::Text(t), .. })) if t == "Thinking: High"
+        ));
         let before = f.version;
         f.marker(NoticeKind::Text("Permission mode: Ask".into()));
         assert!(f.version > before);

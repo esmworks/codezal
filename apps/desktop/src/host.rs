@@ -147,6 +147,7 @@ impl Host {
         let mut s = Host::bare(cwd);
         s.record_path = crate::record::path();
         s.record = crate::record::Record::load(s.record_path.as_deref());
+        crate::welcome::known(&mut s);
         let quota = s
             .record_path
             .as_deref()

@@ -676,12 +676,13 @@ mod tests {
         assert_eq!(short_model(&model), "local-model");
     }
 
-    /// A host with chat `s1` open, said something in, and set to `state`.
+    /// A host with chat `s1` open, a turn run in it, and set to `state`.
     fn chat(state: Value) -> Host {
         let mut s = Host::for_test("/p");
         s.session = Some("s1".into());
         s.fold = crate::fold::Fold::new("s1");
         s.fold.user("hi", 0);
+        s.fold.end(crate::fold::Ended::Done, 1);
         s.choices.open = Some(("s1".into(), Choices::read(&state)));
         s
     }
