@@ -280,7 +280,7 @@ fn set_archived(s: &mut Host, ids: &[String], on: bool) {
             mark_archived(v, on);
         }
         // Another agent keeps no archive; the sidebar's own record is enough.
-        if !s.foreign() {
+        if s.pool.agent_of(id).is_none() {
             s.ask(Ask::Archive {
                 session: id.clone(),
                 archived: on,
@@ -321,6 +321,11 @@ fn finish_rename(s: &mut Host) {
     let cwd = v["cwd"].as_str().unwrap_or_default().to_owned();
     // Shown at once; the list read after the agent answers confirms it.
     v["title"] = title.clone().into();
+    // A chat on another agent is named in the window's own record; that agent names its sessions itself.
+    if s.record.rename(&id, &title) {
+        s.keep_record();
+        return;
+    }
     let open = s.session.as_deref() == Some(id.as_str());
     s.ask(Ask::Rename {
         session: id,
@@ -335,10 +340,16 @@ fn delete(s: &mut Host, ids: &[String]) {
     if s.session.as_ref().is_some_and(|open| ids.contains(open)) {
         s.new_session();
     }
+    let mut recorded = false;
     for id in ids {
-        s.ask(Ask::Delete {
-            session: id.clone(),
-        });
+        // A chat on another agent leaves the list; that agent keeps its history, as it keeps its other sessions.
+        if s.record.remove(id) {
+            recorded = true;
+        } else {
+            s.ask(Ask::Delete {
+                session: id.clone(),
+            });
+        }
         s.sidebar.saved.set_pinned(id, false);
         s.sidebar.saved.set_archived(id, false);
     }
@@ -349,6 +360,9 @@ fn delete(s: &mut Host, ids: &[String]) {
     });
     s.sidebar.marks.clear();
     s.sidebar.save();
+    if recorded {
+        s.keep_record();
+    }
 }
 
 /// Takes a folder off the list: its chats go to the archive, where nothing is lost, and it is no longer kept.

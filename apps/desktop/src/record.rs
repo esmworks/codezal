@@ -1,0 +1,170 @@
+//! The chats started here with another agent. That agent keeps each chat's history and opens it again, but it
+//! lists every session of its own program, those started elsewhere too; the window lists only the chats started in
+//! it, so this record says which they are, on which agent, in which folder, and what they are called. It is read
+//! without starting any program, so the sidebar shows them beside Codezal's own chats from the start.
+//!
+//! Kept in `desktop-chats.json` of codezal's home, a file of its own beside the window's other files.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub session_id: String,
+    /// The agent's name in `agents`, or the subscription's.
+    pub agent: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// RFC 3339, when it last had a message or an answer.
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    #[serde(default)]
+    pub chats: Vec<Chat>,
+}
+
+pub fn path() -> Option<PathBuf> {
+    crate::sidebar::saved::home().map(|h| h.join("desktop-chats.json"))
+}
+
+impl Record {
+    /// What was kept; an empty record when there is no file or it cannot be read.
+    pub fn load(path: Option<&Path>) -> Record {
+        path.and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes it whole beside the old file and moves it over, so a crash half way leaves the old one.
+    pub fn store(&self, path: Option<&Path>) -> std::io::Result<()> {
+        let Some(path) = path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Chat> {
+        self.chats.iter().find(|c| c.session_id == id)
+    }
+
+    /// Notes that chat `id` on `agent` had a message or an answer now, adding it when it is new. A title given
+    /// replaces the one kept.
+    pub fn touch(&mut self, id: &str, agent: &str, cwd: &str, title: Option<&str>, now: &str) {
+        match self.chats.iter_mut().find(|c| c.session_id == id) {
+            Some(c) => {
+                c.updated_at = now.to_owned();
+                if let Some(t) = title {
+                    c.title = Some(t.to_owned());
+                }
+            }
+            None => self.chats.push(Chat {
+                session_id: id.to_owned(),
+                agent: agent.to_owned(),
+                cwd: cwd.to_owned(),
+                title: title.map(str::to_owned),
+                updated_at: now.to_owned(),
+            }),
+        }
+    }
+
+    /// Gives chat `id` a title; whether it is one of the record's.
+    pub fn rename(&mut self, id: &str, title: &str) -> bool {
+        match self.chats.iter_mut().find(|c| c.session_id == id) {
+            Some(c) => {
+                c.title = Some(title.to_owned());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes chat `id` off the list; its agent keeps its history. Whether it was one of the record's.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.chats.len();
+        self.chats.retain(|c| c.session_id != id);
+        self.chats.len() != before
+    }
+
+    /// The chats as rows of the list of sessions, in the shape Codezal's agent lists its own.
+    fn rows(&self) -> impl Iterator<Item = Value> + '_ {
+        self.chats.iter().map(|c| {
+            json!({
+                "sessionId": c.session_id,
+                "cwd": c.cwd,
+                "title": c.title,
+                "updatedAt": c.updated_at,
+                "_meta": {"codezal": {"agent": c.agent}},
+            })
+        })
+    }
+
+    /// Codezal's list of its own sessions with the record's chats among them, newest first.
+    pub fn merge(&self, own: Vec<Value>) -> Vec<Value> {
+        let mut all: Vec<Value> = own
+            .into_iter()
+            .filter(|v| {
+                v["sessionId"]
+                    .as_str()
+                    .is_none_or(|id| self.get(id).is_none())
+            })
+            .chain(self.rows())
+            .collect();
+        let when = |v: &Value| {
+            v["updatedAt"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp_millis())
+                .unwrap_or(i64::MIN)
+        };
+        all.sort_by_key(|v| std::cmp::Reverse(when(v)));
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Record;
+    use serde_json::json;
+
+    #[test]
+    fn chats_on_other_agents_are_listed_with_codezal_s_own_newest_first() {
+        let mut r = Record::default();
+        r.touch("c1", "claude", "/p", None, "2026-12-07T10:00:00+00:00");
+        r.touch("c1", "claude", "/p", Some("Hello"), "2026-12-07T12:00:00+00:00");
+        r.touch("g1", "gemini", "/q", Some("Old"), "2026-12-01T09:00:00Z");
+        assert_eq!(r.chats.len(), 2);
+        let own = vec![
+            json!({"sessionId": "z1", "cwd": "/p", "updatedAt": "2026-12-07T11:00:00Z"}),
+            json!({"sessionId": "z2", "cwd": "/p"}),
+        ];
+        let all = r.merge(own);
+        let ids: Vec<&str> = all.iter().map(|v| v["sessionId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["c1", "z1", "g1", "z2"]);
+        assert_eq!(all[0]["title"], "Hello");
+        assert_eq!(all[0]["_meta"]["codezal"]["agent"], "claude");
+        assert!(r.rename("g1", "New") && !r.rename("z1", "x"));
+        assert!(r.remove("g1") && !r.remove("g1"));
+    }
+
+    #[test]
+    fn the_record_comes_back_from_its_file_and_a_damaged_one_is_empty() {
+        let dir = std::env::temp_dir().join(format!("czd-record-{}", std::process::id()));
+        let path = dir.join("desktop-chats.json");
+        let mut r = Record::default();
+        r.touch("c1", "claude", "/p", Some("Hi"), "2026-12-07T10:00:00Z");
+        r.store(Some(&path)).unwrap();
+        assert_eq!(Record::load(Some(&path)), r);
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Record::load(Some(&path)), Record::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

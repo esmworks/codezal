@@ -23,6 +23,7 @@ mod models;
 mod panel;
 mod pool;
 mod prompts;
+mod record;
 mod search;
 mod settings;
 mod sidebar;

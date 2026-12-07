@@ -37,6 +37,8 @@ pub struct Host {
     pub chat_agent: Option<String>,
     /// The agent new chats start on, as picked last; `None` for Codezal's own.
     pub new_agent: Option<String>,
+    /// The chats started here with another agent, listed beside Codezal's own.
+    pub record: crate::record::Record,
     /// What Codezal's own agent is doing when it is not ready: starting, or why it stopped.
     pub status: Option<String>,
     pub cwd: String,
@@ -122,6 +124,17 @@ impl Host {
     }
 
     pub fn new(cwd: String) -> Self {
+        let mut s = Host::bare(cwd);
+        s.record = crate::record::Record::load(crate::record::path().as_deref());
+        for c in &s.record.chats {
+            s.pool.sessions.insert(c.session_id.clone(), c.agent.clone());
+        }
+        // Listed before Codezal's agent answers with its own.
+        s.sessions = s.record.merge(Vec::new());
+        s
+    }
+
+    fn bare(cwd: String) -> Self {
         Host {
             knobs: Knobs::default(),
             clock: 0.0,
@@ -130,6 +143,7 @@ impl Host {
             edit: TextEdit::new(""),
             dock: Dock::default(),
             pool: crate::pool::Pool::default(),
+            record: crate::record::Record::default(),
             chat_agent: None,
             new_agent: None,
             status: Some("Starting codezal…".into()),
@@ -278,6 +292,9 @@ impl Host {
         }
         match self.session.clone() {
             Some(session) if !self.opening => {
+                if let Some(agent) = self.pool.agent_of(&session).map(str::to_owned) {
+                    self.note_chat(&session, &agent, &text);
+                }
                 let model = self.model_now();
                 let mut fold = self.fold.borrow_mut();
                 fold.model = model;
@@ -308,6 +325,24 @@ impl Host {
                 self.queued = Some(text);
             }
         }
+    }
+
+    /// Keeps chat `session` on another agent in the record, so it is listed: its first message names it until the
+    /// agent gives it a title.
+    fn note_chat(&mut self, session: &str, agent: &str, text: &str) {
+        let title = self.record.get(session).is_none().then(|| first_line(text));
+        let now = chrono::Utc::now().to_rfc3339();
+        self.record
+            .touch(session, agent, &self.cwd, title.as_deref(), &now);
+        self.keep_record();
+    }
+
+    /// Writes the record, and reads the list again so the sidebar shows it.
+    pub fn keep_record(&mut self) {
+        if let Err(e) = self.record.store(crate::record::path().as_deref()) {
+            eprintln!("codezal-desktop: could not keep the list of chats: {e}");
+        }
+        self.ask(Ask::List);
     }
 
     /// Takes in what the agent sent; true when anything changed.
@@ -360,6 +395,15 @@ impl Host {
                 }
             }
             Incoming::Sessions(_) => {}
+            Incoming::Update(ref n) => {
+                if let codezal_protocol::SessionUpdate::SessionInfoUpdate { title: Some(t), .. } =
+                    &n.update
+                    && self.record.rename(&n.session_id, t)
+                {
+                    self.keep_record();
+                }
+                self.take(m);
+            }
             Incoming::Opened { ref session, .. } => {
                 self.pool.sessions.insert(session.clone(), name);
                 self.take(m);
@@ -513,7 +557,7 @@ impl Host {
                         .unwrap_or_else(|| self.cwd.clone());
                     self.open_session(&id, &cwd);
                 }
-                self.sessions = list;
+                self.sessions = self.record.merge(list);
                 crate::sidebar::listed(self);
                 // Nothing was asked for at start: with the list in, the window is as ready as it gets.
                 self.settled |= !self.opening && self.session.is_none();
@@ -773,5 +817,14 @@ impl DockHost for Host {
     }
     fn dock_waiting(&self, id: &str) -> bool {
         self.pending.iter().any(|p| p.id() == id)
+    }
+}
+
+/// The first line of a message, short enough for a chat's title.
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    match line.char_indices().nth(60) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_owned(),
     }
 }
