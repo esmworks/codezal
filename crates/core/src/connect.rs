@@ -14,7 +14,7 @@ use crate::{auth, qualify, Engine};
 
 use codezal_protocol::method::{
     MODELS, PROVIDERS_ADD as ADD, PROVIDERS_LOGIN as LOGIN, PROVIDERS_LOGOUT as LOGOUT,
-    PROVIDERS_REACHABLE as PROVIDERS, QUOTA,
+    PROVIDERS_REACHABLE as PROVIDERS, PROVIDERS_REMOVE as REMOVE, QUOTA,
 };
 
 /// Answers one of the methods above; `None` for any other method.
@@ -28,6 +28,7 @@ pub async fn handle(
         LOGIN => login(engine, params).await,
         LOGOUT => logout(engine, params),
         ADD => add(engine, params).await,
+        REMOVE => remove(engine, params),
         MODELS => Ok(models(engine, params).await),
         QUOTA => crate::quota::quota(engine, params).await,
         _ => return None,
@@ -58,6 +59,7 @@ fn providers(engine: &Engine) -> Value {
                 "baseUrl": e.base_url,
                 "envVar": e.api_key_env,
                 "configured": e.configured,
+                "added": e.added,
                 "key": engine.key_source(&e.id),
                 "active": active.as_deref() == Some(e.id.as_str()),
             })
@@ -209,6 +211,32 @@ fn logout(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         .map_err(|e| RpcError::internal(format!("cannot change auth.json: {e}")))?;
     engine.log_out(id);
     Ok(json!({ "removed": removed, "key": engine.key_source(id) }))
+}
+
+/// Removes provider `providerId`, added from a client, with its saved key; one of the config file is the person's
+/// own writing and stays.
+fn remove(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
+    let id = string_param(params, "providerId")?;
+    let entry = engine
+        .provider_entry(id)
+        .ok_or_else(|| RpcError::invalid_params(format!("unknown provider `{id}`")))?;
+    if !entry.added {
+        return Err(RpcError::invalid_params(format!(
+            "{} is not one added here; only its saved key can be forgotten",
+            entry.name
+        )));
+    }
+    crate::added_providers::remove(engine.home(), id)
+        .map_err(|e| RpcError::internal(format!("cannot change providers.json: {e:#}")))?;
+    // The key goes too: a provider added later under the same id must not find it.
+    let key = auth::remove(engine.home(), id);
+    engine.remove_provider(id);
+    match key {
+        Ok(_) => Ok(json!({ "removed": true })),
+        Err(e) => Err(RpcError::internal(format!(
+            "removed, but its key is still in auth.json: {e}"
+        ))),
+    }
 }
 
 /// The models of every provider that can be called, or of `providerId` alone. Providers whose models the config
@@ -405,6 +433,28 @@ mod tests {
         assert!(lab.saved.is_some());
         assert_eq!(lab.base_url, base);
         assert!(!dir.path().join("config.json").exists());
+
+        // Removed, it is gone with its key, now and in the next run; one of the config file cannot be.
+        let r = handle(&e, REMOVE, &json!({"providerId": "my-lab"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["removed"], true);
+        assert!(e.provider_entry("my-lab").is_none());
+        assert!(e.ready("my-lab").is_none());
+        assert!(!auth::load(dir.path()).contains_key("my-lab"));
+        let next = crate::Config::load(dir.path()).unwrap();
+        assert!(!next.providers.iter().any(|p| p.id == "my-lab"));
+        assert!(next.providers.iter().any(|p| p.id == "my-lab-2"));
+        let r = handle(&e, REMOVE, &json!({"providerId": "p"}))
+            .await
+            .unwrap();
+        assert!(r.is_err());
+        assert!(e.provider_entry("p").is_some());
+        // Added again, it is back under the same id.
+        let r = handle(&e, ADD, &add_it(None)).await.unwrap().unwrap();
+        assert_eq!(r["providerId"], "my-lab");
+        assert!(e.provider_entry("my-lab").is_some());
     }
 
     #[tokio::test]

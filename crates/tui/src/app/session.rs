@@ -570,6 +570,7 @@ impl App {
                     group: String::new(),
                     current: *id == before,
                     deletable: false,
+                    removes: false,
                 })
                 .collect(),
         );

@@ -102,6 +102,22 @@ struct Providers {
     listed: BTreeMap<String, Vec<ModelInfo>>,
     /// Providers a client added in this run (`_codezal/providers/add`), after the config's.
     added: Vec<ProviderEntry>,
+    /// Providers a client removed in this run (`_codezal/providers/remove`), left out from then on.
+    removed: BTreeSet<String>,
+}
+
+impl Providers {
+    /// Provider `id` of `config` or added in this run, unless it was removed.
+    fn entry<'a>(&'a self, config: &'a Config, id: &str) -> Option<&'a ProviderEntry> {
+        if self.removed.contains(id) {
+            return None;
+        }
+        config
+            .providers
+            .iter()
+            .chain(&self.added)
+            .find(|e| e.id == id)
+    }
 }
 
 /// Separates a provider from a model in a model value: `opencode-go::glm-5.4`. Model ids hold `/` and `:`
@@ -344,12 +360,7 @@ impl Engine {
         if let Some(c) = p.from_client.get(id).or_else(|| p.logged_in.get(id)) {
             return Some(c.clone());
         }
-        let entry = self
-            .config
-            .providers
-            .iter()
-            .chain(&p.added)
-            .find(|e| e.id == id)?;
+        let entry = p.entry(&self.config, id)?;
         if p.logged_out.contains(id) {
             entry.env.clone()
         } else {
@@ -367,12 +378,7 @@ impl Engine {
         if p.logged_in.contains_key(id) {
             return Some("saved");
         }
-        let entry = self
-            .config
-            .providers
-            .iter()
-            .chain(&p.added)
-            .find(|e| e.id == id)?;
+        let entry = p.entry(&self.config, id)?;
         if entry.saved.is_some() && !p.logged_out.contains(id) {
             Some("saved")
         } else if entry.env_has_key() {
@@ -403,6 +409,7 @@ impl Engine {
         let mut all = self.config.providers.clone();
         if let Ok(p) = self.providers.read() {
             all.extend(p.added.iter().cloned());
+            all.retain(|e| !p.removed.contains(&e.id));
         }
         all
     }
@@ -410,21 +417,28 @@ impl Engine {
     /// Provider `id`, of the config or added in this run.
     pub fn provider_entry(&self, id: &str) -> Option<ProviderEntry> {
         let p = self.providers.read().ok()?;
-        self.config
-            .providers
-            .iter()
-            .chain(&p.added)
-            .find(|e| e.id == id)
-            .cloned()
+        p.entry(&self.config, id).cloned()
     }
 
     /// Offers `entry` from now on, as a client added it.
     pub fn add_provider(&self, entry: ProviderEntry) {
         if let Ok(mut p) = self.providers.write() {
             p.added.retain(|e| e.id != entry.id);
+            p.removed.remove(&entry.id);
             p.logged_out.remove(&entry.id);
             p.logged_in.remove(&entry.id);
             p.added.push(entry);
+        }
+    }
+
+    /// Stops offering provider `id`, which a client added, and forgets what this run knew of it.
+    pub fn remove_provider(&self, id: &str) {
+        if let Ok(mut p) = self.providers.write() {
+            p.added.retain(|e| e.id != id);
+            p.logged_in.remove(id);
+            p.logged_out.remove(id);
+            p.listed.remove(id);
+            p.removed.insert(id.to_string());
         }
     }
 

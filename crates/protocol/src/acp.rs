@@ -53,6 +53,8 @@ pub mod method {
     pub const PROVIDERS_LOGOUT: &str = "_codezal/providers/logout";
     /// Adds a provider at an address the person gives, with its key if it needs one.
     pub const PROVIDERS_ADD: &str = "_codezal/providers/add";
+    /// Removes a provider added with `PROVIDERS_ADD`, with its key: `{providerId}`. One of the config file stays.
+    pub const PROVIDERS_REMOVE: &str = "_codezal/providers/remove";
     pub const MODELS: &str = "_codezal/models";
     /// How much of its plan a provider still allows, Codezal's own: `{providerId?}`, the provider in use without
     /// one, gives `{providerId, name, supported, windows}`, each window `{id, percent, resetsAt, exceeded}` with `id`

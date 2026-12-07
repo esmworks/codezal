@@ -142,6 +142,7 @@ fn agent_row(name: &str, title: &str, detail: String, group: &str, current: bool
         group: group.to_string(),
         current,
         deletable: false,
+        removes: false,
     }
 }
 

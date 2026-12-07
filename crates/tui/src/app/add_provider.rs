@@ -14,6 +14,7 @@ pub(super) fn other_row() -> Row {
         group: "Not connected".to_string(),
         current: false,
         deletable: false,
+        removes: false,
     }
 }
 
@@ -28,6 +29,7 @@ impl App {
             group: String::new(),
             current: false,
             deletable: false,
+            removes: false,
         };
         screen.set_rows(vec![
             row(

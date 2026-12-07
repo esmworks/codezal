@@ -67,6 +67,7 @@ pub(super) fn branch_rows(
             group: String::new(),
             current: id == current,
             deletable: false,
+            removes: false,
         });
         // The list comes most recent first; pushed in reverse, the most recent branch is shown first.
         let children: Vec<&str> = sessions
@@ -106,6 +107,7 @@ pub(super) fn mode_rows(
             group: String::new(),
             current: id == current,
             deletable: false,
+            removes: false,
         })
         .collect()
 }
@@ -118,6 +120,7 @@ pub(super) fn rewind_choice(id: &str, title: &str, detail: &str) -> crate::picke
         group: String::new(),
         current: false,
         deletable: false,
+        removes: false,
     }
 }
 
@@ -152,6 +155,7 @@ impl App {
                     group: String::new(),
                     detail: String::new(),
                     deletable: false,
+                    removes: false,
                     id: value.clone(),
                 })
                 .collect();
@@ -177,6 +181,7 @@ impl App {
                     .unwrap_or_default(),
                 detail: String::new(),
                 deletable: false,
+                removes: false,
                 id: value,
             })
             .collect();
@@ -223,6 +228,7 @@ impl App {
                     group: name.clone(),
                     current: value == self.model,
                     deletable: false,
+                    removes: false,
                 });
             }
         }
@@ -275,6 +281,7 @@ impl App {
             .filter_map(|p| {
                 let id = p["providerId"].as_str()?.to_string();
                 let var = p["envVar"].as_str();
+                let removes = p["added"] == true;
                 let (connected, detail) = match (p["key"].as_str(), var) {
                     (Some("saved"), _) => (true, "✓ key saved".to_string()),
                     (Some("env"), Some(var)) => (true, format!("✓ ${var}")),
@@ -293,7 +300,8 @@ impl App {
                     }
                     .to_string(),
                     current: own && p["active"].as_bool().unwrap_or(false),
-                    deletable: p["key"] == "saved",
+                    deletable: p["key"] == "saved" || removes,
+                    removes,
                     id,
                 })
             })
@@ -346,6 +354,7 @@ impl App {
                     group: String::new(),
                     current: *value == self.thinking,
                     deletable: false,
+                    removes: false,
                 })
                 .collect(),
         );
@@ -453,6 +462,7 @@ impl App {
                     group: String::new(),
                     current: false,
                     deletable: false,
+                    removes: false,
                 })
             })
             .collect()
@@ -524,6 +534,7 @@ impl App {
                 Some(crate::picker::Row {
                     current,
                     deletable: !current,
+                    removes: false,
                     title: s["title"].as_str().unwrap_or("(untitled)").to_string(),
                     id,
                     detail,
@@ -599,8 +610,19 @@ impl App {
             Action::Delete(id) if kind == Kind::Jobs => self.stop_job(id),
             Action::Delete(_) if kind == Kind::Providers && !self.peer.codezal => {
                 if let Some(top) = self.picker.last_mut() {
-                    top.note = Some("go back to Codezal first, then forget the key there".into());
+                    top.note = Some("go back to Codezal first, then press Ctrl+D there".into());
                 }
+            }
+            Action::Delete(id)
+                if kind == Kind::Providers && top.rows.iter().any(|r| r.id == id && r.removes) =>
+            {
+                let (client, tx) = (self.client.clone(), self.done_tx.clone());
+                tokio::spawn(async move {
+                    let r = client
+                        .request(method::PROVIDERS_REMOVE, json!({"providerId": id}))
+                        .await;
+                    let _ = tx.send(Done::Removed(id, r));
+                });
             }
             Action::Delete(id) if kind == Kind::Providers => {
                 let (client, tx) = (self.client.clone(), self.done_tx.clone());

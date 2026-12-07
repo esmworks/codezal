@@ -51,6 +51,7 @@ pub(super) fn agent_rows(entries: &[Entry]) -> Vec<crate::picker::Row> {
                     group: String::new(),
                     current: false,
                     deletable: false,
+                    removes: false,
                 })
             }
             _ => None,

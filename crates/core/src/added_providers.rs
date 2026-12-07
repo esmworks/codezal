@@ -51,6 +51,20 @@ pub fn add(home: &Path, id: &str, name: &str, api_type: &str, base_url: &str) ->
         .with_context(|| format!("writing {}", path(home).display()))
 }
 
+/// Leaves provider `id` out from now on; whether it was there.
+pub fn remove(home: &Path, id: &str) -> Result<bool> {
+    let _turn = crate::auth::Turn::take(home, FILE)?;
+    let mut all = read(home)?;
+    if all.remove(id).is_none() {
+        return Ok(false);
+    }
+    let all: Map<String, Value> = all.into_iter().collect();
+    let text = serde_json::to_string_pretty(&json!({ "providers": all }))?;
+    crate::auth::write_private(home, FILE, &text)
+        .with_context(|| format!("writing {}", path(home).display()))?;
+    Ok(true)
+}
+
 /// Provider `id` as a client adds it, at `base_url` with `api`, called with `key` if it needs one: like one of the
 /// config file's `providers`.
 pub(crate) fn entry(
@@ -77,6 +91,7 @@ pub(crate) fn entry(
         api_key_env: None,
         models: Vec::new(),
         configured: true,
+        added: true,
     }
 }
 
@@ -118,6 +133,9 @@ mod tests {
         assert_eq!(all["lab"]["baseUrl"], "http://localhost:8080/v1");
         assert_eq!(all["gw"]["apiType"], "anthropic");
         assert!(!home.join("config.json").exists());
+        assert!(remove(home, "lab").unwrap());
+        assert!(!remove(home, "lab").unwrap());
+        assert_eq!(read(home).unwrap().keys().collect::<Vec<_>>(), ["gw"]);
     }
 
     #[test]

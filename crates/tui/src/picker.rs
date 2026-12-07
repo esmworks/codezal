@@ -100,6 +100,8 @@ pub struct Row {
     pub current: bool,
     /// Ctrl+D may remove it: a session not open, a key saved here.
     pub deletable: bool,
+    /// Ctrl+D takes the whole of it away, not only its key: a provider added here.
+    pub removes: bool,
 }
 
 pub struct Screen {
@@ -462,9 +464,13 @@ impl Screen {
             Kind::Providers if self.rows.iter().all(|r| r.id.starts_with(AGENT_ROW)) => {
                 "↑↓ choose · Enter switch · Esc back".into()
             }
-            Kind::Providers => {
-                "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
-            }
+            Kind::Providers => format!(
+                "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D {} · Esc back",
+                match self.selected_row().is_some_and(|r| r.removes) {
+                    true => "remove",
+                    false => "forget key",
+                }
+            ),
             Kind::Key => "Enter check and save · Ctrl+U clear · Esc back".into(),
             Kind::Api => "↑↓ choose · Enter next · Esc back".into(),
             Kind::Field(Step::Key) => "Enter check and add · Ctrl+U clear · Esc back".into(),
@@ -527,6 +533,7 @@ mod tests {
             group: group.into(),
             current,
             deletable: !current,
+            removes: false,
         }
     }
 

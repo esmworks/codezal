@@ -142,6 +142,8 @@ enum Done {
     /// `/providers` › Other: the provider was added, or why not.
     Added(Result<Value, RpcError>),
     LoggedOut(String, Result<Value, RpcError>),
+    /// A provider added here was removed, or could not be.
+    Removed(String, Result<Value, RpcError>),
     /// The messages of the session that can be gone back to.
     Checkpoints(Result<Value, RpcError>),
     /// A subagent's work so far, for the call it was asked for.
@@ -1088,6 +1090,16 @@ impl App {
                         self.picker.push(screen);
                     }
                 }
+            }
+            Done::Removed(id, r) => {
+                let name = self.provider_name(&id);
+                if let Some(top) = self.picker.last_mut() {
+                    match r {
+                        Ok(_) => top.info = Some(format!("removed {name} and its key")),
+                        Err(e) => top.note = Some(error_text(&e)),
+                    }
+                }
+                self.list_providers();
             }
             Done::LoggedOut(id, r) => {
                 match r {

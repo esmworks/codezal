@@ -238,6 +238,9 @@ pub(super) fn draw_picker(
         Line::styled(cut(note, last.width as usize), fg(theme().error))
     } else if s.confirm.is_some() {
         let what = match s.kind {
+            Kind::Providers if s.selected_row().is_some_and(|r| r.removes) => {
+                "removes this provider and its key"
+            }
             Kind::Providers => "forgets the saved key",
             Kind::Jobs if s.confirm.as_deref() == Some(crate::jobs::ALARM_ROW) => {
                 "takes back the alarm"

@@ -6,7 +6,7 @@ first that fails.
 The steps ask for its kind of API, its address, its name and its key. A key the provider refuses is said and
 nothing is kept; the right one adds it, its models are listed to choose from, and a message goes to it. It is kept
 in providers.json, its key with the other keys, config.json is left as it was, and the next start lists it as
-connected.
+connected. Two presses of Ctrl+D there remove it, with its key.
 """
 
 import json
@@ -97,6 +97,20 @@ try:
     not_connected = s.find("Not connected")
     check(connected and row and not_connected and connected[0] < row[0] < not_connected[0],
           "the next start lists it as connected", s)
+    tui.type("My Lab")
+    tui.wait_text("Ctrl+D remove")
+    tui.send("\x04")  # Ctrl+D
+    tui.wait_text("Ctrl+D again removes this provider and its key")
+    tui.send("\x04")
+    tui.wait_text("removed My Lab and its key")
+    with open(os.path.join(home, "providers.json")) as f:
+        check("my-lab" not in json.load(f)["providers"], "providers.json no longer holds it")
+    with open(os.path.join(home, "auth.json")) as f:
+        check("my-lab" not in json.load(f), "its key is gone from auth.json")
+    tui.send("\x1b")  # clears the search
+    tui.wait_text("Other")
+    tui.wait(lambda s: all("removed" in line for line in s.text().splitlines() if "My Lab" in line),
+             "the list no longer shows it")
     tui.send("\x1b")
     tui.send("\x04")
     check(tui.exit() == 0, "codezal exits cleanly again")

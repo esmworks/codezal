@@ -138,6 +138,9 @@ pub struct ProviderEntry {
     pub models: Vec<String>,
     /// Named in the config file rather than only known to codezal.
     pub configured: bool,
+    /// Added from a client and kept in `providers.json` rather than written in `config.json`: a client may remove
+    /// it again.
+    pub added: bool,
     /// Ready to call with the key saved in auth.json.
     pub saved: Option<ProviderConfig>,
     /// Ready to call with the key from the environment, or, for one of the config file, with none: a local
@@ -427,6 +430,9 @@ struct FileProvider {
     /// Models to offer for it. Under `providers` only; the top-level `models` belong to `provider`.
     #[serde(default)]
     models: Vec<String>,
+    /// Read from `providers.json`, where a client keeps the providers it added.
+    #[serde(skip)]
+    added: bool,
 }
 
 /// Where a project keeps its own settings, under its repository (or its folder outside one).
@@ -632,7 +638,10 @@ impl Config {
                         continue;
                     }
                     match serde_json::from_value::<FileProvider>(v) {
-                        Ok(p) => file.providers.0.push((id, p)),
+                        Ok(p) => file
+                            .providers
+                            .0
+                            .push((id, FileProvider { added: true, ..p })),
                         Err(e) => file.problems.push(format!(
                             "provider `{id}` of {} was left out: {e}",
                             crate::added_providers::path(home).display()
@@ -1028,6 +1037,7 @@ fn provider_entries(
             api_key_env,
             models,
             configured: true,
+            added: p.added,
         });
     }
     for k in crate::catalog::KNOWN {
@@ -1051,6 +1061,7 @@ fn provider_entries(
             api_key_env: Some(k.env.into()),
             models: Vec::new(),
             configured: false,
+            added: false,
         });
     }
     Ok(out)

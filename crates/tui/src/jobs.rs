@@ -89,6 +89,7 @@ pub fn rows(jobs: &[Job], alarm: Option<&Alarm>) -> Vec<crate::picker::Row> {
             group: "Alarm".into(),
             current: false,
             deletable: true,
+            removes: false,
         })
     });
     alarm
@@ -106,6 +107,7 @@ pub fn rows(jobs: &[Job], alarm: Option<&Alarm>) -> Vec<crate::picker::Row> {
                 .into(),
                 current: false,
                 deletable: j.ended.is_none(),
+                removes: false,
             }
         }))
         .collect()
