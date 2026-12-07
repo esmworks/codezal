@@ -22,8 +22,11 @@ pub struct Subscription {
     pub via: &'static str,
     pub program: &'static str,
     pub args: &'static [&'static str],
-    /// How to install the program when it is missing.
+    /// How to install the program when it is missing, with the vendor's own program it signs in with. Codezal
+    /// installs nothing itself: the program is of no use before the person signs in to it anyway.
     pub install: &'static str,
+    /// The command that signs in to the vendor's program, which the person runs once.
+    pub sign_in: &'static str,
     /// Variables to set to where a program is found on `PATH`, unless the environment sets them: the adapter
     /// then runs the person's own installation, signed in as they signed it in.
     pub finds: &'static [(&'static str, &'static str)],
@@ -36,7 +39,8 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         via: "Claude Code",
         program: "claude-agent-acp",
         args: &[],
-        install: "npm install -g @agentclientprotocol/claude-agent-acp",
+        install: "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
+        sign_in: "claude",
         // Without it the adapter looks for a copy of Claude Code it may not have been installed with.
         finds: &[("CLAUDE_CODE_EXECUTABLE", "claude")],
     },
@@ -46,16 +50,18 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         via: "Codex",
         program: "codex-acp",
         args: &[],
-        install: "npm install -g @zed-industries/codex-acp",
+        install: "npm install -g @openai/codex @zed-industries/codex-acp",
+        sign_in: "codex login",
         finds: &[],
     },
     Subscription {
-        name: "gemini",
-        title: "Gemini",
-        via: "Antigravity",
+        name: "antigravity",
+        title: "Antigravity",
+        via: "Antigravity CLI",
         program: "agy",
         args: &["acp"],
         install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        sign_in: "agy",
         finds: &[],
     },
 ];
@@ -136,13 +142,13 @@ mod tests {
 
     #[test]
     fn a_subscription_starts_its_own_program_unless_the_config_names_another() {
-        let gemini = Subscription::named("gemini").unwrap();
-        let own = gemini.launch(&Value::Null).unwrap();
+        let antigravity = Subscription::named("antigravity").unwrap();
+        let own = antigravity.launch(&Value::Null).unwrap();
         assert_eq!(own.command_line(), "agy acp");
-        assert_eq!(own.name.as_deref(), Some("gemini"));
-        let agents = json!({"gemini": {"command": "/opt/agy", "args": ["acp", "--sandbox"]}});
+        assert_eq!(own.name.as_deref(), Some("antigravity"));
+        let agents = json!({"antigravity": {"command": "/opt/agy", "args": ["acp", "--sandbox"]}});
         assert_eq!(
-            gemini.launch(&agents).unwrap().command_line(),
+            antigravity.launch(&agents).unwrap().command_line(),
             "/opt/agy acp --sandbox"
         );
         assert!(Subscription::named("nobody").is_none());

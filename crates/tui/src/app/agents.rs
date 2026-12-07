@@ -170,8 +170,8 @@ impl App {
         if !launch.is_codezal() && !installed(&launch) {
             let why = match subscription {
                 Some(s) => format!(
-                    "{} is not installed; install it with `{}`, sign in with {}, then choose it again",
-                    s.program, s.install, s.via
+                    "{} is not installed. Install it with `{}`, run `{}` once to sign in, then choose {} again.",
+                    s.program, s.install, s.sign_in, s.title
                 ),
                 None => format!("{} is not installed", program_name(&launch)),
             };
@@ -306,7 +306,7 @@ mod tests {
         let config = json!({"local": {"command": "local-acp"}, "claude": {"command": "/no/such/claude-acp"}});
         let rows = agents(None, config.clone()).rows();
         let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Claude", "ChatGPT", "Gemini", "local"]);
+        assert_eq!(titles, ["Claude", "ChatGPT", "Antigravity", "local"]);
         assert!(rows
             .iter()
             .all(|r| r.id.starts_with(AGENT_ROW) && !r.deletable && !r.current));
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(rows[3].group, OTHER);
         assert_eq!(rows[3].detail, "local-acp · not installed");
         // On another agent, that one is marked and Codezal's own is there to go back to.
-        let rows = agents(Some("gemini"), config).rows();
+        let rows = agents(Some("antigravity"), config).rows();
         assert!(rows[2].current);
         let back = rows.last().unwrap();
         assert_eq!((back.id.as_str(), back.group.as_str()), (AGENT_ROW, API));

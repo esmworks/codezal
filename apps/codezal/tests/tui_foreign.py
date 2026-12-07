@@ -14,6 +14,7 @@ and an agent whose program is missing leaves the agent in use as it was.
 """
 
 import os
+import shutil
 import sys
 
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
@@ -29,7 +30,7 @@ config = {"agents": {
     "locked": {"command": "python3", "args": ["-I", AGENT, locked_log, "signin"]},
     "newer": {"command": "python3", "args": ["-I", AGENT, locked_log, "v2"]},
     # A subscription's name takes the config's entry in place of the vendor's program.
-    "gemini": {"command": "python3", "args": ["-I", AGENT, os.path.join(SCRATCH, "gemini-calls.log")]},
+    "antigravity": {"command": "python3", "args": ["-I", AGENT, os.path.join(SCRATCH, "antigravity-calls.log")]},
     "absent": {"command": os.path.join(SCRATCH, "no-such-agent")},
 }}
 provider = Provider(lambda body: "Codezal's provider should not be asked")
@@ -109,7 +110,7 @@ try:
     check(all(rows.values()), f"/providers has every group: {rows}", s)
     check(rows["Connected"][0] < rows["Subscription"][0] < rows["Not connected"][0],
           "the subscriptions are between the providers connected and those not", s)
-    for title in ("Claude", "ChatGPT", "Gemini", "absent", "fake"):
+    for title in ("Claude", "ChatGPT", "Antigravity", "absent", "fake"):
         check(s.find(title) is not None, f"{title} is listed", s)
 
     # A missing program is said in the transcript, which wraps, and nothing changes.
@@ -119,11 +120,21 @@ try:
     check(s.find("Subscription") is None, "/providers is closed to show why", s)
     check(s.find("Fake Agent") is None, "the agent in use is still Codezal's", s)
 
+    # A subscription's missing program: how to install it and sign in, which Codezal does neither of.
+    if shutil.which("codex-acp", path=env["PATH"]) is None:
+        tui.type("/providers\r")
+        tui.wait_text("Subscription")
+        tui.type("ChatGPT")
+        tui.send("\r")
+        tui.wait_text("codex login")
+        check(s.find("npm install -g @openai/codex @zed-industries/codex-acp") is not None or
+              s.find("@zed-industries/codex-acp") is not None, "the install command is told", s)
+
     tui.type("/providers\r")
     tui.wait_text("Subscription")
-    tui.type("Gemini")
+    tui.type("Antigravity")
     tui.send("\r")
-    tui.wait_text("now on Gemini", START)
+    tui.wait_text("now on Antigravity", START)
     tui.wait_text("Fake Agent")
     tui.type("hello\r")
     tui.wait_text("Fake answer to: hello")
@@ -145,7 +156,7 @@ try:
     check(tui.exit() == 0, "codezal exits cleanly after switching")
 finally:
     tui.kill()
-with open(os.path.join(SCRATCH, "gemini-calls.log")) as f:
+with open(os.path.join(SCRATCH, "antigravity-calls.log")) as f:
     calls = f.read().split()
 check("session/prompt" in calls, f"the message went to the agent switched to: {calls}")
 check(switch_provider.bodies, "Codezal's provider answered after switching back")
