@@ -94,7 +94,8 @@ pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
         .iter()
         .filter_map(|c| {
             let index = c["index"].as_u64()?;
-            let text = crate::handoff::strip(c["text"].as_str()?);
+            // The timeline shows a message's pictures, not the line naming them.
+            let text = crate::attach::without_labels(crate::handoff::strip(c["text"].as_str()?));
             Some((usize::try_from(index).ok()?, text.to_owned()))
         })
         .collect();

@@ -15,8 +15,8 @@ use codezal_protocol::{
     ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use opencode_kit::model::{
-    Assistant, Message, ModelRef, Notice, NoticeKind, Part, ToolStatus, Transcript,
-    set_user_created,
+    Assistant, Attachment, Message, ModelRef, Notice, NoticeKind, Part, ToolStatus, Transcript,
+    set_user_created, set_user_files, user_files,
 };
 use serde_json::{Value, json};
 
@@ -100,6 +100,13 @@ impl Fold {
         self.said(text, None, now)
     }
 
+    /// The person's words and the pictures that went with them, which show over the message.
+    pub fn user_with(&mut self, text: &str, pictures: &[Attachment], now: i64) -> String {
+        let id = self.said(text, None, now);
+        set_user_files(&id, pictures.to_vec());
+        id
+    }
+
     /// Takes back the person's message shown under `id`, as when the agent refused it; true when it was there.
     pub fn unsay(&mut self, id: &str) -> bool {
         let Some(at) = self
@@ -111,6 +118,7 @@ impl Fold {
             return false;
         };
         self.transcript.messages.remove(at);
+        set_user_files(id, Vec::new());
         // The reply the agent's output goes to keeps its place.
         self.open = match self.open {
             Some(o) if o > at => Some(o - 1),
@@ -129,9 +137,22 @@ impl Fold {
         }
         self.transcript.messages.push(Message::User {
             id: id.clone(),
-            text: text.to_owned(),
+            text: crate::attach::without_labels(text).to_owned(),
         });
         id
+    }
+
+    /// A picture replayed from a stored prompt goes over the person's message it came with.
+    fn replayed_picture(&mut self, data: &str, mime: &str) {
+        let Some(Message::User { id, text }) = self.transcript.messages.last_mut() else {
+            return;
+        };
+        *text = crate::attach::without_labels(text).to_owned();
+        let mut files = user_files(id).to_vec();
+        if let Some(a) = crate::attach::replayed(data, mime, files.len() + 1) {
+            files.push(a);
+            set_user_files(id, files);
+        }
     }
 
     /// Ends the turn that ran: a reply still open is finished, its unfinished calls with it.
@@ -202,6 +223,13 @@ impl Fold {
     pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
         match update {
             SessionUpdate::UserMessageChunk {
+                content:
+                    ContentBlock::Image {
+                        data, mime_type, ..
+                    },
+                ..
+            } => self.replayed_picture(data, mime_type),
+            SessionUpdate::UserMessageChunk {
                 content,
                 meta,
                 message_id,
@@ -224,9 +252,14 @@ impl Fold {
                     && let Some(Message::User { text: last, .. }) =
                         self.transcript.messages.last_mut()
                 {
-                    // One message replayed in several parts.
-                    last.push_str("\n\n");
-                    last.push_str(&text);
+                    // One message replayed in several parts; the line naming its pictures is not shown.
+                    let text = crate::attach::without_labels(&text);
+                    if !text.is_empty() {
+                        if !last.is_empty() {
+                            last.push_str("\n\n");
+                        }
+                        last.push_str(text);
+                    }
                 } else {
                     self.said(&text, message_id.as_deref(), now);
                 }
@@ -565,6 +598,41 @@ mod tests {
             Part::Tool { status, .. } => assert_eq!(status, &ToolStatus::Error),
             p => panic!("{p:?}"),
         }
+    }
+
+    #[test]
+    fn a_replayed_message_shows_its_pictures_in_place_of_the_line_naming_them() {
+        let mut f = Fold::replay("pics");
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"look\n\n[Image #1]"}}
+            {"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":"image/png","data":"aGk="}}
+            "#,
+        );
+        let Message::User { id, text } = &f.transcript.messages[0] else {
+            panic!("not the person's message");
+        };
+        assert_eq!(text, "look");
+        let files = user_files(id);
+        assert_eq!(files.len(), 1);
+        assert_eq!(&*files[0].bytes, b"hi");
+    }
+
+    #[test]
+    fn a_message_sent_with_pictures_shows_them_until_it_is_taken_back() {
+        let mut f = Fold::new("sent-pics");
+        let picture = Attachment {
+            mime: "image/png".into(),
+            name: "a.png".into(),
+            bytes: b"a"[..].into(),
+            media: None,
+        };
+        let id = f.user_with("see\n\n[Image #1]", &[picture], 1);
+        assert!(matches!(&f.transcript.messages[0], Message::User { text, .. } if text == "see"));
+        assert_eq!(user_files(&id).len(), 1);
+        f.unsay(&id);
+        assert!(user_files(&id).is_empty());
     }
 
     #[test]

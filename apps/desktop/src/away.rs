@@ -106,7 +106,7 @@ pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
     if let Some(next) = crate::steer::after(s, session, &how, false) {
         let now = s.now_ms;
         away.fold.end(how, now);
-        away.fold.user(&next.text, now);
+        away.fold.user_with(&next.text, &next.images, now);
         s.away.chats.insert(session.to_owned(), away);
         s.ask(Ask::Prompt {
             session: session.to_owned(),

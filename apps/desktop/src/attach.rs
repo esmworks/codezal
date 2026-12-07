@@ -103,6 +103,48 @@ fn labels(n: usize) -> String {
         .join(" ")
 }
 
+/// A message's words without the line naming its pictures: the timeline shows the pictures themselves.
+pub fn without_labels(text: &str) -> &str {
+    let (head, last) = match text.rsplit_once("\n\n") {
+        Some((head, last)) => (head, last),
+        None => ("", text),
+    };
+    if only_labels(last) { head } else { text }
+}
+
+/// Whether `line` is one or more `[Image #n]`, and nothing else.
+fn only_labels(line: &str) -> bool {
+    let mut rest = line.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(after) = rest.strip_prefix("[Image #") else {
+            return false;
+        };
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let Some(next) = after[digits..].strip_prefix(']').filter(|_| digits > 0) else {
+            return false;
+        };
+        rest = next.trim_start();
+    }
+    true
+}
+
+/// A picture an agent replays from a stored prompt, as the timeline shows one.
+pub fn replayed(data: &str, mime: &str, n: usize) -> Option<Attachment> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let ext = mime.strip_prefix("image/").unwrap_or("png");
+    Some(Attachment {
+        mime: mime.to_owned(),
+        name: format!("image-{n}.{ext}"),
+        bytes: bytes.into(),
+        media: None,
+    })
+}
+
 /// The words typed and the line naming the pictures, as one message.
 pub fn joined(typed: &str, labels: Option<String>) -> String {
     match labels {
@@ -168,6 +210,18 @@ mod tests {
         );
         assert_eq!(joined("", Some(labels(1))), "[Image #1]");
         assert_eq!(joined("look", None), "look");
+    }
+
+    #[test]
+    fn the_timeline_shows_a_message_without_the_line_naming_its_pictures() {
+        assert_eq!(without_labels("look\n\n[Image #1] [Image #2]"), "look");
+        assert_eq!(without_labels("[Image #1]"), "");
+        assert_eq!(without_labels("look"), "look");
+        assert_eq!(without_labels("see [Image #1]"), "see [Image #1]");
+        assert_eq!(
+            without_labels("a\n\nb\n\n[Image #x]"),
+            "a\n\nb\n\n[Image #x]"
+        );
     }
 
     #[test]

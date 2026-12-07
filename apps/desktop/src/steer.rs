@@ -37,7 +37,7 @@ pub fn send(s: &mut Host, text: String) {
     let images = crate::attach::sending(s);
     if s.peer().is_some_and(|p| p.steering) {
         let now = s.now_ms;
-        let shown = s.fold.borrow_mut().user(&text, now);
+        let shown = s.fold.borrow_mut().user_with(&text, &images, now);
         s.ask(Ask::Steer {
             session,
             text,

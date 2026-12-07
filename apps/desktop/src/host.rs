@@ -368,12 +368,12 @@ impl Host {
                     self.note_chat(&session, &agent, &text);
                 }
                 let model = self.model_now();
+                let images = crate::attach::sending(self);
                 let mut fold = self.fold.borrow_mut();
                 fold.model = model;
-                fold.user(&text, self.now_ms);
+                fold.user_with(&text, &images, self.now_ms);
                 drop(fold);
                 self.live = true;
-                let images = crate::attach::sending(self);
                 self.ask(Ask::Prompt {
                     session,
                     text: sent,
