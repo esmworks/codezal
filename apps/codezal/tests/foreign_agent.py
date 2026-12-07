@@ -1,6 +1,6 @@
 """A small ACP agent that is not Codezal's, for the terminal UI to drive with `codezal --agent`.
 
-Usage: foreign_agent.py <log file> [signin] [v2] [load] [cursors] [refuse] [limits]. Every method the client calls is written to the log,
+Usage: foreign_agent.py <log file> [signin] [v2] [load] [cursors] [refuse] [limits] [slow]. Every method the client calls is written to the log,
 one per line.
 It answers ACP's own requests and nothing of Codezal's (`_codezal/*`, `providers/*`), takes no messages during a
 turn and no pictures, and answers a message with "Fake answer to: <text>". With `signin` it asks to be signed in
@@ -11,18 +11,21 @@ uniquely and opens one again with `session/load`, replaying the message it was l
 for a message sent now after the answer before it, as an agent does that is not told the id of what it was sent.
 `session/fork` at one of them starts a session with the history before it. With `refuse` it turns every message
 down, as an agent does whose limit is used up. With `limits` it tells, after an answer, how much of its plan's
-limits is used, in the usage news's `_meta` as Claude's agent does.
+limits is used, in the usage news's `_meta` as Claude's agent does. With `slow` an answer takes three seconds,
+its first words coming at once.
 """
 
 import json
 import os
 import sys
+import time
 
 LOG, SIGNIN, V2 = sys.argv[1], "signin" in sys.argv[2:], "v2" in sys.argv[2:]
 LOAD = "load" in sys.argv[2:]
 CURSORS = "cursors" in sys.argv[2:]
 REFUSE = "refuse" in sys.argv[2:]
 LIMITS = "limits" in sys.argv[2:]
+SLOW = "slow" in sys.argv[2:]
 told = False
 # What each session was last sent, kept beside the log so a later run of the agent can replay it.
 SENT = LOG + ".sent.json"
@@ -169,6 +172,10 @@ def answer(method, params):
             kept[params["sessionId"]] = text.strip()
             with open(SENT, "w") as f:
                 json.dump(kept, f)
+        if SLOW:
+            update(params["sessionId"], {"sessionUpdate": "agent_message_chunk",
+                                         "content": {"type": "text", "text": "Started. "}})
+            time.sleep(3)
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": params["sessionId"],
             "update": {"sessionUpdate": "agent_message_chunk",

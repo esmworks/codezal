@@ -736,6 +736,18 @@ pub fn providers_connected(n: usize) -> String {
     }
 }
 
+pub fn no_images() -> &'static str {
+    pick("Bu ajan resim almıyor", "This agent takes no pictures")
+}
+
+pub fn pick_images() -> &'static str {
+    pick("Resim ekle", "Add pictures")
+}
+
+pub fn images() -> &'static str {
+    pick("Resimler", "Pictures")
+}
+
 pub fn wait_for_turn() -> &'static str {
     pick(
         "Bu tur bitince başka bir ajana geçilebilir",

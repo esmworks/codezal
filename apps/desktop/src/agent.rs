@@ -47,6 +47,8 @@ pub enum Ask {
     Prompt {
         session: String,
         text: String,
+        /// Pictures that go out after the words.
+        images: Vec<opencode_kit::model::Attachment>,
     },
     Cancel {
         session: String,
@@ -522,11 +524,16 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
             Ok(v) => Incoming::Sessions(v["sessions"].as_array().cloned().unwrap_or_default()),
             Err(e) => Incoming::Failed(e.message),
         },
-        Ask::Prompt { session, text } => {
+        Ask::Prompt {
+            session,
+            text,
+            images,
+        } => {
+            let prompt = crate::attach::prompt(&text, &images);
             let r = client
                 .request(
                     method::SESSION_PROMPT,
-                    json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
+                    json!({ "sessionId": session, "prompt": prompt }),
                 )
                 .await;
             Incoming::Ended {

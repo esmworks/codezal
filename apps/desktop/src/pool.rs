@@ -10,7 +10,7 @@
 //! What each agent sends back is read with the agent it came from, so an answer of the other never stands for
 //! Codezal's own: its list of sessions, its stop or its failure stay its own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use codezal_client::{Launch, Peer};
 use rune::Waker;
@@ -49,8 +49,9 @@ impl Running {
 #[derive(Default)]
 pub struct Pool {
     pub own: Option<Running>,
-    /// The other agent, by its name in `agents` or the subscription's.
-    pub other: Option<(String, Running)>,
+    /// The other agents, by their names in `agents` or the subscription's: the chat shown's, and those a chat left
+    /// mid-turn still runs on.
+    others: HashMap<String, Running>,
     /// The agent of each session of another agent that the window knows; a session not here is Codezal's own's.
     pub sessions: HashMap<String, String>,
     /// Agents started only to learn their models, by name.
@@ -62,38 +63,43 @@ impl Pool {
         self.own = Some(Running::start(Ok(launch), wake));
     }
 
-    /// Makes `name` the other agent, started with `launch`, unless it already is. The one it replaces stops.
-    pub fn start_other(&mut self, name: &str, launch: Result<Launch, String>, wake: Waker) {
-        if self
-            .other
-            .as_ref()
-            .is_some_and(|(n, r)| n == name && !r.gone)
-        {
+    /// Starts agent `name` with `launch`, unless it runs. The other agents stop, but for those named in `busy`,
+    /// which have a turn running in a chat left.
+    pub fn start_other(
+        &mut self,
+        name: &str,
+        launch: Result<Launch, String>,
+        wake: Waker,
+        busy: &HashSet<String>,
+    ) {
+        if self.others.get(name).is_some_and(|r| !r.gone) {
             return;
         }
-        self.other = Some((name.to_owned(), Running::start(launch, wake)));
+        self.others.retain(|n, _| busy.contains(n));
+        self.others
+            .insert(name.to_owned(), Running::start(launch, wake));
+    }
+
+    /// Stops agent `name` unless it is `keep` or has a turn running in `busy`, as when the last turn left on it
+    /// ends.
+    pub fn retire(&mut self, name: &str, keep: Option<&str>, busy: &HashSet<String>) {
+        if keep != Some(name) && !busy.contains(name) {
+            self.others.remove(name);
+        }
     }
 
     /// Agent `name`, or Codezal's own for `None`, if it runs.
     pub fn get(&self, name: Option<&str>) -> Option<&Running> {
         match name {
             None => self.own.as_ref(),
-            Some(n) => self
-                .other
-                .as_ref()
-                .filter(|(other, _)| other == n)
-                .map(|(_, r)| r),
+            Some(n) => self.others.get(n),
         }
     }
 
     pub fn get_mut(&mut self, name: Option<&str>) -> Option<&mut Running> {
         match name {
             None => self.own.as_mut(),
-            Some(n) => self
-                .other
-                .as_mut()
-                .filter(|(other, _)| other == n)
-                .map(|(_, r)| r),
+            Some(n) => self.others.get_mut(n),
         }
     }
 
@@ -131,7 +137,7 @@ impl Pool {
             .flat_map(|r| r.agent.drain())
             .map(|m| (None, m))
             .collect();
-        if let Some((name, r)) = &self.other {
+        for (name, r) in &self.others {
             out.extend(r.agent.drain().into_iter().map(|m| (Some(name.clone()), m)));
         }
         out

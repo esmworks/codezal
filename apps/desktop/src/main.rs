@@ -12,6 +12,8 @@
 
 mod agent;
 mod agents;
+mod attach;
+mod away;
 mod cards;
 mod choices;
 mod cursors;

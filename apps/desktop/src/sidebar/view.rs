@@ -118,9 +118,9 @@ fn chat_row(s: &Host, p: &Pal, r: &Row, archived: bool) -> El {
         .center_y()
         .hover(p.hover)
         .hover_group();
-    // A dot for the chat whose turn is running.
+    // A dot for a chat whose turn is running, shown or not.
     let dot = el().size(6.0, 6.0).radius(3.0);
-    line = line.child(if open && s.live {
+    line = line.child(if (open && s.live) || crate::away::running(s, r.id) {
         dot.fill(p.accent)
     } else {
         dot

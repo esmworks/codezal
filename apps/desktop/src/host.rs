@@ -7,7 +7,9 @@ use codezal_protocol::{
     PermissionOption, PermissionOutcome, QuestionAnswer, QuestionResponse,
     RequestPermissionResponse,
 };
-use opencode_kit::model::{Field, FieldKind, FieldOption, ModelRef, Pending, Transcript};
+use opencode_kit::model::{
+    Attachment, Field, FieldKind, FieldOption, ModelRef, Pending, Transcript,
+};
 use rune::{El, TextEdit, Tx};
 use rune_knobs::Knobs;
 use serde_json::Value;
@@ -51,6 +53,10 @@ pub struct Host {
     /// A session is being opened; what the person typed meanwhile waits for it.
     pub opening: bool,
     pub queued: Option<String>,
+    /// The pictures in the composer, and those of a message waiting to go out.
+    pub attach: crate::attach::State,
+    /// The chats left while their turn runs.
+    pub away: crate::away::State,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
@@ -73,14 +79,14 @@ pub struct Host {
     pub waker: Option<rune::Waker>,
     pub panel: crate::panel::Panel,
     pub pending: Vec<Pending>,
-    permissions: HashMap<
+    pub(crate) permissions: HashMap<
         String,
         (
             oneshot::Sender<RequestPermissionResponse>,
             Vec<PermissionOption>,
         ),
     >,
-    questions: HashMap<String, (oneshot::Sender<QuestionResponse>, usize)>,
+    pub(crate) questions: HashMap<String, (oneshot::Sender<QuestionResponse>, usize)>,
     /// Set once the first thing asked for at start (a prompt, or a session to open) is done, so a headless
     /// capture waits for it.
     pub settled: bool,
@@ -111,8 +117,9 @@ impl Host {
             return;
         }
         if let Some(wake) = self.waker.clone() {
+            let busy = crate::away::busy(self);
             self.pool
-                .start_other(&name, crate::agents::launch(&name), wake);
+                .start_other(&name, crate::agents::launch(&name), wake, &busy);
         }
     }
 
@@ -172,6 +179,8 @@ impl Host {
             live: false,
             opening: false,
             queued: None,
+            attach: Default::default(),
+            away: Default::default(),
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
@@ -250,6 +259,11 @@ impl Host {
             crate::choices::let_go_stale(self);
         }
         self.ensure_agent();
+        // A chat left while its turn ran is shown as it is now, the turn still going or done.
+        if crate::away::back(self, id) {
+            crate::prompts::changed(self);
+            return;
+        }
         self.cwd = cwd.to_owned();
         self.fold = RefCell::new(Fold::replay(id));
         crate::handoff::reopen(self, id);
@@ -266,6 +280,7 @@ impl Host {
     pub fn use_agent(&mut self, name: Option<String>) {
         self.new_agent = name;
         self.queued = None;
+        crate::attach::give_back(self);
         // A model picked for the agent left is not this one's.
         self.models.wanted = None;
         self.new_session();
@@ -273,10 +288,12 @@ impl Host {
         crate::choices::let_go_stale(self);
     }
 
-    /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers
-    /// would go nowhere.
+    /// Leaves the chat shown: closes its session in the agent and forgets what it asked, whose answers would go
+    /// nowhere; one whose turn runs goes on away instead (see [`crate::away`]).
     pub(crate) fn leave(&mut self) {
-        if let Some(s) = self.session.clone() {
+        if let Some(s) = self.session.clone()
+            && !crate::away::keep(self)
+        {
             if self.live {
                 self.ask(Ask::Cancel { session: s.clone() });
             }
@@ -288,9 +305,7 @@ impl Host {
         // A message waiting for a session that is no longer wanted goes back to the composer, not into the next
         // chat opened.
         self.give_back();
-        self.pending.clear();
-        self.permissions.clear();
-        self.questions.clear();
+        crate::away::keep_asks(self);
         self.choices.error = None;
     }
 
@@ -353,9 +368,11 @@ impl Host {
                 fold.user(&text, self.now_ms);
                 drop(fold);
                 self.live = true;
+                let images = crate::attach::sending(self);
                 self.ask(Ask::Prompt {
                     session,
                     text: sent,
+                    images,
                 });
             }
             None if !self.opening => {
@@ -411,6 +428,7 @@ impl Host {
             && let Some(text) = self.queued.take()
         {
             crate::prompts::put_back(self, &text);
+            crate::attach::give_back(self);
         }
     }
 
@@ -483,6 +501,7 @@ impl Host {
                     r.status = Some(why.clone());
                     r.gone = true;
                 }
+                crate::away::gone(self, Some(&name), &why);
                 if shown {
                     if self.live {
                         let now = self.now_ms;
@@ -578,6 +597,7 @@ impl Host {
                     r.status = Some(why.clone());
                     r.gone = true;
                 }
+                crate::away::gone(self, None, &why);
                 self.status = Some(why);
                 // An answer on its way is lost with codezal; the card asks again once it is back.
                 self.cards.quota.waiting = false;
@@ -596,6 +616,9 @@ impl Host {
                     &n.update
                 {
                     crate::cards::quota::told(self, &n.session_id, m);
+                }
+                if crate::away::update(self, &n) {
+                    return;
                 }
                 if self.session.as_deref() == Some(n.session_id.as_str()) {
                     self.fold.borrow_mut().apply(&n.update, now);
@@ -673,6 +696,12 @@ impl Host {
             Incoming::Ended { session, how } => {
                 if crate::handoff::ended(self, &session, &how) {
                     self.ask(Ask::List);
+                    return;
+                }
+                if crate::away::running(self, &session) {
+                    crate::away::ended(self, &session, how);
+                    self.ask(Ask::List);
+                    self.cards.quota.stale = true;
                     return;
                 }
                 if self.session.as_deref() == Some(session.as_str()) {
@@ -881,10 +910,11 @@ impl ComposerHost for Host {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         let typed = self.edit.text.trim().to_owned();
-        if typed.is_empty() || self.live {
+        if (typed.is_empty() && self.attach.files.is_empty()) || self.live {
             return;
         }
-        self.send(typed);
+        let labels = crate::attach::take(self);
+        self.send(crate::attach::joined(&typed, labels));
         self.edit = TextEdit::new("");
         self.edit.focused = true;
         tx.instant();
@@ -894,6 +924,26 @@ impl ComposerHost for Host {
             self.ask(Ask::Cancel { session: s });
         }
         tx.instant();
+    }
+    fn composer_attachments(&self) -> &[Attachment] {
+        &self.attach.files
+    }
+    fn composer_remove_attachment(&mut self, identity: &str) {
+        self.attach
+            .files
+            .retain(|a| session_view::images::identity(a) != identity);
+    }
+    fn composer_paste_attachment(&mut self, attachment: Attachment) -> bool {
+        crate::attach::add(self, attachment)
+    }
+    fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool {
+        crate::attach::paste_files(self, files)
+    }
+    fn composer_pick_attachment(&mut self, tx: &mut Tx) {
+        crate::attach::pick(tx);
+    }
+    fn composer_has_extra_payload(&self) -> bool {
+        !self.attach.files.is_empty()
     }
     fn composer_placeholder(&self) -> String {
         if self.on_home() {
