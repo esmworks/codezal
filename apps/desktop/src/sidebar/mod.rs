@@ -239,10 +239,13 @@ fn set_archived(s: &mut Host, ids: &[String], on: bool) {
         {
             mark_archived(v, on);
         }
-        s.ask(Ask::Archive {
-            session: id.clone(),
-            archived: on,
-        });
+        // Another agent keeps no archive; the sidebar's own record is enough.
+        if !s.foreign() {
+            s.ask(Ask::Archive {
+                session: id.clone(),
+                archived: on,
+            });
+        }
     }
     s.sidebar.save();
 }

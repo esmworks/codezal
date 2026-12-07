@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use codezal_client::{AcpClient, Event};
+use codezal_client::{AcpClient, Event, Launch};
 use codezal_protocol::{
     JobsResult, QuestionRequest, QuestionResponse, RequestPermissionRequest,
     RequestPermissionResponse, RpcError, SessionNotification, SessionUpdate, method,
@@ -114,8 +114,8 @@ pub enum Ask {
 
 /// What the agent sent back, in the order it came.
 pub enum Incoming {
-    /// The agent is running and has answered `initialize`.
-    Ready,
+    /// The agent is running and has answered `initialize`, describing itself.
+    Ready(codezal_client::Peer),
     /// The agent could not be started, or its output ended.
     Gone(String),
     Update(SessionNotification),
@@ -204,7 +204,7 @@ pub struct Agent {
 
 impl Agent {
     /// Starts `exe acp` on a runtime of its own; `wake` is called whenever something lands in the inbox.
-    pub fn start(exe: PathBuf, wake: Waker) -> Agent {
+    pub fn start(launch: Result<Launch, String>, wake: Waker) -> Agent {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -216,7 +216,7 @@ impl Agent {
             inbox: inbox.clone(),
             wake,
         };
-        runtime.spawn(run(exe, rx, post));
+        runtime.spawn(run(launch, rx, post));
         Agent {
             asks,
             inbox,
@@ -255,15 +255,48 @@ pub fn log_file() -> PathBuf {
     std::env::temp_dir().join("codezal-desktop-agent.log")
 }
 
-async fn run(exe: PathBuf, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
-    let (client, mut events) = match AcpClient::spawn(&exe, &["acp"], Some(&log_file())).await {
+/// Where `launch`'s stderr goes: another agent writes a log of its own name beside Codezal's.
+fn log_for(launch: &Launch) -> PathBuf {
+    match &launch.name {
+        None => log_file(),
+        Some(name) => std::env::temp_dir().join(format!("codezal-desktop-agent-{name}.log")),
+    }
+}
+
+/// How long another agent has to answer `initialize`: it may fetch itself on its first start.
+const FOREIGN_START: std::time::Duration = std::time::Duration::from_secs(120);
+
+async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
+    let launch = match launch {
+        Ok(l) => l,
+        Err(why) => return post.send(Incoming::Gone(why)),
+    };
+    let log = log_for(&launch);
+    let (client, mut events) = match AcpClient::start(&launch, Some(&log)).await {
         Ok(c) => c,
         Err(e) => return post.send(Incoming::Gone(format!("{e:#}"))),
     };
-    if let Err(e) = client.initialize(true).await {
-        return post.send(Incoming::Gone(e.message));
+    if launch.is_codezal() {
+        if let Err(e) = client.initialize(true).await {
+            return post.send(Incoming::Gone(e.message));
+        }
+    } else {
+        let failed = match tokio::time::timeout(FOREIGN_START, client.initialize(true)).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
+        };
+        if let Some(why) = failed {
+            client.shutdown().await;
+            return post.send(Incoming::Gone(format!(
+                "`{}` did not start as an ACP agent ({why}); its output is in {}",
+                launch.command_line(),
+                log.display()
+            )));
+        }
     }
-    post.send(Incoming::Ready);
+    let peer = client.peer().cloned().unwrap_or_default();
+    post.send(Incoming::Ready(peer));
     // Answers come back here rather than to the inbox: an answer is read after every update the agent sent
     // before it, but those may still wait in `events`, and a turn's end posted ahead of its last chunks would
     // leave them a reply of their own.

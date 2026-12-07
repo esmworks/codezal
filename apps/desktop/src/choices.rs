@@ -38,7 +38,12 @@ impl Choices {
                     .iter()
                     .filter_map(|m| {
                         let id = m["id"].as_str()?.to_owned();
-                        Some((id.clone(), words::mode_name(&id)))
+                        // Codezal's modes have names in the window's language; another agent's keep its own.
+                        let mut name = words::mode_name(&id);
+                        if name == id {
+                            name = m["name"].as_str().unwrap_or(&id).to_owned();
+                        }
+                        Some((id, name))
                     })
                     .collect(),
             });
@@ -388,15 +393,27 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
             "plan" => (&icons::LIST, p.muted),
             _ => (&icons::SHIELD_CHECK, p.muted),
         };
-        items.push(chip(
-            p,
-            "mode",
-            Some(glyph),
-            words::mode_name(&mode.current),
-            tint,
-        ));
+        let name = mode
+            .options
+            .iter()
+            .find(|(id, _)| *id == mode.current)
+            .map_or_else(|| words::mode_name(&mode.current), |(_, n)| n.clone());
+        items.push(chip(p, "mode", Some(glyph), name, tint));
     }
     items.push(spacer().key("room").h(28.0).min_w(0.0));
+    // Another agent does the work by its own rules, which Codezal's modes and guards do not reach: its name says
+    // whose they are.
+    if let Some(peer) = s.peer.as_ref().filter(|p| !p.codezal) {
+        items.push(
+            text(peer.title.clone())
+                .key("composer-agent")
+                .font(crate::settings::view::style(13.0, 400.0))
+                .color(p.muted)
+                .truncate()
+                .max_w(180.0)
+                .min_w(0.0),
+        );
+    }
     if let Some(model) = &c.model {
         let label = if model.current.is_empty() {
             words::no_models().to_owned()
@@ -472,6 +489,23 @@ mod tests {
         let model = c.model.expect("model");
         assert_eq!(short_model(&model), "m1");
         assert_eq!(c.thinking.map(|t| t.options.len()), Some(2));
+    }
+
+    #[test]
+    fn another_agent_s_modes_keep_the_names_it_gives() {
+        let state = json!({
+            "modes": {"currentModeId": "acceptEdits", "availableModes": [
+                {"id": "acceptEdits", "name": "Accept edits"}, {"id": "plan", "name": "Plan it"}, {"id": "bare"}
+            ]}
+        });
+        let mode = Choices::read(&state).mode.expect("mode");
+        assert_eq!(
+            mode.options[0],
+            ("acceptEdits".into(), "Accept edits".into())
+        );
+        // A mode Codezal knows by that id keeps the window's own name for it.
+        assert_eq!(mode.options[1], ("plan".into(), words::mode_name("plan")));
+        assert_eq!(mode.options[2], ("bare".into(), "bare".into()));
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct Host {
     pub edit: TextEdit,
     pub dock: Dock,
     pub agent: Option<Agent>,
+    /// The agent as it described itself once started; `None` until then.
+    pub peer: Option<codezal_client::Peer>,
     /// What the agent is doing when it is not ready: starting, or why it stopped.
     pub status: Option<String>,
     pub cwd: String,
@@ -79,6 +81,12 @@ pub struct Host {
 }
 
 impl Host {
+    /// Whether the agent is another ACP agent rather than Codezal's own: it answers none of the `_codezal/*`
+    /// requests, so what needs them is neither asked nor offered.
+    pub fn foreign(&self) -> bool {
+        self.peer.as_ref().is_some_and(|p| !p.codezal)
+    }
+
     pub fn new(cwd: String) -> Self {
         Host {
             knobs: Knobs::default(),
@@ -87,6 +95,7 @@ impl Host {
             view: ViewState::default(),
             edit: TextEdit::new(""),
             dock: Dock::default(),
+            peer: None,
             agent: None,
             status: Some("Starting codezal…".into()),
             cwd,
@@ -117,6 +126,10 @@ impl Host {
     }
 
     pub fn ask(&self, ask: Ask) {
+        // An agent that keeps no list of sessions would only answer with an error each time the list is read.
+        if matches!(ask, Ask::List) && self.peer.as_ref().is_some_and(|p| !p.list_sessions) {
+            return;
+        }
         if let Some(a) = &self.agent {
             a.ask(ask);
         }
@@ -253,7 +266,8 @@ impl Host {
     fn take(&mut self, m: Incoming) {
         let now = self.now_ms;
         match m {
-            Incoming::Ready => {
+            Incoming::Ready(peer) => {
+                self.peer = Some(peer);
                 self.status = None;
                 self.ask(Ask::List);
             }

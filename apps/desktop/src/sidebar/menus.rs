@@ -31,10 +31,14 @@ pub fn chat(s: &mut Host, id: String, title: String, at: PopupAnchor, tx: &mut T
         } else {
             item("pin", words::pin(), "pin")
         };
-        PopupMenu::new()
-            .item(pin)
-            .item(item("rename", words::rename(), "pencil"))
-            .item(item("archive", words::archive(), "archivebox"))
+        let menu = PopupMenu::new().item(pin);
+        // Titles are given by Codezal's agent; another agent names its sessions itself.
+        let menu = if s.foreign() {
+            menu
+        } else {
+            menu.item(item("rename", words::rename(), "pencil"))
+        };
+        menu.item(item("archive", words::archive(), "archivebox"))
             .separator()
             .item(item("delete", words::delete_chat(), "trash"))
     };

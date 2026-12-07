@@ -46,7 +46,8 @@ pub fn gone(s: &mut Host) {
 
 /// Asks for the open chat's places when they are not known, while nothing is running in it.
 pub fn tick(s: &mut Host) {
-    let Some(session) = s.session.clone() else {
+    // Going back and branching are Codezal's agent's; without places the messages offer neither.
+    let Some(session) = s.session.clone().filter(|_| !s.foreign()) else {
         return;
     };
     let known = s

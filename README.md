@@ -654,7 +654,7 @@ client that says `_meta.codezal.interactive: false` runs unattended and is not a
 
 The terminal UI can drive another ACP agent in place of Codezal's own. Name it in `agents` in
 `~/.codezal/config.json`, with the program to start, its arguments and any variables to set for it, and start the UI
-with `codezal --agent <name>`:
+with `codezal --agent <name>` (the desktop app takes the same `--agent <name>`):
 
 ```json
 {

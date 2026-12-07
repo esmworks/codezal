@@ -279,6 +279,10 @@ fn tail(path: &str) -> Option<(u64, String)> {
 /// Keeps the tab current while it shows: asks for the commands every two seconds, reads the open command's
 /// output when it grew, and the open subagent's work while it runs. True when anything changed.
 pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
+    // Background commands and subagents' work are listed only by Codezal's agent.
+    if s.foreign() {
+        return false;
+    }
     let session = s.session.clone();
     let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
     let b = &mut s.panel.background;

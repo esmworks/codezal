@@ -49,7 +49,8 @@ fn provider(s: &Host) -> Option<Option<String>> {
 /// Asks for a report when the chat's provider is not the one last asked about, or a turn has ended and the last
 /// report is a minute old.
 pub fn tick(s: &mut Host) {
-    if s.on_home() || s.cards.quota.waiting {
+    // Another agent's plan is its own business; only Codezal's agent reports one.
+    if s.on_home() || s.cards.quota.waiting || s.foreign() {
         return;
     }
     let Some(want) = provider(s) else { return };

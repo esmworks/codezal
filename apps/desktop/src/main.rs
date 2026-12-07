@@ -3,7 +3,8 @@
 //!   codezal-desktop [--cwd DIR] [--codezal PATH] [--session ID] [--prompt TEXT] [--theme light|dark] [--lang ID]
 //!
 //! It runs `codezal acp` (from `--codezal`, `CODEZAL_BIN`, beside this program, or on the PATH) and talks to it
-//! over ACP, so it sees what an editor or the terminal UI sees. With `--snap FILE` it draws one frame without a
+//! over ACP, so it sees what an editor or the terminal UI sees. With `--agent NAME` it runs instead the ACP agent
+//! that entry of `agents` in codezal's config file names, and offers only what that agent says it has. With `--snap FILE` it draws one frame without a
 //! window; `--settle` waits first for what `--prompt` or `--session` started, and `--replay FILE` draws recorded
 //! updates (one ACP `session/update` a line) without an agent. The theme follows the system unless `--theme` says,
 //! and the language follows the system's unless `--lang` names one.
@@ -54,6 +55,25 @@ fn codezal() -> PathBuf {
     beside
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("codezal"))
+}
+
+/// The agent to run: Codezal's own, or the entry of `agents` that `--agent` names in codezal's config file. Only
+/// the user's own file is read, since an entry is a program to run.
+fn launch() -> Result<codezal_client::Launch, String> {
+    let Some(name) = arg("--agent") else {
+        return Ok(codezal_client::Launch::codezal(codezal()));
+    };
+    let home = std::env::var_os("CODEZAL_HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codezal")))
+        .ok_or("no home folder to find codezal's config file in")?;
+    let file = home.join("config.json");
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let config: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    codezal_client::Launch::from_config(&config["agents"], &name)
 }
 
 fn init() -> Host {
@@ -116,7 +136,7 @@ fn setup(s: &mut Host, waker: Waker) {
     if arg("--replay").is_some() {
         return;
     }
-    s.agent = Some(Agent::start(codezal(), waker));
+    s.agent = Some(Agent::start(launch(), waker));
     // Opened once the list says which folder it belongs to: the agent runs its tools there.
     s.wanted = arg("--session");
     s.opening |= s.wanted.is_some();

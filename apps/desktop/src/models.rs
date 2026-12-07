@@ -116,9 +116,12 @@ pub fn toggle(s: &mut Host, tx: &mut Tx) {
     st.search.focused = true;
     // The group that holds the model in use, else the recent picks.
     st.group = None;
-    if st.list.is_none() && !st.loading {
-        st.loading = true;
-        st.error = None;
+    if s.foreign() {
+        // Another agent lists its models only in the session's options, by its own names.
+        s.models.list = Some(vec![agent_models(s)]);
+    } else if s.models.list.is_none() && !s.models.loading {
+        s.models.loading = true;
+        s.models.error = None;
         s.ask(Ask::Models);
     }
     light_current(s);
@@ -145,6 +148,30 @@ fn light_current(s: &mut Host) {
         .find(|p| p.models.iter().any(|m| Some(&m.value) == now.as_ref()))
         .or_else(|| list.first())
         .map(|p| p.id.clone());
+}
+
+/// The models the open chat's options offer, under the agent's name.
+fn agent_models(s: &Host) -> Provider {
+    let models = choices::current(s)
+        .and_then(|(_, c)| c.model.as_ref())
+        .map(|m| {
+            m.options
+                .iter()
+                .map(|(value, name)| Model {
+                    value: value.clone(),
+                    id: value.clone(),
+                    name: Some(name.clone()),
+                    window: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Provider {
+        id: "agent".into(),
+        name: s.peer.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        models,
+        error: None,
+    }
 }
 
 /// The answer to [`Ask::Models`].
