@@ -961,35 +961,6 @@ fn legacy_id(p: &FileProvider) -> String {
     p.id.clone().unwrap_or_else(|| "default".into())
 }
 
-/// Provider `id` as a client adds it, at `base_url` with `api`, called with `key` if it needs one: like one of the
-/// config file's `providers`.
-pub(crate) fn added_entry(
-    id: &str,
-    name: &str,
-    api: ApiType,
-    base_url: &str,
-    key: Option<&str>,
-) -> ProviderEntry {
-    let base_url = base_url.trim_end_matches('/').to_string();
-    let keyless = ProviderConfig {
-        id: id.to_string(),
-        api,
-        base_url: base_url.clone(),
-        headers: Default::default(),
-    };
-    ProviderEntry {
-        id: id.to_string(),
-        name: name.to_string(),
-        api,
-        saved: key.map(|k| ProviderConfig::with_key(id, api, &base_url, k)),
-        env: Some(keyless),
-        base_url,
-        api_key_env: None,
-        models: Vec::new(),
-        configured: true,
-    }
-}
-
 /// The providers of the config file (`provider` first, then `providers`), then the known ones it does not name,
 /// each with the keys found for it.
 fn provider_entries(

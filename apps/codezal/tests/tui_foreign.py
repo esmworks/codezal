@@ -184,8 +184,13 @@ try:
     # Started on another agent, Codezal's own is asked for its providers.
     tui.type("/providers\r")
     tui.wait_text("OpenRouter", START)
+    # Adding a provider of one's own goes back to Codezal for it.
+    tui.type("Other")
+    tui.send("\r")
+    tui.wait_text("now on Codezal", START)
+    tui.wait_text("OpenAI compatible")
     tui.send("\x1b")
-    tui.wait(lambda s: s.find("OpenRouter") is None, "/providers closes")
+    tui.wait(lambda s: s.find("OpenAI compatible") is None, "the steps close")
     tui.send("\x04")
     check(tui.exit() == 0, "codezal exits cleanly on the agent picked last")
 finally:

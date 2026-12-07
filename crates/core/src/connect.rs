@@ -149,7 +149,7 @@ async fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         .map(|e| e.id)
         .collect();
     let id = crate::added_providers::new_id(name, &taken);
-    let entry = crate::config::added_entry(&id, name, api, base_url, key);
+    let entry = crate::added_providers::entry(&id, name, api, base_url, key);
     let cfg = entry
         .ready()
         .cloned()
@@ -161,7 +161,7 @@ async fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
                 "key_rejected",
                 match key {
                     Some(_) => "the provider refused this key; check it and try again",
-                    None => "the provider asks for a key; go back and enter one",
+                    None => "the provider asks for a key; enter one",
                 },
             ))
         }
@@ -177,6 +177,12 @@ async fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
     crate::added_providers::add(engine.home(), &id, name, api_type, base_url)
         .map_err(|e| RpcError::internal(format!("cannot keep the provider: {e:#}")))?;
     let mut warning = warning;
+    // A key saved under this id before, for a provider removed by hand since, must not go to this address.
+    if key.is_none() {
+        if let Err(e) = auth::remove(engine.home(), &id) {
+            tracing::warn!("cannot remove an old key of `{id}`: {e}");
+        }
+    }
     if let Some(k) = key {
         if let Err(e) = auth::save(engine.home(), &id, k) {
             tracing::warn!("cannot save the key of `{id}`: {e}");

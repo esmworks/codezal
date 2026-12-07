@@ -172,7 +172,8 @@ read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over 
 
 **Other** in the provider list adds one at an address of your own, OpenAI or Anthropic compatible (a local server,
 a gateway): it asks for its kind of API, its address, a name and its key, which may be left empty for a server that
-needs none. The provider is asked for its models first and kept only when it answers, in `~/.codezal/providers.json`
+needs none. The provider is asked for its models first and kept only when it answers (one that answers but lists none,
+such as some gateways, is kept with a note saying so), in `~/.codezal/providers.json`
 (in the format of `providers` below, without the key), so `config.json` stays as you wrote it; a provider of the
 same id there wins.
 

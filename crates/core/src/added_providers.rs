@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use codezal_providers::{ApiType, ProviderConfig};
 use serde_json::{json, Map, Value};
+
+use crate::config::ProviderEntry;
 
 pub const FILE: &str = "providers.json";
 
@@ -46,6 +49,35 @@ pub fn add(home: &Path, id: &str, name: &str, api_type: &str, base_url: &str) ->
     let text = serde_json::to_string_pretty(&json!({ "providers": all }))?;
     crate::auth::write_private(home, FILE, &text)
         .with_context(|| format!("writing {}", path(home).display()))
+}
+
+/// Provider `id` as a client adds it, at `base_url` with `api`, called with `key` if it needs one: like one of the
+/// config file's `providers`.
+pub(crate) fn entry(
+    id: &str,
+    name: &str,
+    api: ApiType,
+    base_url: &str,
+    key: Option<&str>,
+) -> ProviderEntry {
+    let base_url = base_url.trim_end_matches('/').to_string();
+    let keyless = ProviderConfig {
+        id: id.to_string(),
+        api,
+        base_url: base_url.clone(),
+        headers: Default::default(),
+    };
+    ProviderEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        api,
+        saved: key.map(|k| ProviderConfig::with_key(id, api, &base_url, k)),
+        env: Some(keyless),
+        base_url,
+        api_key_env: None,
+        models: Vec::new(),
+        configured: true,
+    }
 }
 
 /// An id for a provider named `name`: its letters and digits in lower case, joined by `-`, and numbered when one

@@ -423,6 +423,7 @@ impl Engine {
         if let Ok(mut p) = self.providers.write() {
             p.added.retain(|e| e.id != entry.id);
             p.logged_out.remove(&entry.id);
+            p.logged_in.remove(&entry.id);
             p.added.push(entry);
         }
     }
