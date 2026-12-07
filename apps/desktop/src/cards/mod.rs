@@ -3,6 +3,7 @@
 //! message never runs under them, and they leave when the chat would get too narrow.
 
 mod env;
+mod plans;
 pub mod quota;
 
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};

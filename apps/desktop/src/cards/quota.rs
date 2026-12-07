@@ -2,8 +2,9 @@
 //! It is asked for when a chat opens or its model moves to another provider, and again after a turn, at most once
 //! a minute; a provider without a report, a codezal too old to ask, or a failed answer leaves no card.
 //!
-//! Another agent is not asked: one that tells its plan's use, as Claude's does in its usage news when it changes,
-//! has the last it told kept, on disk too, so a chat with it shows the card before its first turn of the day.
+//! Another agent is not asked. What its subscription tells of its plan (see [`super::plans`]), in its usage news
+//! or from the vendor's own program, read as the chat opens and after a turn at most once a minute, is kept on
+//! disk too, so a chat with it shows the card before anything new is told.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -14,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use session_view::palette::Pal;
 
-use super::{State, card, rule, style, title};
+use super::{State, card, plans, rule, style, title};
 use crate::agent::Ask;
 use crate::host::Host;
+use crate::panel::work::Pending;
 use crate::{choices, words};
 
 /// The least time between two reports of the same provider.
@@ -35,6 +37,10 @@ pub struct Quota {
     agents: HashMap<String, Report>,
     /// Where `agents` is kept.
     file: Option<PathBuf>,
+    /// When each other agent's plan was last read from its vendor's program.
+    read: HashMap<String, i64>,
+    /// A read on its way, of the agent named.
+    reading: Option<(String, Pending<Option<Vec<Window>>>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,12 +51,15 @@ struct Report {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Window {
-    id: String,
-    percent: f64,
+pub struct Window {
+    pub id: String,
+    /// The window's name when the plan has several of the same length, such as one for each group of models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub percent: f64,
     /// Milliseconds since the epoch.
-    resets_at: Option<i64>,
-    exceeded: bool,
+    pub resets_at: Option<i64>,
+    pub exceeded: bool,
 }
 
 impl Report {
@@ -91,10 +100,14 @@ pub fn told(s: &mut Host, session: &str, meta: &Value) {
     let Some(agent) = s.pool.sessions.get(session).cloned() else {
         return;
     };
-    let Some(windows) = claude_windows(&meta["_claude/rateLimit"]) else {
-        return;
-    };
-    let q = &mut s.cards.quota;
+    if let Some(windows) = plans::claude(&meta["_claude/rateLimit"]) {
+        // The news may tell of one window only, so the others stay as last told.
+        keep(&mut s.cards.quota, agent, windows, false);
+    }
+}
+
+/// Keeps `windows` of agent `agent`'s plan: in place of all it had when `whole`, else of those of the same names.
+fn keep(q: &mut Quota, agent: String, windows: Vec<Window>, whole: bool) {
     let name = codezal_client::Subscription::named(&agent)
         .map_or_else(|| agent.clone(), |s| s.title.to_owned());
     let report = q.agents.entry(agent).or_insert_with(|| Report {
@@ -102,42 +115,67 @@ pub fn told(s: &mut Host, session: &str, meta: &Value) {
         windows: Vec::new(),
     });
     let before = report.windows.clone();
+    if whole {
+        report.windows.clear();
+    }
     for w in windows {
-        match report.windows.iter_mut().find(|o| o.id == w.id) {
+        match report
+            .windows
+            .iter_mut()
+            .find(|o| o.id == w.id && o.label == w.label)
+        {
             Some(o) => *o = w,
             None => report.windows.push(w),
         }
     }
     // The shorter window first, as Codezal's own providers have them.
-    report.windows.sort_by_key(|w| w.id != "fiveHour");
+    report.windows.sort_by_key(|w| match w.id.as_str() {
+        "fiveHour" => 0,
+        "weekly" => 1,
+        _ => 2,
+    });
     if report.windows != before {
         q.save();
     }
 }
 
-/// The windows in Claude's rate limit news: each of `unifiedWindows`, or, from a version without them, the one
-/// the news is of. Its use is a share of one.
-fn claude_windows(info: &Value) -> Option<Vec<Window>> {
-    let window = |kind: &str, w: &Value| {
-        let id = match kind {
-            "five_hour" => "fiveHour",
-            "seven_day" => "weekly",
-            _ => return None,
+/// Reads the plan of the chat's agent from its vendor's program, for a subscription whose agent does not tell it:
+/// when the chat opens, and after a turn at most once a minute.
+fn read_agent(s: &mut Host) {
+    if let Some(got) = arrived_read(&mut s.cards.quota) {
+        let (agent, windows) = got;
+        if let Some(windows) = windows {
+            keep(&mut s.cards.quota, agent, windows, true);
+        }
+    }
+    let Some(agent) = s.chat_agent.clone() else {
+        return;
+    };
+    let Some(read) = plans::reader(&agent) else {
+        return;
+    };
+    let q = &s.cards.quota;
+    let due = q.reading.is_none()
+        && match q.read.get(&agent) {
+            None => true,
+            Some(at) => q.stale && s.now_ms - at >= EVERY_MS,
         };
-        Some(Window {
-            id: id.to_owned(),
-            percent: (w["utilization"].as_f64()? * 100.0).clamp(0.0, 100.0),
-            resets_at: w["resetsAt"].as_i64().map(|s| s * 1000),
-            exceeded: w["status"].as_str() == Some("rejected"),
-        })
-    };
-    let windows: Vec<Window> = match info["unifiedWindows"].as_object() {
-        Some(all) => all.iter().filter_map(|(k, w)| window(k, w)).collect(),
-        None => window(info["rateLimitType"].as_str()?, info)
-            .into_iter()
-            .collect(),
-    };
-    (!windows.is_empty()).then_some(windows)
+    // The config file may run another program under the subscription's name, which is not the vendor's.
+    if !due || crate::agents::configured(&agent) {
+        return;
+    }
+    let q = &mut s.cards.quota;
+    q.read.insert(agent.clone(), s.now_ms);
+    q.stale = false;
+    q.reading = Some((agent, Pending::spawn(s.waker.as_ref(), read)));
+}
+
+fn arrived_read(q: &mut Quota) -> Option<(String, Option<Vec<Window>>)> {
+    let (agent, pending) = q.reading.as_ref()?;
+    let windows = pending.take()?;
+    let agent = agent.clone();
+    q.reading = None;
+    Some((agent, windows))
 }
 
 /// The provider of the open chat's model; `None` for the one in use when the model does not name it, which codezal
@@ -151,8 +189,10 @@ fn provider(s: &Host) -> Option<Option<String>> {
 /// Asks for a report when the chat's provider is not the one last asked about, or a turn has ended and the last
 /// report is a minute old.
 pub fn tick(s: &mut Host) {
-    // Another agent's plan is its own business; only Codezal's agent reports one.
-    if s.on_home() || s.cards.quota.waiting || s.foreign() {
+    if s.foreign() {
+        return read_agent(s);
+    }
+    if s.on_home() || s.cards.quota.waiting {
         return;
     }
     let Some(want) = provider(s) else { return };
@@ -188,6 +228,7 @@ fn read(v: &Value) -> Option<Report> {
         .filter_map(|w| {
             Some(Window {
                 id: w["id"].as_str()?.to_owned(),
+                label: None,
                 percent: w["percent"].as_f64()?.clamp(0.0, 100.0),
                 resets_at: w["resetsAt"].as_i64(),
                 exceeded: w["exceeded"].as_bool().unwrap_or(false),
@@ -234,7 +275,7 @@ pub fn view(s: &Host, p: &Pal) -> Option<El> {
             {
                 list = list.child(
                     text(words::quota_full(
-                        window_name(&w.id),
+                        &window_name(w),
                         &at.format("%d.%m %H:%M").to_string(),
                     ))
                     .font(style(13.0, 400.0))
@@ -258,12 +299,16 @@ pub fn view(s: &Host, p: &Pal) -> Option<El> {
     ))
 }
 
-fn window_name(id: &str) -> &'static str {
-    match id {
+fn window_name(w: &Window) -> String {
+    if let Some(label) = &w.label {
+        return label.clone();
+    }
+    match w.id.as_str() {
         "fiveHour" => words::five_hours(),
         "weekly" => words::week(),
         _ => words::month(),
     }
+    .to_owned()
 }
 
 /// A window: its name, a bar filled to its share, and the share.
@@ -291,7 +336,7 @@ fn line(p: &Pal, w: &Window) -> El {
         .gap(10.0)
         .center_y()
         .child(
-            text(window_name(&w.id).to_owned())
+            text(window_name(w))
                 .font(style(14.0, 400.0))
                 .color(p.muted)
                 .truncate()
@@ -329,43 +374,20 @@ mod tests {
     }
 
     #[test]
-    fn claude_tells_its_windows_as_shares_of_one_and_in_seconds() {
-        let w = claude_windows(&json!({
-            "status": "allowed", "resetsAt": 1_796_672_400, "rateLimitType": "five_hour",
-            "unifiedWindows": {
-                "five_hour": {"utilization": 0, "resetsAt": 1_796_672_400, "status": "allowed"},
-                "seven_day": {"utilization": 0.56, "resetsAt": 1_796_810_400, "status": "rejected"},
-                "overage": {"utilization": 0.1, "resetsAt": 1, "status": "allowed"},
-            }
-        }))
-        .unwrap();
-        assert_eq!(w.len(), 2);
-        let week = w.iter().find(|w| w.id == "weekly").unwrap();
-        assert!((week.percent - 56.0).abs() < 1e-9);
-        assert_eq!(week.resets_at, Some(1_796_810_400_000));
-        assert!(week.exceeded);
-        // A version without the windows tells the one its news is of.
-        let w = claude_windows(
-            &json!({"rateLimitType": "seven_day", "utilization": 0.2, "resetsAt": 5}),
-        )
-        .unwrap();
-        assert_eq!(w[0].id, "weekly");
-        assert!(claude_windows(&json!({"status": "allowed"})).is_none());
-    }
-
-    #[test]
     fn a_window_that_started_again_is_shown_unused() {
         let r = Report {
             name: "Claude".into(),
             windows: vec![
                 Window {
                     id: "fiveHour".into(),
+                    label: None,
                     percent: 90.0,
                     resets_at: Some(1_000),
                     exceeded: true,
                 },
                 Window {
                     id: "weekly".into(),
+                    label: None,
                     percent: 40.0,
                     resets_at: Some(9_000),
                     exceeded: false,

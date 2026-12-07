@@ -41,6 +41,12 @@ fn config() -> Result<Value, String> {
     Ok(config["agents"].clone())
 }
 
+/// Whether the config file has an entry of its own named `name`, which runs in place of the subscription of that
+/// name; an unreadable file is taken to have one.
+pub fn configured(name: &str) -> bool {
+    config().map_or(true, |agents| agents.get(name).is_some())
+}
+
 /// Starts agent `name`: the config file's entry of that name, else the subscription of that name.
 pub fn launch(name: &str) -> Result<Launch, String> {
     Launch::named(&config()?, name)
