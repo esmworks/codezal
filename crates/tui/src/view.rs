@@ -498,6 +498,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         level => format!("thinking {level}"),
     };
     let right: Vec<&str> = [
+        app.agent_label().unwrap_or_default(),
         crate::app::model_label(&app.model),
         thinking.as_str(),
         app.mode.as_str(),

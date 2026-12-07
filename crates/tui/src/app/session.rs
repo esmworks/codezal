@@ -138,7 +138,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.error(format!("cannot start a session: {}", error_text(&e)));
+                self.error(format!("cannot start a session: {}", self.failure_text(&e)));
                 false
             }
         }
@@ -445,7 +445,14 @@ impl App {
     /// The message as the agent gets it: what the user's own commands printed since the last one, the text, and
     /// its pictures.
     pub(super) fn prompt(&mut self, text: String) -> Vec<ContentBlock> {
-        let pictures = self.composer.images.blocks(&text);
+        let mut pictures = self.composer.images.blocks(&text);
+        if !self.peer.images && !pictures.is_empty() {
+            pictures.clear();
+            self.info(format!(
+                "{} takes no pictures; the message is sent without them",
+                self.peer.title
+            ));
+        }
         std::mem::take(&mut self.shell_context)
             .into_iter()
             .map(ContentBlock::text)
@@ -458,6 +465,15 @@ impl App {
         let Some(sid) = self.session.clone() else {
             return;
         };
+        if !self.peer.steering {
+            // Kept for when the turn ends, as Tab does, rather than sent to be refused.
+            self.queued.push(text);
+            self.info(format!(
+                "{} takes no messages during a turn; it is sent when the turn ends",
+                self.peer.title
+            ));
+            return;
+        }
         let at = self.entries.len();
         self.time_turn(at);
         self.entries.push(Entry::User(text.clone()));

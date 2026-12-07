@@ -72,7 +72,8 @@ impl App {
 
     /// Asks the agent for the session's background commands, unless a list is on its way.
     pub(super) fn fetch_jobs(&mut self) {
-        let Some(session) = self.session.clone() else {
+        // Only Codezal's agent runs commands in the background for the TUI to list.
+        let Some(session) = self.session.clone().filter(|_| self.peer.codezal) else {
             return;
         };
         if self.jobs_asked {

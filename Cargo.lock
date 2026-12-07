@@ -340,6 +340,7 @@ name = "codezal-client"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "codezal-exec",
  "codezal-protocol",
  "libc",
  "serde_json",

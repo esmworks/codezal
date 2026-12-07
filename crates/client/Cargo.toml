@@ -1,6 +1,6 @@
 [package]
 name = "codezal-client"
-description = "ACP client that runs `codezal acp` as a child process, used by the terminal UI and `codezal exec`"
+description = "ACP client that runs `codezal acp`, or another ACP agent, as a child process; used by the terminal UI, the desktop app and `codezal exec`"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 codezal-protocol.workspace = true
+codezal-exec.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

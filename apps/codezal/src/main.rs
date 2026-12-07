@@ -32,6 +32,10 @@ struct Cli {
     /// Open a stored session in the terminal UI instead of starting a new one.
     #[arg(long, value_name = "SESSION_ID")]
     resume: Option<String>,
+    /// Drive another ACP agent in the terminal UI: an entry of `agents` in the config file. Its own program does
+    /// the work, so codezal's modes, guards and rewinding do not apply.
+    #[arg(long, value_name = "NAME")]
+    agent: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -233,11 +237,19 @@ fn main() -> Result<()> {
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
                 let config = codezal_core::Config::load(&home)?;
                 let cwd = std::env::current_dir()?;
-                ask_about_project_mcp(&home, &cwd)?;
+                let agent = match &cli.agent {
+                    None => codezal_client::Launch::codezal(std::env::current_exe()?),
+                    Some(name) => codezal_client::Launch::from_config(&config.agents, name)
+                        .map_err(anyhow::Error::msg)?,
+                };
+                // Another agent starts its own MCP servers; the project's `.mcp.json` is Codezal's to ask about.
+                if agent.is_codezal() {
+                    ask_about_project_mcp(&home, &cwd)?;
+                }
                 codezal_tui::run(codezal_tui::Options {
-                    exe: std::env::current_exe()?,
+                    log: codezal_tui::agent_log(&home, &agent),
+                    agent,
                     cwd,
-                    log: codezal_tui::default_log(&home),
                     model: cli.model,
                     resume: cli.resume,
                     newer: config.check_for_updates.then(|| {

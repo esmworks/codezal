@@ -1,13 +1,20 @@
 //! An ACP client over a child process's stdin and stdout.
 //!
 //! The terminal UI and `codezal exec` reach the agent only through ACP, the same way an editor does, so the
-//! agent has one interface and the UI cannot depend on its internals.
+//! agent has one interface and the UI cannot depend on its internals. The same client drives another ACP agent
+//! named in the config file ([`Launch`]); what that agent offers is read from its `initialize` answer ([`Peer`]).
+
+mod launch;
+mod peer;
+
+pub use launch::{names as agent_names, Launch};
+pub use peer::{AuthMethod, Peer};
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use codezal_protocol::{
@@ -50,6 +57,11 @@ pub struct AcpClient {
     next_id: AtomicI64,
     pending: Pending,
     child: tokio::sync::Mutex<Option<Child>>,
+    /// Set by [`AcpClient::initialize`].
+    peer: OnceLock<Peer>,
+    /// Whether a stop goes to the agent's whole process group: another agent may run its work in programs of its
+    /// own, which a signal to it alone would leave running. Codezal's agent stops its commands itself.
+    stop_group: bool,
 }
 
 #[cfg(windows)]
@@ -60,6 +72,20 @@ impl AcpClient {
     pub async fn spawn(
         exe: &Path,
         args: &[&str],
+        stderr_log: Option<&Path>,
+    ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
+        let launch = Launch {
+            program: exe.to_path_buf(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+            name: None,
+        };
+        Self::start(&launch, stderr_log).await
+    }
+
+    /// Starts the agent `launch` describes, with stderr going to `stderr_log` (or nowhere).
+    pub async fn start(
+        launch: &Launch,
         stderr_log: Option<&Path>,
     ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
         let stderr = match stderr_log {
@@ -74,8 +100,16 @@ impl AcpClient {
             }
             None => Stdio::null(),
         };
-        let mut cmd = Command::new(exe);
-        cmd.args(args)
+        let exe = &launch.program;
+        // A bare name is looked up as the shell would, including the `.cmd` scripts package managers install on
+        // Windows.
+        let program = match exe.to_str() {
+            Some(name) if !launch.is_codezal() => codezal_exec::program(name, &launch.env),
+            _ => exe.clone(),
+        };
+        let mut cmd = Command::new(&program);
+        cmd.args(&launch.args)
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -112,6 +146,8 @@ impl AcpClient {
             next_id: AtomicI64::new(1),
             pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             child: tokio::sync::Mutex::new(Some(child)),
+            peer: OnceLock::new(),
+            stop_group: !launch.is_codezal(),
         });
         let pending = client.pending.clone();
         let out = client.out.clone();
@@ -201,6 +237,17 @@ impl AcpClient {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if let Some(peer) = self.peer.get().filter(|p| !p.codezal) {
+            if Peer::codezal_only(method) {
+                return Err(RpcError::new(
+                    -32601,
+                    format!(
+                        "{} does not offer this; it is part of Codezal's own agent",
+                        peer.title
+                    ),
+                ));
+            }
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match self.pending.lock() {
@@ -238,6 +285,17 @@ impl AcpClient {
     /// questions whole, and starts a turn when an idle session has news; one that is not (`codezal exec`) says so,
     /// and the model is told to decide itself.
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
+        let answer = self.ask_initialize(interactive).await?;
+        let _ = self.peer.set(Peer::from_initialize(&answer));
+        Ok(answer)
+    }
+
+    /// The agent as it described itself, once [`AcpClient::initialize`] has been answered.
+    pub fn peer(&self) -> Option<&Peer> {
+        self.peer.get()
+    }
+
+    async fn ask_initialize(&self, interactive: bool) -> Result<Value, RpcError> {
         let codezal = if interactive {
             json!({"question": true, "wake": true})
         } else {
@@ -268,9 +326,15 @@ impl AcpClient {
         if let Some(mut child) = self.child.lock().await.take() {
             #[cfg(unix)]
             if let Some(pid) = child.id() {
-                // SAFETY: plain kill on our own child's pid.
+                // The child leads its own process group (see `start`), so `-pid` is that group.
+                let target = if self.stop_group {
+                    -(pid as i32)
+                } else {
+                    pid as i32
+                };
+                // SAFETY: plain kill on our own child's pid or the group it leads.
                 unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
+                    libc::kill(target, libc::SIGTERM);
                 }
             }
             #[cfg(not(unix))]

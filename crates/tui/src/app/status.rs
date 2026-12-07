@@ -178,7 +178,7 @@ impl App {
     /// one that fails it or one that does not answer within [`STATUS_WAIT`] leaves them as the session's opening
     /// said, so `/status` always shows.
     pub(super) fn show_status(&mut self) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.session.clone().filter(|_| self.peer.codezal) else {
             self.show_status_now();
             return;
         };

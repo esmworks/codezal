@@ -272,7 +272,15 @@ impl App {
             return Vec::new();
         }
         if !self.composer.input.contains('\n') {
-            let commands = crate::slash::matches(&self.composer.input, &self.commands);
+            let hidden = foreign::hidden(&self.peer);
+            let commands: Vec<_> = crate::slash::matches(&self.composer.input, &self.commands)
+                .into_iter()
+                // A built-in the agent cannot carry out; the agent's own command of that name stays.
+                .filter(|i| {
+                    !hidden.contains(&i.name.as_str())
+                        || self.commands.iter().any(|c| c.name == i.name)
+                })
+                .collect();
             if !commands.is_empty() {
                 return commands;
             }

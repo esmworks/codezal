@@ -141,6 +141,24 @@ impl App {
         };
         let mut screen = Screen::new(Kind::Model, title);
         screen.provider = provider.clone();
+        if !self.peer.codezal {
+            // Another agent lists its models only in the session's options, by its own names.
+            let rows: Vec<Row> = self
+                .models
+                .iter()
+                .map(|(value, name)| Row {
+                    current: *value == self.model,
+                    title: name.clone(),
+                    group: String::new(),
+                    detail: String::new(),
+                    deletable: false,
+                    id: value.clone(),
+                })
+                .collect();
+            screen.set_rows(rows);
+            self.picker.push(screen);
+            return;
+        }
         let mut known = self.models.clone();
         if !self.model.is_empty() && !known.iter().any(|(v, _)| *v == self.model) {
             known.insert(

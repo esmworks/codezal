@@ -641,6 +641,7 @@ name = "codezal-client"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "codezal-exec",
  "codezal-protocol",
  "libc",
  "serde_json",
@@ -675,6 +676,18 @@ dependencies = [
  "session-view",
  "tokio",
  "vt100",
+]
+
+[[package]]
+name = "codezal-exec"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

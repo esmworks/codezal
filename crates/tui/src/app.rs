@@ -27,6 +27,8 @@ use crate::view::Target;
 
 /// Shortest time between two frames: about 60 a second.
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+/// How long another agent has to answer `initialize`.
+const FOREIGN_START: Duration = Duration::from_secs(120);
 use crate::Options;
 
 mod background;
@@ -34,6 +36,7 @@ mod commands;
 mod composer;
 mod entries;
 mod events;
+mod foreign;
 mod input;
 mod layers;
 pub(crate) mod permission;
@@ -178,6 +181,8 @@ struct Previous {
 }
 
 pub struct App {
+    /// The agent as it described itself when it started: what it offers decides what the TUI shows.
+    pub(crate) peer: codezal_client::Peer,
     pub client: Arc<AcpClient>,
     /// Commands the agent offers (`/skill:<name>`, `/mcp:<server>:<prompt>`), with their descriptions. Each
     /// session the agent opens announces its own, which replace these.
@@ -322,11 +327,30 @@ pub async fn run(opts: Options) -> Result<()> {
     let (notices, notify) = settings(&opts.tui);
     crate::highlight::warm();
     let started = async {
-        let (client, events) = AcpClient::spawn(&opts.exe, &["acp"], Some(&opts.log)).await?;
-        client
-            .initialize(true)
-            .await
-            .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+        let (client, events) = AcpClient::start(&opts.agent, Some(&opts.log)).await?;
+        if opts.agent.is_codezal() {
+            client
+                .initialize(true)
+                .await
+                .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+        } else {
+            // Another agent may fetch itself or sign in on its first start, but one that never answers would
+            // leave the terminal waiting with nothing on screen.
+            let answered = tokio::time::timeout(FOREIGN_START, client.initialize(true)).await;
+            let failed = match answered {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
+            };
+            if let Some(why) = failed {
+                client.shutdown().await;
+                anyhow::bail!(
+                    "`{}` did not start as an ACP agent ({why}); its output is in {}",
+                    opts.agent.command_line(),
+                    opts.log.display()
+                );
+            }
+        }
         anyhow::Ok((client, events))
     };
     let (client, mut events) = match started.await {
@@ -340,7 +364,9 @@ pub async fn run(opts: Options) -> Result<()> {
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
     let history = crate::history::History::load(opts.home.join("prompt-history.jsonl"));
     let images = crate::images::Images::after(history.entries().iter().map(String::as_str));
+    let peer = client.peer().cloned().unwrap_or_default();
     let mut app = App {
+        peer,
         client: client.clone(),
         cwd: opts.cwd.display().to_string(),
         session: None,
@@ -811,7 +837,7 @@ impl App {
                         Some("cancelled") => self.info("stopped"),
                         Some(other) => self.info(format!("the turn stopped: {other}")),
                     },
-                    Err(e) => self.error(error_text(&e)),
+                    Err(e) => self.error(self.failure_text(&e)),
                 }
                 self.after_turn(stopped);
                 // A plan proposed and nothing sent after it: ask whether to carry it out.

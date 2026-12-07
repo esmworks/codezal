@@ -94,9 +94,10 @@ pub(super) fn key_rows(keys: &Keymap) -> Vec<(String, &'static str)> {
 
 /// What `/help` shows: the keys, then the TUI's commands and the agent's, each section in two aligned columns so
 /// a name and its description are not read as one run of words.
-pub fn help_text(agent: &[crate::slash::AgentCommand], keys: &Keymap) -> String {
+pub fn help_text(agent: &[crate::slash::AgentCommand], hidden: &[&str], keys: &Keymap) -> String {
     let commands: Vec<(String, &str)> = crate::slash::BUILT_IN
         .iter()
+        .filter(|(name, _, _)| !hidden.contains(name))
         .map(|(name, args, description)| {
             let name = match args {
                 Some(args) => format!("/{name} {args}"),
@@ -152,6 +153,10 @@ impl App {
             }
             return;
         }
+        if let Some(why) = self.not_offered(cmd) {
+            self.info(why);
+            return;
+        }
         if self.busy()
             && !matches!(
                 cmd,
@@ -173,6 +178,7 @@ impl App {
         match cmd {
             "/help" => self.entries.push(Entry::Help(help_text(
                 &self.commands,
+                &foreign::hidden(&self.peer),
                 crate::keys::current(),
             ))),
             "/quit" | "/exit" => self.quit = true,
@@ -258,7 +264,7 @@ mod tests {
         )];
         let keys = Keymap::default();
         let rows = key_rows(&keys);
-        let text = help_text(&agent, &keys);
+        let text = help_text(&agent, &[], &keys);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "keys");
         let commands = lines.iter().position(|l| *l == "commands").unwrap();
@@ -298,13 +304,21 @@ mod tests {
             &mut problems,
         );
         assert!(problems.is_empty(), "{problems:?}");
-        let text = help_text(&[], &keys);
+        let text = help_text(&[], &[], &keys);
         assert!(text.contains("  Ctrl+F "), "{text}");
         assert!(!text.contains("Ctrl+R"), "{text}");
         assert!(text.contains("  Ctrl+X Ctrl+X "), "{text}");
         assert!(text.contains("  F2 "), "{text}");
         // An action without a key is not listed.
-        assert!(!help_text(&[], &Keymap::default()).contains("as /sessions"));
+        assert!(!help_text(&[], &[], &Keymap::default()).contains("as /sessions"));
+        // A command the agent cannot carry out is not listed among the commands.
+        let commands = |hidden: &[&str]| {
+            let text = help_text(&[], hidden, &Keymap::default());
+            let at = text.find("\ncommands\n").unwrap();
+            text[at..].to_string()
+        };
+        assert!(commands(&[]).contains("\n  /rewind "));
+        assert!(!commands(&["rewind"]).contains("\n  /rewind "));
         assert_eq!(
             start_line(&Keymap::default()),
             "Enter send · Ctrl+J new line · Esc stop · /help keys and commands"

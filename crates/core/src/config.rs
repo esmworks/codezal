@@ -76,6 +76,10 @@ pub struct Config {
     /// The terminal UI's own settings (its colours and keys), an object or `Null`. Kept as written: the UI reads
     /// it and says what it cannot use, so the agent need not know its settings.
     pub tui: Value,
+    /// Other ACP agents a front end can start in place of Codezal's own (`codezal --agent <name>`), an object or
+    /// `Null`, read by the front ends. Only the user's own file names them: a repository's settings cannot, since
+    /// an entry is a program to run.
+    pub agents: Value,
 }
 
 /// When the history is summarised to free context, and how much of it is kept as it is.
@@ -225,6 +229,20 @@ fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()
 /// The `thinking` levels: the effort levels Anthropic models take; OpenAI's APIs get the nearest they know.
 pub const THINKING_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// A setting kept as written for the front ends to read, when it is an object; anything else is left out and said.
+fn front_end_object(key: &str, v: Option<Value>, problems: &mut Vec<String>) -> Value {
+    match v {
+        None | Some(Value::Null) => Value::Null,
+        Some(v @ Value::Object(_)) => v,
+        Some(other) => {
+            problems.push(format!(
+                "`{key}` in the config file was left out: it is {other}, not an object"
+            ));
+            Value::Null
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileConfig {
@@ -265,6 +283,8 @@ pub(crate) struct FileConfig {
     hooks: Option<Value>,
     /// The terminal UI's settings, read by the UI.
     tui: Option<Value>,
+    /// Other ACP agents, read by the front ends.
+    agents: Option<Value>,
     /// What was left out while the file was put together with others, such as `mcp.json`.
     #[serde(skip)]
     problems: Vec<String>,
@@ -742,21 +762,14 @@ impl Config {
                 crate::hooks::Hooks::read(v, "`hooks` in the config file", &mut config_problems)
             }
         };
-        let tui = match file.tui {
-            None | Some(Value::Null) => Value::Null,
-            Some(v @ Value::Object(_)) => v,
-            Some(other) => {
-                config_problems.push(format!(
-                    "`tui` in the config file was left out: it is {other}, not an object"
-                ));
-                Value::Null
-            }
-        };
+        let tui = front_end_object("tui", file.tui, &mut config_problems);
+        let agents = front_end_object("agents", file.agents, &mut config_problems);
         for p in &config_problems {
             tracing::warn!("{p}");
         }
         Ok(Config {
             tui,
+            agents,
             permissions,
             projects,
             hooks,
@@ -1089,6 +1102,24 @@ mod tests {
         let c = read(r#"{"tui":"dark"}"#);
         assert_eq!(c.tui, Value::Null);
         assert_eq!(c.config_problems.len(), 1, "{:?}", c.config_problems);
+    }
+
+    #[test]
+    fn other_agents_come_from_the_user_s_file_only() {
+        let file: FileConfig =
+            serde_json::from_str(r#"{"agents":{"claude":{"command":"claude-agent-acp"}}}"#)
+                .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        assert_eq!(c.agents["claude"]["command"], "claude-agent-acp");
+        // A repository's settings name no programs to run: the key is said to be left out.
+        let project: FileProjectSettings =
+            serde_json::from_str(r#"{"agents":{"x":{"command":"rm"}}}"#).unwrap();
+        let mut problems = Vec::new();
+        project.read("repo", false, &mut problems);
+        assert!(
+            problems.iter().any(|p| p.contains("agents")),
+            "{problems:?}"
+        );
     }
 
     #[test]

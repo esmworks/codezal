@@ -85,6 +85,7 @@ export ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY, or OPENROUTER_API_KEY
 codezal                               # terminal UI in the current folder
 codezal exec "add a test for parse()" # one prompt; the answer on stdout, progress on stderr
 codezal acp                           # ACP on stdin/stdout, for editors and other clients
+codezal --agent <name>                # terminal UI on another ACP agent (see "Driving another ACP agent")
 ```
 
 `codezal exec` is for scripts and CI too. `--json` prints every event of the turn as a line of JSON on stdout
@@ -648,6 +649,32 @@ with `question`, an optional `header`, `options` of `{label, description?}` and 
 answers that request with an error, is asked each question with `session/request_permission`: one `allow_once`
 option per choice and a `reject_once` one to skip it, so only one choice and no typed answer can be given there. A
 client that says `_meta.codezal.interactive: false` runs unattended and is not asked at all.
+
+### Driving another ACP agent
+
+The terminal UI can drive another ACP agent in place of Codezal's own. Name it in `agents` in
+`~/.codezal/config.json`, with the program to start, its arguments and any variables to set for it, and start the UI
+with `codezal --agent <name>`:
+
+```json
+{
+  "agents": {
+    "example": { "command": "example-agent-acp", "args": ["--stdio"], "env": { "EXAMPLE_LOG": "1" } }
+  }
+}
+```
+
+Only your own config file can name an agent; a repository's `.codezal/config.json` cannot, since an entry is a
+program to run. The agent's stderr goes to `~/.codezal/logs/agent-<name>.log`.
+
+That agent does the work with its own tools, settings and account, so Codezal's modes, guards, rewinding, background
+commands and providers do not apply, and the status line shows the agent's name. The UI offers what the agent said it
+has in `initialize`: the commands only Codezal's agent carries out (`/rewind`, `/redo`, `/branch`, `/branches`,
+`/rename`, `/jobs`, `/agents`, `/providers`) are left out, and so are `/sessions` and `/resume` when it cannot list
+or open stored sessions. `/model` lists the models from the session's options. A message sent during a turn waits
+for the turn's end unless the agent takes `_session/steering`, and pictures are left out of messages when it takes
+none. Codezal never signs in on the agent's behalf: when the agent asks to be signed in (error `-32000`), the UI
+shows the ways the agent lists, to be done in the agent's own program, under that program's terms.
 
 ## Development
 

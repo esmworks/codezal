@@ -36,8 +36,8 @@ use std::sync::Arc;
 use anyhow::Result;
 
 pub struct Options {
-    /// The codezal executable, started as `<exe> acp`.
-    pub exe: PathBuf,
+    /// The agent to start: `codezal acp`, or another ACP agent the config file names.
+    pub agent: codezal_client::Launch,
     pub cwd: PathBuf,
     /// Where the agent's stderr goes.
     pub log: PathBuf,
@@ -81,4 +81,13 @@ pub async fn run(opts: Options) -> Result<()> {
 
 pub fn default_log(home: &Path) -> PathBuf {
     home.join("logs").join("agent.log")
+}
+
+/// Where `agent`'s stderr goes: Codezal's agent writes [`default_log`], another agent a log of its own name, so the
+/// two do not overwrite each other.
+pub fn agent_log(home: &Path, agent: &codezal_client::Launch) -> PathBuf {
+    match &agent.name {
+        None => default_log(home),
+        Some(name) => home.join("logs").join(format!("agent-{name}.log")),
+    }
 }
