@@ -50,6 +50,18 @@ pub struct Fold {
     pub earlier: usize,
     /// Moves whenever the transcript may have changed, so what reads it again only then (find in the chat) knows.
     pub version: u64,
+    /// The run under way: from the person's message that started it until the agent is done, however many
+    /// messages were sent into it meanwhile.
+    run: Option<Run>,
+    /// The files each finished run changed, by the id of the message that started it, as the timeline's list of
+    /// changed files under a run reads them.
+    pub diffs: HashMap<String, Vec<Value>>,
+}
+
+struct Run {
+    from: String,
+    /// Each file changed: its text before the run's first change to it, and after its last.
+    files: Vec<(String, Option<String>, String)>,
 }
 
 /// Versions are drawn from one count, so a chat opened again never repeats a number its earlier fold had.
@@ -77,6 +89,8 @@ impl Fold {
             cursors: Default::default(),
             earlier: 0,
             version: next_version(),
+            run: None,
+            diffs: HashMap::new(),
         }
     }
 
@@ -136,6 +150,9 @@ impl Fold {
         };
         self.transcript.messages.remove(at);
         set_user_files(id, Vec::new());
+        if self.run.as_ref().is_some_and(|r| r.from == id) {
+            self.run = None;
+        }
         // The reply the agent's output goes to keeps its place.
         self.open = match self.open {
             Some(o) if o > at => Some(o - 1),
@@ -148,7 +165,17 @@ impl Fold {
     fn said(&mut self, text: &str, theirs: Option<&str>, now: i64) -> String {
         self.touch();
         self.close(now);
+        // A replayed history says nothing of when its runs ended: each message the person sent starts one.
+        if self.replaying {
+            self.finish_run();
+        }
         let id = self.id("u");
+        if self.run.is_none() {
+            self.run = Some(Run {
+                from: id.clone(),
+                files: Vec::new(),
+            });
+        }
         self.cursors.said(&id, theirs, text);
         if !self.replaying {
             set_user_created(&id, now);
@@ -202,6 +229,60 @@ impl Fold {
             }));
         }
         self.close(now);
+        self.finish_run();
+    }
+
+    /// The run is over: what it changed is kept for the list under it, and the timeline is told where it ended.
+    fn finish_run(&mut self) {
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        if !run.files.is_empty() {
+            let files = run
+                .files
+                .iter()
+                .map(|(path, old, new)| changed_file(path, old.as_deref(), new))
+                .collect();
+            self.diffs.insert(run.from, files);
+        }
+        let id = self.id("n");
+        self.transcript.messages.push(Message::Notice(Notice {
+            id,
+            kind: NoticeKind::Idle,
+        }));
+    }
+
+    /// A call changed file `path` from `old` (none: it was made) to `new`: the run keeps it, and the reply the
+    /// call is in names it.
+    fn changed(&mut self, call: &str, path: &str, old: Option<&str>, new: &str) {
+        if let Some(run) = &mut self.run {
+            match run.files.iter_mut().find(|(p, ..)| p == path) {
+                Some((_, _, last)) => *last = new.to_owned(),
+                None => run
+                    .files
+                    .push((path.to_owned(), old.map(str::to_owned), new.to_owned())),
+            }
+        }
+        let reply = self
+            .transcript
+            .messages
+            .iter_mut()
+            .rev()
+            .find_map(|m| match m {
+                Message::Assistant(a)
+                    if a.parts
+                        .iter()
+                        .any(|p| matches!(p, Part::Tool { id, .. } if id == call)) =>
+                {
+                    Some(a)
+                }
+                _ => None,
+            });
+        if let Some(a) = reply
+            && !a.changed.iter().any(|p| p == path)
+        {
+            a.changed.push(path.to_owned());
+        }
     }
 
     fn close(&mut self, now: i64) {
@@ -394,6 +475,7 @@ impl Fold {
             *st = status(Some(s));
         }
         let mut output = String::new();
+        let mut changes = Vec::new();
         for c in u.content.iter().flatten() {
             match c {
                 ToolCallContent::Content { content } => output.push_str(&block_text(content)),
@@ -405,6 +487,9 @@ impl Fold {
                 } if name == "edit" || name == "write" => {
                     *name = "edit".into();
                     *input = json!({ "filePath": path, "oldString": old_text.clone().unwrap_or_default(), "newString": new_text });
+                    if *st != ToolStatus::Error {
+                        changes.push((path.clone(), old_text.clone(), new_text.clone()));
+                    }
                 }
                 _ => {}
             }
@@ -414,6 +499,9 @@ impl Fold {
             if *st == ToolStatus::Error {
                 set_error(metadata, &output);
             }
+        }
+        for (path, old, new) in changes {
+            self.changed(&u.tool_call_id, &path, old.as_deref(), &new);
         }
     }
 
@@ -475,6 +563,20 @@ fn finish_reasoning(a: &mut Assistant, now: i64) {
     }
 }
 
+/// One file a run changed, as the list of changed files draws it: its patch and how many lines came and went.
+fn changed_file(path: &str, old: Option<&str>, new: &str) -> Value {
+    let diff = rune_kit::diff::FileDiff::from_texts(path, old.unwrap_or_default(), new);
+    // ACP's diff has no deletion: a file is made or changed.
+    let status = if old.is_none() { "added" } else { "modified" };
+    json!({
+        "file": path,
+        "patch": diff.patch(),
+        "additions": diff.additions(),
+        "deletions": diff.deletions(),
+        "status": status,
+    })
+}
+
 fn block_text(b: &ContentBlock) -> String {
     match b {
         ContentBlock::Text { text } => text.clone(),
@@ -521,7 +623,11 @@ mod tests {
         "#,
         );
         f.end(Ended::Done, 2000);
-        assert_eq!(f.transcript.messages.len(), 2);
+        // The reply, and where the run ended.
+        assert_eq!(f.transcript.messages.len(), 3);
+        assert!(
+            matches!(&f.transcript.messages[2], Message::Notice(n) if n.kind == NoticeKind::Idle)
+        );
         let a = reply(&f, 1);
         assert_eq!(a.completed, Some(2000));
         assert!(matches!(
@@ -565,6 +671,7 @@ mod tests {
             .transcript
             .messages
             .iter()
+            .filter(|m| !matches!(m, Message::Notice(_)))
             .map(|m| matches!(m, Message::User { .. }))
             .collect();
         assert_eq!(kinds, [true, false, true, false]);
@@ -597,12 +704,45 @@ mod tests {
             &mut f,
             r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"New answer."}}"#,
         );
-        let new = f.transcript.messages[2].id().to_owned();
+        // The replayed run ended where the replay did.
+        let new = f.transcript.messages[3].id().to_owned();
         assert_eq!(opencode_kit::model::user_created(&new), Some(6000));
         assert_eq!(
-            reply(&f, 3).model.as_ref().map(|m| m.id.as_str()),
+            reply(&f, 4).model.as_ref().map(|m| m.id.as_str()),
             Some("m")
         );
+    }
+
+    #[test]
+    fn a_run_lists_each_file_it_changed_once_from_its_first_text_to_its_last() {
+        let mut f = Fold::new("d1");
+        let from = f.user("edit", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.txt","kind":"edit","status":"pending","rawInput":{"path":"a.txt"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed","content":[{"type":"diff","path":"a.txt","oldText":"one\n","newText":"two\n"}]}
+            {"sessionUpdate":"tool_call","toolCallId":"e2","title":"Edit a.txt","kind":"edit","status":"pending","rawInput":{"path":"a.txt"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"e2","status":"completed","content":[{"type":"diff","path":"a.txt","oldText":"two\n","newText":"three\n"}]}
+            {"sessionUpdate":"tool_call","toolCallId":"w1","title":"Write b.txt","kind":"edit","status":"pending","rawInput":{"path":"b.txt"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"completed","content":[{"type":"diff","path":"b.txt","newText":"new\n"}]}
+        "#,
+        );
+        // A message sent into the run belongs to it.
+        f.user("also", 2);
+        f.end(Ended::Done, 3);
+        let files = &f.diffs[&from];
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            (&files[0]["file"], &files[0]["status"]),
+            (&json!("a.txt"), &json!("modified"))
+        );
+        assert!(files[0]["patch"].as_str().unwrap().contains("-one\n+three"));
+        assert_eq!(
+            (&files[1]["status"], &files[1]["additions"]),
+            (&json!("added"), &json!(1))
+        );
+        assert_eq!(reply(&f, 1).changed, ["a.txt", "b.txt"]);
     }
 
     #[test]

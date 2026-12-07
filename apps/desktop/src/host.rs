@@ -934,6 +934,18 @@ impl TimelineHost for Host {
     fn find_row_hits(&self, row: &str) -> Option<(&[Vec<std::ops::Range<usize>>], Option<usize>)> {
         crate::find::row_hits(self, row)
     }
+    /// A finished run lists the files it changed, each opening to its diff.
+    fn turn_diffs(&self) -> bool {
+        true
+    }
+    fn turn_diff(&self, session: &str, from: &str) -> session_view::turn_diff::State<'_> {
+        match self.fold.diffs.get(from) {
+            Some(files) if self.fold.transcript.session == session => {
+                session_view::turn_diff::State::Ready(files)
+            }
+            _ => session_view::turn_diff::State::Loading,
+        }
+    }
     fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
         crate::prompts::view(self, p, id)
     }
