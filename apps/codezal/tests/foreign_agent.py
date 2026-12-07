@@ -1,15 +1,15 @@
 """A small ACP agent that is not Codezal's, for the terminal UI to drive with `codezal --agent`.
 
-Usage: foreign_agent.py <log file> [signin]. Every method the client calls is written to the log, one per line.
+Usage: foreign_agent.py <log file> [signin] [v2]. Every method the client calls is written to the log, one per line.
 It answers ACP's own requests and nothing of Codezal's (`_codezal/*`, `providers/*`), takes no messages during a
 turn and no pictures, and answers a message with "Fake answer to: <text>". With `signin` it asks to be signed in
-when a session is opened.
+when a session is opened; with `v2` it answers `initialize` for ACP version 2.
 """
 
 import json
 import sys
 
-LOG, SIGNIN = sys.argv[1], "signin" in sys.argv[2:]
+LOG, SIGNIN, V2 = sys.argv[1], "signin" in sys.argv[2:], "v2" in sys.argv[2:]
 
 MODELS = [{"value": "small", "name": "Small one"}, {"value": "big", "name": "Big one"}]
 model = "small"
@@ -29,7 +29,7 @@ def answer(method, params):
     """The result of a request, or an `(code, message)` error."""
     global model
     if method == "initialize":
-        return {"protocolVersion": 1,
+        return {"protocolVersion": 2 if V2 else 1,
                 "agentCapabilities": {"loadSession": False, "promptCapabilities": {"image": False}},
                 "agentInfo": {"name": "fake-acp", "title": "Fake Agent", "version": "0.0.0"},
                 "authMethods": [{"id": "fake-login", "name": "Log in",

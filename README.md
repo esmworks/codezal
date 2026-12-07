@@ -665,7 +665,8 @@ with `codezal --agent <name>` (the desktop app takes the same `--agent <name>`):
 ```
 
 Only your own config file can name an agent; a repository's `.codezal/config.json` cannot, since an entry is a
-program to run. The agent's stderr goes to `~/.codezal/logs/agent-<name>.log`.
+program to run. The agent's stderr goes to `~/.codezal/logs/agent-<name>.log`. An agent that does not answer
+`initialize` within two minutes, or answers for another version of ACP than 1, is stopped with the reason.
 
 That agent does the work with its own tools, settings and account, so Codezal's modes, guards, rewinding, background
 commands and providers do not apply, and the status line shows the agent's name. The UI offers what the agent said it

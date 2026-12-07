@@ -4,6 +4,39 @@
 use super::*;
 use codezal_client::Peer;
 
+/// How long another agent has to answer `initialize`: it may fetch itself or sign in on its first start.
+const FOREIGN_START: Duration = Duration::from_secs(120);
+
+/// Starts the agent `opts` names and opens the connection. Another agent that does not answer in time, or not as
+/// an ACP agent of this version, is stopped with the command and the log named: one that never answers would
+/// leave the terminal waiting with nothing on screen.
+pub(super) async fn start(
+    opts: &Options,
+) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
+    let (client, events) = AcpClient::start(&opts.agent, Some(&opts.log)).await?;
+    if opts.agent.is_codezal() {
+        client
+            .initialize(true)
+            .await
+            .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
+        return Ok((client, events));
+    }
+    let failed = match tokio::time::timeout(FOREIGN_START, client.initialize(true)).await {
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => Some(e.to_string()),
+        Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
+    };
+    if let Some(why) = failed {
+        client.shutdown().await;
+        anyhow::bail!(
+            "`{}` did not start as an ACP agent ({why}); its output is in {}",
+            opts.agent.command_line(),
+            opts.log.display()
+        );
+    }
+    Ok((client, events))
+}
+
 /// The TUI's commands that only Codezal's agent answers, without their `/`.
 const CODEZAL_ONLY: &[&str] = &[
     "providers",
@@ -77,8 +110,7 @@ fn failure_text(peer: &Peer, e: &RpcError) -> String {
     error_text(e)
 }
 
-/// ACP's code for "authentication required".
-const AUTH_REQUIRED: i64 = -32000;
+use codezal_client::AUTH_REQUIRED;
 
 #[cfg(test)]
 mod tests {

@@ -533,7 +533,9 @@ impl App {
     /// Whether the turn that just ended gave a plan in plan mode: an answer since the last message that holds
     /// one between `<proposed_plan>` lines.
     pub(super) fn plan_proposed(&self) -> bool {
-        self.mode == PLAN
+        // Another agent may have a mode of that name, with plans of its own making.
+        self.peer.codezal
+            && self.mode == PLAN
             && self
                 .entries
                 .iter()

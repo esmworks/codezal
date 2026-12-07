@@ -529,9 +529,12 @@ pub fn view(s: &Host, p: &Pal) -> El {
     }
     if let Some(status) = &s.status {
         column = column.child(
+            // Why the agent stopped or what it asks for may take more than a line, such as how to sign in.
             text(status.clone())
                 .font(style(12.0, 400.0))
                 .color(p.faint)
+                .wrap()
+                .w_full()
                 .px(10.0),
         );
     }

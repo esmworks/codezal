@@ -27,8 +27,6 @@ use crate::view::Target;
 
 /// Shortest time between two frames: about 60 a second.
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
-/// How long another agent has to answer `initialize`.
-const FOREIGN_START: Duration = Duration::from_secs(120);
 use crate::Options;
 
 mod background;
@@ -326,33 +324,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // Read once the terminal has said what its background is, which `auto` goes by.
     let (notices, notify) = settings(&opts.tui);
     crate::highlight::warm();
-    let started = async {
-        let (client, events) = AcpClient::start(&opts.agent, Some(&opts.log)).await?;
-        if opts.agent.is_codezal() {
-            client
-                .initialize(true)
-                .await
-                .map_err(|e| anyhow::anyhow!("the agent did not start: {e}"))?;
-        } else {
-            // Another agent may fetch itself or sign in on its first start, but one that never answers would
-            // leave the terminal waiting with nothing on screen.
-            let answered = tokio::time::timeout(FOREIGN_START, client.initialize(true)).await;
-            let failed = match answered {
-                Ok(Ok(_)) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
-            };
-            if let Some(why) = failed {
-                client.shutdown().await;
-                anyhow::bail!(
-                    "`{}` did not start as an ACP agent ({why}); its output is in {}",
-                    opts.agent.command_line(),
-                    opts.log.display()
-                );
-            }
-        }
-        anyhow::Ok((client, events))
-    };
+    let started = foreign::start(&opts);
     let (client, mut events) = match started.await {
         Ok(started) => started,
         Err(e) => {

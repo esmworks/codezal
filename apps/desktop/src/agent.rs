@@ -365,7 +365,7 @@ fn forward(
                     .await;
                 let _ = done.send(Incoming::Ended {
                     session: session_id,
-                    how: ended(r),
+                    how: ended(&client, r),
                 });
             });
         }
@@ -392,7 +392,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                     },
                     None => Incoming::Failed("session/new gave no session id".into()),
                 },
-                Err(e) => Incoming::Failed(e.message),
+                Err(e) => Incoming::Failed(client.failure_text(&e)),
             }
         }
         Ask::Prepare { cwd } => {
@@ -404,7 +404,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                     Some(id) => Ok((id.to_owned(), v)),
                     None => Err("session/new gave no session id".into()),
                 },
-                Err(e) => Err(e.message),
+                Err(e) => Err(client.failure_text(&e)),
             };
             Incoming::Prepared { cwd, result }
         }
@@ -473,7 +473,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .await;
             Incoming::Ended {
                 session,
-                how: ended(r),
+                how: ended(client, r),
             }
         }
         Ask::Cancel { session } => {
@@ -633,10 +633,10 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
 }
 
 /// How a turn ended, from the answer to the request that ran it.
-fn ended(r: Result<Value, RpcError>) -> Ended {
+fn ended(client: &AcpClient, r: Result<Value, RpcError>) -> Ended {
     match r {
         Ok(v) if v["stopReason"] == "cancelled" => Ended::Stopped,
         Ok(_) => Ended::Done,
-        Err(e) => Ended::Failed(e.message),
+        Err(e) => Ended::Failed(client.failure_text(&e)),
     }
 }

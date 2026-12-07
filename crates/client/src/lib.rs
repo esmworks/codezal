@@ -52,6 +52,9 @@ pub enum Event {
 /// Requests waiting for an answer; `None` once the agent's output has ended, so later requests fail at once.
 type Pending = Arc<Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>>;
 
+/// ACP's code for "authentication required".
+pub const AUTH_REQUIRED: i64 = -32000;
+
 pub struct AcpClient {
     out: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
@@ -60,7 +63,9 @@ pub struct AcpClient {
     /// Set by [`AcpClient::initialize`].
     peer: OnceLock<Peer>,
     /// Whether a stop goes to the agent's whole process group: another agent may run its work in programs of its
-    /// own, which a signal to it alone would leave running. Codezal's agent stops its commands itself.
+    /// own, which a signal to it alone would leave running. Codezal's agent stops its commands itself. Where there
+    /// are no signals the agent is stopped by closing its stdin, and this is not read.
+    #[cfg_attr(not(unix), allow(dead_code))]
     stop_group: bool,
 }
 
@@ -286,8 +291,29 @@ impl AcpClient {
     /// and the model is told to decide itself.
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
         let answer = self.ask_initialize(interactive).await?;
+        // Another version's updates would not read as this one's, and would be dropped without a word.
+        let version = answer["protocolVersion"].as_u64();
+        if version != Some(u64::from(codezal_protocol::PROTOCOL_VERSION)) {
+            let spoken = version.map_or("no version".to_string(), |v| format!("version {v}"));
+            return Err(RpcError::new(
+                -32603,
+                format!(
+                    "the agent speaks ACP {spoken}; Codezal speaks version {}",
+                    codezal_protocol::PROTOCOL_VERSION
+                ),
+            ));
+        }
         let _ = self.peer.set(Peer::from_initialize(&answer));
         Ok(answer)
+    }
+
+    /// The text for a failed request: for another agent asking to be signed in, the ways it lists
+    /// ([`Peer::sign_in_hint`]); otherwise the error's message.
+    pub fn failure_text(&self, e: &RpcError) -> String {
+        match self.peer.get() {
+            Some(p) if !p.codezal && e.code == AUTH_REQUIRED => p.sign_in_hint(),
+            _ => e.message.clone(),
+        }
     }
 
     /// The agent as it described itself, once [`AcpClient::initialize`] has been answered.

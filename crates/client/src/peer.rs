@@ -66,7 +66,7 @@ impl Peer {
             .collect();
         Peer {
             title,
-            codezal: caps["_meta"]["codezal"].is_object(),
+            codezal: caps["_meta"]["codezal"].is_object() || info["name"] == "codezal",
             steering,
             load_session: caps["loadSession"].as_bool() == Some(true),
             list_sessions: !caps["sessionCapabilities"]["list"].is_null(),
@@ -140,6 +140,8 @@ mod tests {
         );
         assert!(hint.ends_with("\n  key"), "{hint}");
         assert_eq!(Peer::from_initialize(&json!({})).title, "the agent");
+        // Codezal's agent is known by its name too, should a build lack the meta.
+        assert!(Peer::from_initialize(&json!({"agentInfo": {"name": "codezal"}})).codezal);
     }
 
     #[test]
