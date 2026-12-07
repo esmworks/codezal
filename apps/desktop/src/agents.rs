@@ -41,12 +41,15 @@ fn config() -> Result<Value, String> {
 }
 
 /// The agent to start with: the one `--agent` names, else the one picked last, else Codezal's own. One picked last
-/// that can no longer be started is passed over for Codezal's own rather than leaving the window without an agent.
+/// whose program is gone, or whose entry is, is passed over for Codezal's own rather than leaving the window on an
+/// agent that cannot start; Settings › Connection still lists it to pick again.
 pub fn at_start(remembered: Option<&str>) -> Result<Launch, String> {
     if let Some(name) = crate::arg("--agent") {
         return Launch::named(&config()?, &name);
     }
-    let picked = remembered.and_then(|name| Launch::named(&config().ok()?, name).ok());
+    let picked = remembered
+        .and_then(|name| Launch::named(&config().ok()?, name).ok())
+        .filter(installed);
     Ok(picked.unwrap_or_else(|| Launch::codezal(codezal())))
 }
 

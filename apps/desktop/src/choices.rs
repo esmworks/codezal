@@ -198,6 +198,11 @@ pub fn prepared(s: &mut Host, cwd: String, result: Result<(String, Value), Strin
             eprintln!("codezal-desktop: could not open a session ahead for {cwd}: {why}");
             if asked {
                 s.choices.ahead = Ahead::Failed { cwd: cwd.clone() };
+                // A subscription's program that is signed out says so here, with how to sign in, before anything
+                // is typed rather than after.
+                if cwd == s.cwd {
+                    s.choices.error = Some(why);
+                }
             }
             // A message that waited for it opens its session the usual way, which says what went wrong.
             if s.opening && s.session.is_none() && s.queued.is_some() && cwd == s.cwd {
