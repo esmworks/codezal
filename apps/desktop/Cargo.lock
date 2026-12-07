@@ -674,6 +674,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-knobs",
+ "rune-notify",
  "rune-theme-opencode",
  "serde",
  "serde_json",
@@ -3896,6 +3897,22 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=4f4f904c15652a0467d18596cfed140c7d3291d3#4f4f904c15652a0467d18596cfed140c7d3291d3"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=4f4f904c15652a0467d18596cfed140c7d3291d3#4f4f904c15652a0467d18596cfed140c7d3291d3"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "objc2 0.6.5",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
 
 [[package]]
 name = "rune-parts"

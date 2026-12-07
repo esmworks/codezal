@@ -56,6 +56,8 @@ pub struct Prefs {
     pub agent: Option<String>,
     /// The app a chat's folder opens in from its head bar, by its id; none is Finder.
     pub open_in: Option<String>,
+    /// Say when a chat's turn ends or it asks for something, where the person would not see it otherwise.
+    pub notify: bool,
 }
 
 impl Default for Prefs {
@@ -69,6 +71,7 @@ impl Default for Prefs {
             recent_models: Vec::new(),
             agent: None,
             open_in: None,
+            notify: true,
         }
     }
 }
@@ -115,6 +118,7 @@ mod tests {
             recent_models: vec!["go::glm-5.1".into()],
             agent: Some("claude".into()),
             open_in: Some("zed".into()),
+            notify: false,
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);
@@ -122,6 +126,7 @@ mod tests {
         let old = Prefs::load(Some(&path));
         assert_eq!(old.theme, Theme::Light);
         assert!(old.greet && old.cards && !old.keep_awake && old.recent_models.is_empty());
+        assert!(old.notify);
         assert_eq!(old.agent, None);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());

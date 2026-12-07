@@ -84,8 +84,8 @@ pub fn keywords(page: super::Page) -> &'static str {
     use super::Page::*;
     match page {
         General => pick(
-            "tema görünüm açık koyu sistem dil başlangıç oturum açılış uyanık uyku",
-            "theme appearance light dark system language startup login awake sleep",
+            "tema görünüm açık koyu sistem dil başlangıç oturum açılış uyanık uyku bildirim haber",
+            "theme appearance light dark system language startup login awake sleep notification alert",
         ),
         Shortcuts => pick("kısayol tuş klavye", "shortcut key keyboard hotkey"),
         Personal => pick(
@@ -172,6 +172,17 @@ pub fn keep_awake_about() -> &'static str {
     pick(
         "Ajan çalışırken sistem boşta uyumasın; ekran yine kapanabilir, kapağı kapatmak uyutur",
         "Don't let the system idle-sleep while the agent works; the display can still turn off, and closing the lid still sleeps",
+    )
+}
+
+pub fn notify() -> &'static str {
+    pick("Bildirimler", "Notifications")
+}
+
+pub fn notify_about() -> &'static str {
+    pick(
+        "Bir sohbetin turu bitince ya da onay beklediğinde haber ver; pencere öndeyse köşede, arkadaysa sistem bildirimiyle",
+        "Tell me when a chat's turn ends or it waits for approval: in the window's corner when it is in front, as a system notification when it is not",
     )
 }
 

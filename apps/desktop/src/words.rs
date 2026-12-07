@@ -800,6 +800,33 @@ pub fn tokens(n: u64) -> String {
     format!("{shown}{unit}")
 }
 
+pub fn turn_done() -> &'static str {
+    pick("Yanıt hazır.", "The answer is ready.")
+}
+
+pub fn turn_failed(why: &str) -> String {
+    if tr() {
+        format!("Tur hatayla bitti: {why}")
+    } else {
+        format!("The turn failed: {why}")
+    }
+}
+
+pub fn chat_asks() -> &'static str {
+    pick(
+        "Onayını ya da cevabını bekliyor.",
+        "Waiting for your approval or answer.",
+    )
+}
+
+pub fn a_chat() -> &'static str {
+    pick("Sohbet", "Chat")
+}
+
+pub fn dismiss() -> &'static str {
+    pick("Kapat", "Dismiss")
+}
+
 pub fn open_in(app: &str) -> String {
     if tr() {
         format!("Klasörü aç: {app}")

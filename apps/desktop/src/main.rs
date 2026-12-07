@@ -26,6 +26,7 @@ mod host;
 mod icons;
 mod launch;
 mod models;
+mod notify;
 mod open_in;
 mod panel;
 mod pool;
@@ -114,6 +115,7 @@ fn setup(s: &mut Host, waker: Waker) {
     s.art = Some(home::Art::load(waker.clone()));
     find::setup(s, waker.clone());
     open_in::setup(s);
+    notify::setup(waker.clone());
     if arg("--replay").is_some() {
         return;
     }
@@ -145,7 +147,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | search::tick(s)
         | suggest::tick(s)
         | find::poll(s, tx)
-        | open_in::tick(s);
+        | open_in::tick(s)
+        | notify::tick(s, tx);
     choices::tick(s);
     prompts::tick(s);
     cards::tick(s);
@@ -222,6 +225,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(models::overlay(s, p, cx.window_size()))
         .children(search::overlay(s, p))
         .children(suggest::overlay(s, p))
+        .children(notify::overlay(s, p))
 }
 
 /// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.

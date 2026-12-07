@@ -62,6 +62,8 @@ pub struct Host {
     pub find: crate::find::Find,
     /// The apps the chat's folder can open in.
     pub open_in: crate::open_in::State,
+    /// The cards saying a chat not shown needs the person.
+    pub notify: crate::notify::State,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
@@ -190,6 +192,7 @@ impl Host {
             suggest: Default::default(),
             find: Default::default(),
             open_in: Default::default(),
+            notify: Default::default(),
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
@@ -709,6 +712,7 @@ impl Host {
                 }
             }
             Incoming::Ended { session, how } => {
+                crate::notify::tell(self, &session, crate::notify::News::Ended(&how));
                 if crate::handoff::ended(self, &session, &how) {
                     self.ask(Ask::List);
                     return;
@@ -814,6 +818,7 @@ impl Host {
                     .and_then(Value::as_str)
                     .map(crate::words::ask_reason)
                     .unwrap_or_default();
+                crate::notify::tell(self, &request.session_id, crate::notify::News::Asks);
                 self.pending.push(Pending::Permission {
                     id: id.clone(),
                     session: request.session_id.clone(),
@@ -827,6 +832,7 @@ impl Host {
                 self.permissions.insert(id, (reply, request.options));
             }
             Incoming::Question { request, reply } => {
+                crate::notify::tell(self, &request.session_id, crate::notify::News::Asks);
                 let id = request.tool_call_id.clone();
                 let fields = request
                     .questions

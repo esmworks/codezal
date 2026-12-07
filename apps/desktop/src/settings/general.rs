@@ -120,6 +120,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
             .map(|t| swatch(p, t, prefs.theme == t)),
     );
     let awake = prefs.keep_awake;
+    let notify = prefs.notify;
     let rows = vec![
         line(
             p,
@@ -141,6 +142,21 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
                 true,
                 move |s: &mut Host, tx: &mut Tx| {
                     super::set_prefs(s, tx, |prefs| prefs.keep_awake = !awake);
+                },
+            ),
+        ),
+        line(
+            p,
+            "notify",
+            words::notify(),
+            Some(words::notify_about()),
+            toggle(
+                p,
+                "notify",
+                notify,
+                true,
+                move |s: &mut Host, tx: &mut Tx| {
+                    super::set_prefs(s, tx, |prefs| prefs.notify = !notify);
                 },
             ),
         ),
