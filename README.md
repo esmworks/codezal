@@ -85,7 +85,7 @@ export ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY, or OPENROUTER_API_KEY
 codezal                               # terminal UI in the current folder
 codezal exec "add a test for parse()" # one prompt; the answer on stdout, progress on stderr
 codezal acp                           # ACP on stdin/stdout, for editors and other clients
-codezal --agent <name>                # terminal UI on another ACP agent (see "Driving another ACP agent")
+codezal --agent <name>                # terminal UI on a subscription or another ACP agent (see "Driving another ACP agent")
 ```
 
 `codezal exec` is for scripts and CI too. `--json` prints every event of the turn as a line of JSON on stdout
@@ -652,9 +652,18 @@ client that says `_meta.codezal.interactive: false` runs unattended and is not a
 
 ### Driving another ACP agent
 
-The terminal UI can drive another ACP agent in place of Codezal's own. Name it in `agents` in
-`~/.codezal/config.json`, with the program to start, its arguments and any variables to set for it, and start the UI
-with `codezal --agent <name>` (the desktop app takes the same `--agent <name>`):
+The terminal UI can drive another ACP agent in place of Codezal's own. `/providers` lists, between the providers
+connected and those not, the subscriptions: Claude, ChatGPT and Gemini, each through the vendor's own program, which
+signs in with its own login under its own terms (`claude-agent-acp` with Claude Code's, `codex-acp` with Codex's,
+`agy acp` with Antigravity's). Choosing one starts that program and opens a new session with it; the agent in use is
+kept until it answers, and a program that is not installed is named with the command that installs it. Codezal is
+listed there too while another agent is in use, to go back to. Codezal never signs in for these programs, reads no
+token of theirs and asks for no password.
+
+Other agents are named in `agents` in `~/.codezal/config.json`, with the program to start, its arguments and any
+variables to set for it; `/providers` lists them under the subscriptions. An entry named `claude`, `chatgpt` or
+`gemini` takes that subscription's place. `codezal --agent <name>` starts the UI on one of them, or on a
+subscription (the desktop app takes the same `--agent <name>`):
 
 ```json
 {
@@ -671,7 +680,7 @@ program to run. The agent's stderr goes to `~/.codezal/logs/agent-<name>.log`. A
 That agent does the work with its own tools, settings and account, so Codezal's modes, guards, rewinding, background
 commands and providers do not apply, and the status line shows the agent's name. The UI offers what the agent said it
 has in `initialize`: the commands only Codezal's agent carries out (`/rewind`, `/redo`, `/branch`, `/branches`,
-`/rename`, `/jobs`, `/agents`, `/providers`) are left out, and so are `/sessions` and `/resume` when it cannot list
+`/rename`, `/jobs`, `/agents`) are left out, and so are `/sessions` and `/resume` when it cannot list
 or open stored sessions. `/model` lists the models from the session's options, or from its `models` for an agent
 that lists them there and switches with `session/set_model`. `/thinking` sets the option of category `thought_level`,
 whatever the agent calls it. `/help` stays the UI's own, with the agent's commands

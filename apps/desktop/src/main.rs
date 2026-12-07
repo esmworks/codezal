@@ -73,7 +73,7 @@ fn launch() -> Result<codezal_client::Launch, String> {
         .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let config: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    codezal_client::Launch::from_config(&config["agents"], &name)
+    codezal_client::Launch::named(&config["agents"], &name)
 }
 
 fn init() -> Host {

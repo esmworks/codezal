@@ -1,0 +1,143 @@
+//! The agents a front end offers for working on a subscription: each is the vendor's own program or its ACP
+//! adapter, which signs in with that program's own login. Codezal starts the program and never signs in itself,
+//! reads no token of it and asks for no password; the program's terms apply to it.
+//!
+//! An entry of the config file's `agents` with the same name takes the place of one, so its command, arguments
+//! and variables can be changed there.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::Launch;
+
+/// One subscription the front ends list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Subscription {
+    /// Its name for `--agent` and in `agents`.
+    pub name: &'static str,
+    /// What the list shows.
+    pub title: &'static str,
+    /// The program whose sign-in it uses.
+    pub via: &'static str,
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+    /// How to install the program when it is missing.
+    pub install: &'static str,
+}
+
+pub const SUBSCRIPTIONS: &[Subscription] = &[
+    Subscription {
+        name: "claude",
+        title: "Claude",
+        via: "Claude Code",
+        program: "claude-agent-acp",
+        args: &[],
+        install: "npm install -g @agentclientprotocol/claude-agent-acp",
+    },
+    Subscription {
+        name: "chatgpt",
+        title: "ChatGPT",
+        via: "Codex",
+        program: "codex-acp",
+        args: &[],
+        install: "npm install -g @zed-industries/codex-acp",
+    },
+    Subscription {
+        name: "gemini",
+        title: "Gemini",
+        via: "Antigravity",
+        program: "agy",
+        args: &["acp"],
+        install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    },
+];
+
+impl Subscription {
+    pub fn named(name: &str) -> Option<&'static Subscription> {
+        SUBSCRIPTIONS.iter().find(|s| s.name == name)
+    }
+
+    /// How to start it: the config file's entry of its name, else its own program.
+    pub fn launch(&self, agents: &Value) -> Result<Launch, String> {
+        if agents.get(self.name).is_some() {
+            return Launch::from_config(agents, self.name);
+        }
+        Ok(Launch {
+            program: PathBuf::from(self.program),
+            args: self.args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+            name: Some(self.name.to_string()),
+        })
+    }
+}
+
+/// Whether `launch`'s program is there to start: a path that is a file, or a bare name found on `PATH`.
+pub fn installed(launch: &Launch) -> bool {
+    let program = &launch.program;
+    if program.components().count() != 1 {
+        return program.is_file();
+    }
+    let path = launch
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| found_in(&dir, program))
+}
+
+fn found_in(dir: &Path, name: &Path) -> bool {
+    if dir.join(name).is_file() {
+        return true;
+    }
+    if cfg!(windows) && name.extension().is_none() {
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        return exts
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .any(|e| dir.join(format!("{}{e}", name.display())).is_file());
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_subscription_starts_its_own_program_unless_the_config_names_another() {
+        let gemini = Subscription::named("gemini").unwrap();
+        let own = gemini.launch(&Value::Null).unwrap();
+        assert_eq!(own.command_line(), "agy acp");
+        assert_eq!(own.name.as_deref(), Some("gemini"));
+        let agents = json!({"gemini": {"command": "/opt/agy", "args": ["acp", "--sandbox"]}});
+        assert_eq!(
+            gemini.launch(&agents).unwrap().command_line(),
+            "/opt/agy acp --sandbox"
+        );
+        assert!(Subscription::named("nobody").is_none());
+    }
+
+    #[test]
+    fn a_missing_program_is_not_installed() {
+        let dir = std::env::temp_dir().join(format!("codezal-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("some-agent");
+        std::fs::write(&file, "").unwrap();
+        let at = |program: PathBuf, path: &Path| Launch {
+            program,
+            args: Vec::new(),
+            env: vec![("PATH".into(), path.display().to_string())],
+            name: Some("x".into()),
+        };
+        assert!(installed(&at(file.clone(), &dir)));
+        assert!(installed(&at(PathBuf::from("some-agent"), &dir)));
+        assert!(!installed(&at(PathBuf::from("no-such-agent"), &dir)));
+        assert!(!installed(&at(dir.join("no-such-agent"), &dir)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

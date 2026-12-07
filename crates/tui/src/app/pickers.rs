@@ -156,7 +156,6 @@ impl App {
                 })
                 .collect();
             screen.set_rows(rows);
-            screen.providers = false;
             self.picker.push(screen);
             return;
         }
@@ -241,10 +240,14 @@ impl App {
     }
 
     pub(super) fn open_providers(&mut self) {
-        self.picker.push(crate::picker::Screen::new(
-            crate::picker::Kind::Providers,
-            "Providers",
-        ));
+        let mut screen = crate::picker::Screen::new(crate::picker::Kind::Providers, "Providers");
+        if !self.peer.codezal {
+            // Only Codezal's agent has providers; another lists the agents to switch to, Codezal among them.
+            screen.set_rows(self.provider_rows());
+            self.picker.push(screen);
+            return;
+        }
+        self.picker.push(screen);
         self.list_providers();
     }
 
@@ -286,8 +289,9 @@ impl App {
                 })
             })
             .collect();
-        // Connected ones first, each group in the agent's order.
-        rows.sort_by_key(|r| r.group != "Connected");
+        // Connected ones first, then the agents to switch to, then the rest; each group in its own order.
+        rows.extend(self.agent.rows());
+        rows.sort_by_key(|r| agents::group_order(&r.group));
         rows
     }
 
@@ -671,6 +675,9 @@ impl App {
                     if self.session.as_deref() != Some(id.as_str()) {
                         self.load(id);
                     }
+                }
+                Kind::Providers if id.starts_with(crate::picker::AGENT_ROW) => {
+                    self.switch_agent(&id)
                 }
                 Kind::Providers => {
                     let connected = top.selected_row().is_some_and(|r| r.group == "Connected");

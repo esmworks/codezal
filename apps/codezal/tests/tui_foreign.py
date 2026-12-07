@@ -7,6 +7,10 @@ The agent (foreign_agent.py) answers ACP's own requests and none of Codezal's. T
 commands only Codezal's agent carries out are left out of the list and say why when typed, a message gets the
 agent's answer, the model picker lists the agent's own models, and no request of Codezal's reaches it. An agent
 that asks to be signed in has the ways it lists shown, and one that speaks another version of ACP is refused.
+
+Started as plain `codezal`, `/providers` lists the subscriptions between the providers connected and those not,
+with the config file's other agents; choosing one switches to it in place, choosing Codezal there switches back,
+and an agent whose program is missing leaves the agent in use as it was.
 """
 
 import os
@@ -24,6 +28,9 @@ config = {"agents": {
     "fake": {"command": "python3", "args": ["-I", AGENT, log]},
     "locked": {"command": "python3", "args": ["-I", AGENT, locked_log, "signin"]},
     "newer": {"command": "python3", "args": ["-I", AGENT, locked_log, "v2"]},
+    # A subscription's name takes the config's entry in place of the vendor's program.
+    "gemini": {"command": "python3", "args": ["-I", AGENT, os.path.join(SCRATCH, "gemini-calls.log")]},
+    "absent": {"command": os.path.join(SCRATCH, "no-such-agent")},
 }}
 provider = Provider(lambda body: "Codezal's provider should not be asked")
 _, project, env = setup(SCRATCH, provider, config=config)
@@ -88,4 +95,61 @@ try:
     check(tui.exit() != 0, "an agent of another ACP version stops codezal with a reason")
 finally:
     tui.kill()
+
+# Switching from /providers, starting on Codezal's own agent.
+switch_provider = Provider(lambda body: "Codezal answers")
+_, project, env = setup(SCRATCH, switch_provider, config=config, name="switch")
+tui = Tui([EXE], env, project, rows=40, cols=110)
+try:
+    tui.wait_text("Enter send", START)
+    s = tui.screen
+    tui.type("/providers\r")
+    tui.wait_text("Subscription")
+    rows = {word: s.find(word) for word in ("Connected", "Subscription", "Not connected", "Other agents")}
+    check(all(rows.values()), f"/providers has every group: {rows}", s)
+    check(rows["Connected"][0] < rows["Subscription"][0] < rows["Not connected"][0],
+          "the subscriptions are between the providers connected and those not", s)
+    for title in ("Claude", "ChatGPT", "Gemini", "absent", "fake"):
+        check(s.find(title) is not None, f"{title} is listed", s)
+
+    # A missing program is said, and nothing changes.
+    tui.type("absent")
+    tui.send("\r")
+    tui.wait_text("is not installed")
+    tui.send("\x1b")  # clears the search
+    tui.wait_text("Subscription")
+    tui.send("\x1b")
+    tui.wait(lambda s: s.find("Subscription") is None, "Esc closes /providers")
+    check(s.find("Fake Agent") is None, "the agent in use is still Codezal's", s)
+
+    tui.type("/providers\r")
+    tui.wait_text("Subscription")
+    tui.type("Gemini")
+    tui.send("\r")
+    tui.wait_text("now on Gemini", START)
+    tui.wait_text("Fake Agent")
+    tui.type("hello\r")
+    tui.wait_text("Fake answer to: hello")
+    # Codezal's mode, model and thinking level are gone with its agent.
+    status = s.line(s.rows - 1)
+    check("full-access" not in status and "thinking" not in status, f"the status line is the agent's: {status}")
+
+    tui.type("/providers\r")
+    tui.wait_text("API keys")
+    check(s.find("Ctrl+K") is None, "another agent's /providers offers no keys", s)
+    tui.type("Codezal")
+    tui.send("\r")
+    tui.wait_text("now on Codezal", START)
+    tui.wait(lambda s: s.find("Fake Agent") is None, "the status line no longer names the agent")
+    tui.type("back again\r")
+    tui.wait_text("Codezal answers")
+
+    tui.send("\x04")
+    check(tui.exit() == 0, "codezal exits cleanly after switching")
+finally:
+    tui.kill()
+with open(os.path.join(SCRATCH, "gemini-calls.log")) as f:
+    calls = f.read().split()
+check("session/prompt" in calls, f"the message went to the agent switched to: {calls}")
+check(switch_provider.bodies, "Codezal's provider answered after switching back")
 print("exit status 0")

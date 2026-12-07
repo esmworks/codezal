@@ -237,9 +237,10 @@ fn main() -> Result<()> {
                 // The agent reads the same file; a mistake in it is shown here, not only in the agent's log.
                 let config = codezal_core::Config::load(&home)?;
                 let cwd = std::env::current_dir()?;
+                let own = codezal_client::Launch::codezal(std::env::current_exe()?);
                 let agent = match &cli.agent {
-                    None => codezal_client::Launch::codezal(std::env::current_exe()?),
-                    Some(name) => codezal_client::Launch::from_config(&config.agents, name)
+                    None => own.clone(),
+                    Some(name) => codezal_client::Launch::named(&config.agents, name)
                         .map_err(anyhow::Error::msg)?,
                 };
                 // Another agent starts its own MCP servers; the project's `.mcp.json` is Codezal's to ask about.
@@ -249,6 +250,8 @@ fn main() -> Result<()> {
                 codezal_tui::run(codezal_tui::Options {
                     log: codezal_tui::agent_log(&home, &agent),
                     agent,
+                    own,
+                    agents: config.agents.clone(),
                     cwd,
                     model: cli.model,
                     resume: cli.resume,

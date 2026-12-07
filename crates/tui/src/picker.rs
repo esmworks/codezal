@@ -68,6 +68,9 @@ impl Listing {
     }
 }
 
+/// What a `/providers` row's id starts with when it is an agent to switch to rather than a provider.
+pub const AGENT_ROW: &str = "agent:";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
@@ -104,8 +107,6 @@ pub struct Screen {
     pub secret: String,
     /// Lines shown above the key field.
     pub prompt: Vec<String>,
-    /// Whether Tab in a model list opens the providers: only Codezal's own agent has them.
-    pub providers: bool,
 }
 
 /// A line of the list: a group's name, or a row (its index in `rows`).
@@ -153,7 +154,6 @@ impl Screen {
             provider: None,
             secret: String::new(),
             prompt: Vec::new(),
-            providers: true,
         }
     }
 
@@ -317,17 +317,20 @@ impl Screen {
                 self.selected = (self.selected + page.max(1)).min(len - 1)
             }
             KeyCode::Tab if matches!(self.kind, Kind::Sessions { .. }) => return Action::Toggle,
-            KeyCode::Tab if self.kind == Kind::Model && self.providers => return Action::Providers,
+            KeyCode::Tab if self.kind == Kind::Model => return Action::Providers,
             KeyCode::Char('a') if ctrl && matches!(self.kind, Kind::Sessions { .. }) => {
                 if let Some(r) = self.selected_row() {
                     return Action::Archive(r.id.clone());
                 }
             }
-            KeyCode::Char('k') if ctrl && self.kind == Kind::Providers => {
-                if let Some(r) = self.selected_row() {
-                    return Action::NewKey(r.id.clone());
+            KeyCode::Char('k') if ctrl && self.kind == Kind::Providers => match self.selected_row()
+            {
+                Some(r) if r.id.starts_with(AGENT_ROW) => {
+                    self.note = Some("it signs in with its own program, not with a key".into());
                 }
-            }
+                Some(r) => return Action::NewKey(r.id.clone()),
+                None => {}
+            },
             KeyCode::Char('d')
                 if ctrl
                     && matches!(
@@ -340,6 +343,9 @@ impl Screen {
                 };
                 if !r.deletable {
                     self.note = Some(match self.kind {
+                        Kind::Providers if r.id.starts_with(AGENT_ROW) => {
+                            "it signs in with its own program; sign out there".into()
+                        }
                         Kind::Providers => {
                             "only a key saved in codezal can be forgotten here".into()
                         }
@@ -401,13 +407,14 @@ impl Screen {
     /// The keys this picker takes, for its last line.
     pub fn hints(&self) -> String {
         match self.kind {
-            Kind::Model if self.providers => {
-                "↑↓ choose · Enter use · Tab providers · Esc back".into()
-            }
-            Kind::Model => "↑↓ choose · Enter use · Esc back".into(),
+            Kind::Model => "↑↓ choose · Enter use · Tab providers · Esc back".into(),
             Kind::Mode | Kind::Thinking => "↑↓ choose · Enter use · Esc back".into(),
             Kind::Agents => "↑↓ choose · Enter see its work · Esc back".into(),
             Kind::Jobs => "↑↓ choose · Enter see its output · Ctrl+D stop · Esc back".into(),
+            // Agents sign in with their own programs: the keys are only for providers.
+            Kind::Providers if self.rows.iter().all(|r| r.id.starts_with(AGENT_ROW)) => {
+                "↑↓ choose · Enter switch · Esc back".into()
+            }
             Kind::Providers => {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }
@@ -621,10 +628,6 @@ mod tests {
         let mut s = Screen::new(Kind::Model, "Models");
         s.set_rows(vec![row("p::alpha", "P", true)]);
         assert_eq!(s.key(key(KeyCode::Tab), 5), Action::Providers);
-        // Another agent's models: no providers behind Tab, and the last line does not offer them.
-        s.providers = false;
-        assert_ne!(s.key(key(KeyCode::Tab), 5), Action::Providers);
-        assert!(!s.hints().contains("providers"));
         for c in "zeta-1".chars() {
             s.key(key(KeyCode::Char(c)), 5);
         }

@@ -38,6 +38,10 @@ use anyhow::Result;
 pub struct Options {
     /// The agent to start: `codezal acp`, or another ACP agent the config file names.
     pub agent: codezal_client::Launch,
+    /// Codezal's own agent, to go back to from another.
+    pub own: codezal_client::Launch,
+    /// The config file's `agents`, which `/providers` offers to switch to with the subscriptions.
+    pub agents: serde_json::Value,
     pub cwd: PathBuf,
     /// Where the agent's stderr goes.
     pub log: PathBuf,

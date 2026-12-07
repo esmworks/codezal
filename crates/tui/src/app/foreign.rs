@@ -7,14 +7,15 @@ use codezal_client::Peer;
 /// How long another agent has to answer `initialize`: it may fetch itself or sign in on its first start.
 const FOREIGN_START: Duration = Duration::from_secs(120);
 
-/// Starts the agent `opts` names and opens the connection. Another agent that does not answer in time, or not as
-/// an ACP agent of this version, is stopped with the command and the log named: one that never answers would
-/// leave the terminal waiting with nothing on screen.
+/// Starts `agent`, its stderr going to `log`, and opens the connection. Another agent that does not answer in
+/// time, or not as an ACP agent of this version, is stopped with the command and the log named: one that never
+/// answers would leave the terminal waiting with nothing on screen.
 pub(super) async fn start(
-    opts: &Options,
+    agent: &codezal_client::Launch,
+    log: &std::path::Path,
 ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
-    let (client, events) = AcpClient::start(&opts.agent, Some(&opts.log)).await?;
-    if opts.agent.is_codezal() {
+    let (client, events) = AcpClient::start(agent, Some(log)).await?;
+    if agent.is_codezal() {
         client
             .initialize(true)
             .await
@@ -30,8 +31,8 @@ pub(super) async fn start(
         client.shutdown().await;
         anyhow::bail!(
             "`{}` did not start as an ACP agent ({why}); its output is in {}",
-            opts.agent.command_line(),
-            opts.log.display()
+            agent.command_line(),
+            log.display()
         );
     }
     Ok((client, events))
@@ -39,15 +40,7 @@ pub(super) async fn start(
 
 /// The TUI's commands that only Codezal's agent answers, without their `/`.
 const CODEZAL_ONLY: &[&str] = &[
-    "providers",
-    "login",
-    "agents",
-    "jobs",
-    "rewind",
-    "redo",
-    "branch",
-    "branches",
-    "rename",
+    "login", "agents", "jobs", "rewind", "redo", "branch", "branches", "rename",
 ];
 
 /// The TUI's own commands `peer` cannot carry out, without their `/`: left out of the list and `/help`.
@@ -128,7 +121,9 @@ mod tests {
     #[test]
     fn another_agent_hides_codezal_s_commands_and_what_it_lacks() {
         let h = hidden(&other());
-        assert!(h.contains(&"rewind") && h.contains(&"providers"));
+        assert!(h.contains(&"rewind") && h.contains(&"login"));
+        // `/providers` stays: it is the way to another agent, and back to Codezal.
+        assert!(!h.contains(&"providers"));
         assert!(!h.contains(&"sessions") && !h.contains(&"resume"));
         let bare = Peer::from_initialize(&json!({}));
         assert!(hidden(&bare).contains(&"sessions") && hidden(&bare).contains(&"resume"));

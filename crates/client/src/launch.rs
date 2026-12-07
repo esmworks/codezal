@@ -35,6 +35,15 @@ impl Launch {
         self.name.is_none()
     }
 
+    /// The agent `name`: the entry of that name in the config file's `agents` (`Null` when the file has none),
+    /// else the subscription of that name.
+    pub fn named(agents: &Value, name: &str) -> Result<Launch, String> {
+        match crate::Subscription::named(name) {
+            Some(s) if agents.get(name).is_none() => s.launch(agents),
+            _ => Launch::from_config(agents, name),
+        }
+    }
+
     /// The entry `name` of the config file's `agents` object (`Null` when the file has none).
     pub fn from_config(agents: &Value, name: &str) -> Result<Launch, String> {
         let entry = agents.get(name).ok_or_else(|| {
@@ -112,6 +121,22 @@ pub fn names(agents: &Value) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_subscription_is_an_agent_by_its_name_too() {
+        assert_eq!(
+            Launch::named(&Value::Null, "chatgpt")
+                .unwrap()
+                .command_line(),
+            "codex-acp"
+        );
+        let agents = json!({"chatgpt": {"command": "my-codex-acp"}});
+        assert_eq!(
+            Launch::named(&agents, "chatgpt").unwrap().command_line(),
+            "my-codex-acp"
+        );
+        assert!(Launch::named(&Value::Null, "nobody").is_err());
+    }
 
     #[test]
     fn an_entry_gives_its_command_arguments_and_variables() {

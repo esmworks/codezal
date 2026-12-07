@@ -29,6 +29,7 @@ use crate::view::Target;
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 use crate::Options;
 
+mod agents;
 mod background;
 mod commands;
 mod composer;
@@ -166,6 +167,8 @@ enum Done {
     Newer(crate::Update, bool),
     /// What `/update` came to.
     Updated(Result<crate::Update, String>),
+    /// An agent started for a switch, with its log, or why it did not start.
+    Started(codezal_client::Launch, std::path::PathBuf, agents::Started),
 }
 
 /// How soon a second Esc on an empty input must follow the first to open the list to go back.
@@ -182,6 +185,8 @@ pub struct App {
     /// The agent as it described itself when it started: what it offers decides what the TUI shows.
     pub(crate) peer: codezal_client::Peer,
     pub client: Arc<AcpClient>,
+    /// The agents `/providers` switches between, and the one in use.
+    pub(crate) agent: agents::Agents,
     /// Commands the agent offers (`/skill:<name>`, `/mcp:<server>:<prompt>`), with their descriptions. Each
     /// session the agent opens announces its own, which replace these.
     pub commands: Vec<crate::slash::AgentCommand>,
@@ -324,7 +329,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // Read once the terminal has said what its background is, which `auto` goes by.
     let (notices, notify) = settings(&opts.tui);
     crate::highlight::warm();
-    let started = foreign::start(&opts);
+    let started = foreign::start(&opts.agent, &opts.log);
     let (client, mut events) = match started.await {
         Ok(started) => started,
         Err(e) => {
@@ -339,7 +344,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let peer = client.peer().cloned().unwrap_or_default();
     let mut app = App {
         peer,
-        client: client.clone(),
+        client,
+        agent: agents::Agents::new(&opts),
         cwd: opts.cwd.display().to_string(),
         session: None,
         title: None,
@@ -582,7 +588,17 @@ pub async fn run(opts: Options) -> Result<()> {
                     while let Ok(ev) = events.try_recv() {
                         app.on_agent(ev);
                     }
-                    app.on_done(d);
+                    match d {
+                        // The next agent's messages are read from here on, before the old one is stopped: the end
+                        // of the old one's would otherwise read as the agent gone.
+                        Done::Started(launch, log, Ok((client, next))) => {
+                            events = next;
+                            let old = app.switched(launch, log, client).await;
+                            tokio::spawn(async move { old.shutdown().await });
+                        }
+                        Done::Started(_, _, Err(why)) => app.not_switched(why),
+                        d => app.on_done(d),
+                    }
                 }
                 _ = frames.tick(), if app.pending.is_some() => app.show_pending(),
                 _ = seconds.tick(), if app.subagent_working() || app.watching_jobs() => app.on_second(),
@@ -611,16 +627,17 @@ pub async fn run(opts: Options) -> Result<()> {
         DisableFocusChange
     );
     ratatui::restore();
+    // The agent in use now, which a switch may have changed.
     if let Some(s) = &app.session {
         if app.busy() {
-            client.cancel(s);
+            app.client.cancel(s);
         }
     }
-    client.shutdown().await;
+    app.client.shutdown().await;
     if app.agent_gone {
         anyhow::bail!(
             "the agent stopped unexpectedly; its log is {}",
-            opts.log.display()
+            app.agent.log.display()
         );
     }
     result
@@ -755,6 +772,8 @@ impl App {
             Done::Status(session, r) => self.status_answered(session, r),
             Done::Newer(found, later) => self.found_newer(&found, later),
             Done::Updated(r) => self.updated(r),
+            // Taken by the main loop, which reads the started agent's messages.
+            Done::Started(..) => {}
             Done::Prompt(r) => {
                 // A wake that found no news left (a turn took it meanwhile) did nothing: it leaves no time, notice
                 // or notification behind.

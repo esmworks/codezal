@@ -7,9 +7,11 @@
 mod launch;
 mod options;
 mod peer;
+mod subscriptions;
 
 pub use launch::{names as agent_names, Launch};
 pub use peer::{AuthMethod, Peer};
+pub use subscriptions::{installed, Subscription, SUBSCRIPTIONS};
 
 use std::collections::HashMap;
 use std::path::Path;

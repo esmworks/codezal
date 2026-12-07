@@ -83,7 +83,11 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
     ("sessions", None, "find, open or delete a session"),
     ("resume", None, "open a session; or /resume <id>"),
     ("model", None, "choose the model; or /model <name>"),
-    ("providers", None, "connect a provider or forget its key"),
+    (
+        "providers",
+        None,
+        "connect a provider, or work on a subscription",
+    ),
     ("mode", None, "ask before tools run, or not; or /mode <id>"),
     (
         "thinking",
