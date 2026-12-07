@@ -50,6 +50,13 @@ pub enum Ask {
         /// Pictures that go out after the words.
         images: Vec<opencode_kit::model::Attachment>,
     },
+    /// Adds a message to the turn running in `session`; `shown` is where the timeline shows it.
+    Steer {
+        session: String,
+        text: String,
+        images: Vec<opencode_kit::model::Attachment>,
+        shown: String,
+    },
     Cancel {
         session: String,
     },
@@ -122,6 +129,7 @@ impl Ask {
             Ask::Load { session, .. }
             | Ask::Configure { session, .. }
             | Ask::Prompt { session, .. }
+            | Ask::Steer { session, .. }
             | Ask::Cancel { session }
             | Ask::Close { session }
             | Ask::Jobs { session }
@@ -202,6 +210,13 @@ pub enum Incoming {
     Ended {
         session: String,
         how: Ended,
+    },
+    /// The answer to [`Ask::Steer`], with the message it was for.
+    Steered {
+        session: String,
+        held: crate::steer::Held,
+        shown: String,
+        result: Result<(), String>,
     },
     Sessions(Vec<Value>),
     /// The answer to one of the settings screen's calls.
@@ -539,6 +554,26 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
             Incoming::Ended {
                 session,
                 how: ended(client, r),
+            }
+        }
+        Ask::Steer {
+            session,
+            text,
+            images,
+            shown,
+        } => {
+            let prompt = crate::attach::prompt(&text, &images);
+            let r = client
+                .request(
+                    method::SESSION_STEERING,
+                    json!({ "sessionId": session, "prompt": prompt }),
+                )
+                .await;
+            Incoming::Steered {
+                session,
+                held: crate::steer::Held { text, images },
+                shown,
+                result: r.map(|_| ()).map_err(|e| client.failure_text(&e)),
             }
         }
         Ask::Cancel { session } => {

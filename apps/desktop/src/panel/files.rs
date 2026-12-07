@@ -93,6 +93,11 @@ impl Default for Files {
 
 /// Every file under `cwd`: git's list when it is a repository (tracked and untracked, ignored ones left out),
 /// else a walk that skips build output.
+/// The files under `cwd` as the panel lists them, for the composer's `@`.
+pub fn paths(cwd: &str) -> Vec<String> {
+    list(cwd).paths
+}
+
 fn list(cwd: &str) -> Listing {
     let marks = git::marks(cwd);
     let git_list = std::process::Command::new("git")

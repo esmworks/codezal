@@ -37,6 +37,8 @@ pub struct Fold {
     next: u64,
     pub title: Option<String>,
     pub cost: Option<String>,
+    /// How many tokens the context holds and how many it can, as the agent last said.
+    pub context: Option<(u64, u64)>,
     /// A history is being replayed into it: what comes has no times of its own.
     replaying: bool,
     /// The model the replies now coming are written by, as the chat had it when its message went.
@@ -60,6 +62,7 @@ impl Fold {
             next: 0,
             title: None,
             cost: None,
+            context: None,
             replaying: false,
             model: None,
             cursors: Default::default(),
@@ -92,12 +95,32 @@ impl Fold {
     }
 
     /// The person's words: they close the reply before them, and the agent's next output starts a new one.
-    pub fn user(&mut self, text: &str, now: i64) {
-        self.said(text, None, now);
+    /// The person's words, as sent from the window; the id they show under.
+    pub fn user(&mut self, text: &str, now: i64) -> String {
+        self.said(text, None, now)
+    }
+
+    /// Takes back the person's message shown under `id`, as when the agent refused it; true when it was there.
+    pub fn unsay(&mut self, id: &str) -> bool {
+        let Some(at) = self
+            .transcript
+            .messages
+            .iter()
+            .position(|m| matches!(m, Message::User { id: i, .. } if i == id))
+        else {
+            return false;
+        };
+        self.transcript.messages.remove(at);
+        // The reply the agent's output goes to keeps its place.
+        self.open = match self.open {
+            Some(o) if o > at => Some(o - 1),
+            o => o,
+        };
+        true
     }
 
     /// The person's words, with the agent's id for them when it replays them.
-    fn said(&mut self, text: &str, theirs: Option<&str>, now: i64) {
+    fn said(&mut self, text: &str, theirs: Option<&str>, now: i64) -> String {
         self.close(now);
         let id = self.id("u");
         self.cursors.said(&id, theirs, text);
@@ -105,21 +128,30 @@ impl Fold {
             set_user_created(&id, now);
         }
         self.transcript.messages.push(Message::User {
-            id,
+            id: id.clone(),
             text: text.to_owned(),
         });
+        id
     }
 
     /// Ends the turn that ran: a reply still open is finished, its unfinished calls with it.
     pub fn end(&mut self, how: Ended, now: i64) {
-        if let Some(a) = self.open_reply() {
-            match &how {
-                Ended::Done => {}
-                Ended::Stopped => stop_calls(a, "stopped"),
-                Ended::Failed(e) => {
-                    stop_calls(a, e);
-                    a.error = Some(e.clone());
+        // A message sent during the turn splits its replies; a call still running in an earlier one ends too.
+        let why = match &how {
+            Ended::Done => None,
+            Ended::Stopped => Some("stopped"),
+            Ended::Failed(e) => Some(e.as_str()),
+        };
+        if let Some(why) = why {
+            for m in &mut self.transcript.messages {
+                if let Message::Assistant(a) = m {
+                    stop_calls(a, why);
                 }
+            }
+        }
+        if let Some(a) = self.open_reply() {
+            if let Ended::Failed(e) = &how {
+                a.error = Some(e.clone());
             }
         } else if let Ended::Failed(e) = how {
             // A turn that failed before any output still says why.
@@ -267,8 +299,15 @@ impl Fold {
                 capabilities,
             } => self.cursors.announced(cursor_id, anchor, capabilities),
             SessionUpdate::SessionInfoUpdate { title: Some(t), .. } => self.title = Some(t.clone()),
-            SessionUpdate::UsageUpdate { cost: Some(c), .. } => {
-                self.cost = Some(format!("{:.2} {}", c.amount, c.currency))
+            SessionUpdate::UsageUpdate {
+                used, size, cost, ..
+            } => {
+                if *size > 0 {
+                    self.context = Some((*used, *size));
+                }
+                if let Some(c) = cost {
+                    self.cost = Some(format!("{:.2} {}", c.amount, c.currency));
+                }
             }
             _ => {}
         }

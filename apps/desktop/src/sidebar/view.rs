@@ -512,7 +512,14 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 })
                 // The viewport lays its content out as a row, which would stretch the list to its own height
                 // and leave nothing to scroll; the list keeps its own height instead.
-                .child(col().key("sessions").w_full().self_start().gap(1.0).children(items))
+                .child(
+                    col()
+                        .key("sessions")
+                        .w_full()
+                        .self_start()
+                        .gap(1.0)
+                        .children(items),
+                )
                 // A press on the list's empty space lets every pick go.
                 .on_background_press_tx(|s: &mut Host, tx: &mut Tx| {
                     if !s.sidebar.marks.is_empty() {

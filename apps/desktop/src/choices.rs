@@ -398,7 +398,7 @@ fn chip(
 }
 
 /// The amber that marks running tools without asking: a caution, not an error.
-fn caution(p: &Pal) -> rune::Color {
+pub(crate) fn caution(p: &Pal) -> rune::Color {
     let hex = if p.dark { "#f0a830ff" } else { "#b86e00ff" };
     rune::color::hex(hex).unwrap_or(p.danger)
 }
@@ -446,6 +446,7 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
         items.push(chip(p, "mode", Some(glyph), name, tint));
     }
     items.push(spacer().key("room").h(28.0).min_w(0.0));
+    items.extend(crate::context::ring(s, p));
     // Another agent does the work by its own rules, which Codezal's modes and guards do not reach: its name says
     // whose they are.
     if let Some(peer) = s.peer().filter(|p| !p.codezal) {

@@ -57,6 +57,8 @@ pub struct Host {
     pub attach: crate::attach::State,
     /// The chats left while their turn runs.
     pub away: crate::away::State,
+    pub steer: crate::steer::State,
+    pub suggest: crate::suggest::State,
     pub sessions: Vec<Value>,
     pub sidebar: crate::sidebar::Sidebar,
     pub settings: crate::settings::Settings,
@@ -181,6 +183,8 @@ impl Host {
             queued: None,
             attach: Default::default(),
             away: Default::default(),
+            steer: Default::default(),
+            suggest: Default::default(),
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
@@ -268,6 +272,7 @@ impl Host {
         self.fold = RefCell::new(Fold::replay(id));
         crate::handoff::reopen(self, id);
         self.session = Some(id.to_owned());
+        crate::steer::restore(self, id);
         self.opening = true;
         self.ask(Ask::Load {
             session: id.to_owned(),
@@ -617,6 +622,14 @@ impl Host {
                 {
                     crate::cards::quota::told(self, &n.session_id, m);
                 }
+                // What a session's agent offers to run, for the composer's `/`; the session opened ahead for the
+                // home screen hears it before any message.
+                if let codezal_protocol::SessionUpdate::AvailableCommandsUpdate {
+                    available_commands,
+                } = &n.update
+                {
+                    crate::suggest::announced(self, &n.session_id, available_commands);
+                }
                 if crate::away::update(self, &n) {
                     return;
                 }
@@ -705,10 +718,16 @@ impl Host {
                     return;
                 }
                 if self.session.as_deref() == Some(session.as_str()) {
+                    let next = crate::steer::after(self, &session, &how, true);
                     self.fold.borrow_mut().end(how, now);
                     self.live = false;
                     self.pending.retain(|p| p.session() != session);
                     self.settled = true;
+                    // What was held for the end of the turn goes now, as the next message.
+                    if let Some(next) = next {
+                        self.attach.out = next.images;
+                        self.send(next.text);
+                    }
                 }
                 crate::prompts::changed(self);
                 self.ask(Ask::List);
@@ -716,6 +735,12 @@ impl Host {
                 self.refresh_changes();
                 self.cards.quota.stale = true;
             }
+            Incoming::Steered {
+                session,
+                held,
+                shown,
+                result,
+            } => crate::steer::answered(self, &session, held, &shown, result),
             Incoming::Settings(answer) => crate::settings::take(self, answer),
             Incoming::Prepared { cwd, result } => crate::choices::prepared(self, None, cwd, result),
             Incoming::Models(result) => crate::models::listed(self, result),
@@ -910,11 +935,20 @@ impl ComposerHost for Host {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         let typed = self.edit.text.trim().to_owned();
-        if (typed.is_empty() && self.attach.files.is_empty()) || self.live {
+        if typed.is_empty() && self.attach.files.is_empty() {
             return;
         }
         let labels = crate::attach::take(self);
-        self.send(crate::attach::joined(&typed, labels));
+        let text = crate::attach::joined(&typed, labels);
+        // During a turn the message is added to it, or held for its end.
+        if self.live && !self.opening {
+            crate::steer::send(self, text);
+        } else if self.live {
+            crate::attach::give_back(self);
+            return;
+        } else {
+            self.send(text);
+        }
         self.edit = TextEdit::new("");
         self.edit.focused = true;
         tx.instant();
@@ -945,6 +979,15 @@ impl ComposerHost for Host {
     fn composer_has_extra_payload(&self) -> bool {
         !self.attach.files.is_empty()
     }
+    fn composer_on_change(&mut self, _tx: &mut Tx) {
+        crate::suggest::changed(self);
+    }
+    fn composer_on_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        crate::suggest::key(self, ev, tx)
+    }
+    fn composer_active_option(&self) -> Option<String> {
+        crate::suggest::active(self)
+    }
     fn composer_placeholder(&self) -> String {
         if self.on_home() {
             crate::words::what_now().to_owned()
@@ -965,7 +1008,7 @@ impl ComposerHost for Host {
         crate::choices::toolbar(self, p)
     }
     fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::choices::trouble(self, p)
+        crate::choices::trouble(self, p).or_else(|| crate::steer::waiting(self, p))
     }
 }
 

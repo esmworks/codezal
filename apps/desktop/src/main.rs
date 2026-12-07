@@ -16,6 +16,7 @@ mod attach;
 mod away;
 mod cards;
 mod choices;
+mod context;
 mod cursors;
 mod fold;
 mod handoff;
@@ -31,6 +32,8 @@ mod record;
 mod search;
 mod settings;
 mod sidebar;
+mod steer;
+mod suggest;
 mod theme;
 mod tool;
 mod words;
@@ -211,6 +214,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(sidebar::overlays(s, p))
         .children(models::overlay(s, p, cx.window_size()))
         .children(search::overlay(s, p))
+        .children(suggest::overlay(s, p))
 }
 
 /// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.

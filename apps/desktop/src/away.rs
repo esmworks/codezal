@@ -102,13 +102,34 @@ pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
     let Some(mut away) = s.away.chats.remove(session) else {
         return false;
     };
+    // What the chat held for the end of its turn goes as its next message, and the chat stays away running it.
+    if let Some(next) = crate::steer::after(s, session, &how, false) {
+        let now = s.now_ms;
+        away.fold.end(how, now);
+        away.fold.user(&next.text, now);
+        s.away.chats.insert(session.to_owned(), away);
+        s.ask(Ask::Prompt {
+            session: session.to_owned(),
+            text: next.text,
+            images: next.images,
+        });
+        return true;
+    }
     away.fold.end(how, s.now_ms);
     finish(s, session, away.agent);
     true
 }
 
+/// Takes back a message the agent refused from a chat that is away.
+pub fn unsay(s: &mut Host, session: &str, shown: &str) {
+    if let Some(away) = s.away.chats.get_mut(session) {
+        away.fold.unsay(shown);
+    }
+}
+
 /// Stops the turn of chat `session` when it is away, as when the chat is deleted.
 pub fn stop(s: &mut Host, session: &str) {
+    crate::steer::forget(s, session);
     if let Some(away) = s.away.chats.remove(session) {
         s.ask(Ask::Cancel {
             session: session.to_owned(),

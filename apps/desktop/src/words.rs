@@ -41,7 +41,10 @@ pub fn what_now() -> &'static str {
 
 /// What an open chat's composer says while it is empty.
 pub fn go_on() -> &'static str {
-    pick("Devam et…", "Continue…")
+    pick(
+        "Devam et… / komutlar, @ dosyalar",
+        "Continue… / commands, @ files",
+    )
 }
 
 pub fn copy_message() -> &'static str {
@@ -795,4 +798,42 @@ pub fn tokens(n: u64) -> String {
     };
     let shown = if tr() { shown.replace('.', ",") } else { shown };
     format!("{shown}{unit}")
+}
+
+pub fn context_used(used: &str, size: &str, percent: u64) -> String {
+    if tr() {
+        format!("Bağlam: {used} / {size} token (%{percent})")
+    } else {
+        format!("Context: {used} / {size} tokens ({percent}%)")
+    }
+}
+
+pub fn held_messages(n: usize) -> String {
+    if tr() {
+        format!("{n} mesaj sırada: tur bitince gönderilecek.")
+    } else if n == 1 {
+        "1 message waiting: it goes when the turn ends.".to_owned()
+    } else {
+        format!("{n} messages waiting: they go when the turn ends.")
+    }
+}
+
+pub fn steer_held(why: &str) -> String {
+    if tr() {
+        format!("Mesaj tura eklenemedi ({why}); tur bitince gönderilecek.")
+    } else {
+        format!("The message was not added to the turn ({why}); it goes when the turn ends.")
+    }
+}
+
+pub fn steer_returned(why: &str) -> String {
+    if tr() {
+        format!("Mesaj tura eklenemedi ({why}); yazma alanına geri kondu.")
+    } else {
+        format!("The message was not added to the turn ({why}); it is back in the composer.")
+    }
+}
+
+pub fn commands() -> &'static str {
+    pick("Komutlar", "Commands")
 }
