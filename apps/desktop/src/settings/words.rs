@@ -426,11 +426,11 @@ pub fn other_agents() -> &'static str {
 }
 
 pub fn use_it() -> &'static str {
-    pick("Kullan", "Use")
+    pick("Varsayılan yap", "Make default")
 }
 
 pub fn in_use() -> &'static str {
-    pick("Kullanımda", "In use")
+    pick("Varsayılan", "Default")
 }
 
 pub fn signs_in_with(via: &str) -> String {
@@ -469,10 +469,10 @@ pub fn codezal_own() -> &'static str {
     )
 }
 
-pub fn providers_on_codezal() -> &'static str {
+pub fn default_agent() -> &'static str {
     pick(
-        "API anahtarlı sağlayıcılar ve kendi adresin Codezal'ın kendi ajanında; Codezal'a dönünce burada görünür.",
-        "Providers with API keys and your own addresses belong to Codezal's own agent; they show here once you go back to Codezal.",
+        "Yeni sohbetler varsayılan ajanla başlar; ana ekranın model listesinde seçilen ajan da varsayılan olur. Her sohbet başladığı ajanda kalır.",
+        "New chats start on the default agent; one picked in the home screen's model list becomes the default too. Each chat stays on the agent it started on.",
     )
 }
 

@@ -51,8 +51,8 @@ pub struct Prefs {
     pub cards: bool,
     /// The models picked last, newest first, as `provider::model`, for the model list's first group.
     pub recent_models: Vec<String>,
-    /// The agent picked last under Connection, by its name in `agents` or the subscription's; none is Codezal's
-    /// own.
+    /// The agent new chats start on, picked last in the home screen's model list or under Connection: by its name in
+    /// `agents` or the subscription's; none is Codezal's own.
     pub agent: Option<String>,
 }
 

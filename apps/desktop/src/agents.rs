@@ -1,7 +1,8 @@
-//! Which agent the window drives: Codezal's own, which works with the API keys of its providers, a subscription's
-//! (the vendor's own program, signed in with that program's login), or another the config file names. One picked
-//! under Settings › Connection starts in place of the one in use and is kept for the next start; `--agent` still
-//! picks one for a single run.
+//! The agents a chat can run on: Codezal's own, which works with the API keys of its providers and always runs, a
+//! subscription's (the vendor's own program, signed in with that program's login), or another the config file
+//! names, which runs beside it while a chat of its own is shown. The one new chats start on is picked in the home
+//! screen's model list or under Settings › Connection and kept for the next start; `--agent` picks one for a single
+//! run.
 
 use std::path::PathBuf;
 
@@ -105,7 +106,7 @@ pub fn choices() -> Vec<Choice> {
 }
 
 /// Makes agent `name` (Codezal's own for `None`) the one new chats start on, and keeps it for the next start.
-/// Chats already started stay with their own agent.
+/// Chats already started stay with their own agent, the one shown too: the home screen moves to it at once.
 pub fn switch(s: &mut Host, name: Option<String>, tx: &mut Tx) {
     if let Some(n) = &name
         && let Err(why) = launch(n)
@@ -116,6 +117,11 @@ pub fn switch(s: &mut Host, name: Option<String>, tx: &mut Tx) {
     }
     s.settings.prefs.agent = name.clone();
     s.settings.save();
-    s.use_agent(name);
-    crate::settings::close(s, tx);
+    s.settings.connection.error = None;
+    if s.on_home() {
+        s.use_agent(name);
+    } else {
+        s.new_agent = name;
+    }
+    tx.instant();
 }
