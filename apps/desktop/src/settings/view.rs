@@ -141,7 +141,8 @@ fn nav(s: &Host, p: &Pal) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(col().w_full().gap(14.0).children(groups)),
+                // Its own height, not the viewport's, so a short window scrolls the list (see `view`).
+                .child(col().w_full().self_start().gap(14.0).children(groups)),
         )
 }
 
@@ -182,8 +183,11 @@ pub fn view(s: &Host, p: &Pal) -> El {
                     stick_bottom: false,
                 })
                 .child(
+                    // The viewport lays its content out as a row, which would stretch the page to the window's
+                    // height and leave nothing to scroll; it keeps its own height instead.
                     col()
                         .w_full()
+                        .self_start()
                         .px(40.0)
                         .pt(46.0)
                         .pb(60.0)
