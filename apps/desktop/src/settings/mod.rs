@@ -2,6 +2,7 @@
 //! only pages whose every row does something: the window's own preferences, what codezal lets a client read and
 //! change over ACP, and files codezal reads, opened for editing rather than rewritten here.
 
+mod add_provider;
 mod archive;
 pub mod calls;
 mod connection;
@@ -299,6 +300,7 @@ pub fn take(s: &mut Host, answer: Answer) {
         Answer::Providers(r) => connection::listed(s, r),
         Answer::LoggedIn { provider, result } => connection::logged_in(s, provider, result),
         Answer::LoggedOut(r) => connection::logged_out(s, r),
+        Answer::Added(r) => add_provider::added(s, r),
         Answer::Defaults(r) => model::read(s, r),
     }
 }

@@ -410,7 +410,94 @@ pub fn key_source(source: &str, env: &str) -> String {
             }
         }
         "client" => pick("Anahtar bu oturumdan", "Key from this session").to_owned(),
+        "free" => pick("Anahtar gerekmiyor", "Needs no key").to_owned(),
         _ => pick("Bağlı değil", "Not connected").to_owned(),
+    }
+}
+
+// Connection › Other provider.
+
+pub fn other_provider() -> &'static str {
+    pick("Başka sağlayıcı", "Other provider")
+}
+
+pub fn other_address() -> &'static str {
+    pick("Kendi adresin", "Your own address")
+}
+
+pub fn other_about() -> &'static str {
+    pick(
+        "OpenAI ya da Anthropic uyumlu bir API: vLLM, Ollama, LM Studio, ağ geçitleri",
+        "An OpenAI or Anthropic compatible API: vLLM, Ollama, LM Studio, gateways",
+    )
+}
+
+pub fn add() -> &'static str {
+    pick("Ekle", "Add")
+}
+
+pub fn api_kind() -> &'static str {
+    pick("API türü", "Kind of API")
+}
+
+pub fn openai_compatible() -> &'static str {
+    pick("OpenAI uyumlu", "OpenAI compatible")
+}
+
+pub fn anthropic_compatible() -> &'static str {
+    pick("Anthropic uyumlu", "Anthropic compatible")
+}
+
+pub fn address() -> &'static str {
+    pick("Adres", "Address")
+}
+
+pub fn name() -> &'static str {
+    pick("Ad", "Name")
+}
+
+pub fn other_name_hint() -> &'static str {
+    pick("Listelerde görünen adı", "The name the lists give it")
+}
+
+pub fn api_key() -> &'static str {
+    pick("API anahtarı", "API key")
+}
+
+pub fn other_key_hint() -> &'static str {
+    pick(
+        "İstemiyorsa boş bırak; yerel sunucu çoğu zaman istemez",
+        "Leave empty if it asks for none; a local server often doesn't",
+    )
+}
+
+pub fn other_about_check() -> &'static str {
+    pick(
+        "Adres, /chat ya da /messages'tan önceki kısımdır. Sağlayıcı modellerini söyleyene dek hiçbir şey kaydedilmez.",
+        "The address is the part before /chat or /messages. Nothing is kept until the provider answers with its models.",
+    )
+}
+
+pub fn address_scheme() -> &'static str {
+    pick(
+        "Adres https:// ya da http:// ile başlayan tam bir adres olmalı",
+        "The address is a whole one, starting with https:// or http://",
+    )
+}
+
+pub fn asking_models(address: &str) -> String {
+    if tr() {
+        format!("{address} adresine modelleri soruluyor…")
+    } else {
+        format!("Asking {address} for its models…")
+    }
+}
+
+pub fn added(name: &str) -> String {
+    if tr() {
+        format!("{name} eklendi")
+    } else {
+        format!("{name} was added")
     }
 }
 

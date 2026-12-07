@@ -16,9 +16,11 @@ pub struct Provider {
     pub name: String,
     /// The environment variable its key can come from.
     pub env: String,
-    /// Where its key comes from now: `saved`, `env`, `client`, or `none`.
+    /// Where its key comes from now: `saved`, `env`, `client`, `none`, or `free` when it needs none.
     pub key: String,
     pub active: bool,
+    /// It was added here, at an address of the person's, rather than read from codezal's config file.
+    pub added: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +36,8 @@ pub struct State {
     /// What the last check or listing said, for the person to read.
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// The provider being added at an address of the person's.
+    pub other: super::add_provider::Form,
 }
 
 /// Reads codezal's list of providers.
@@ -47,8 +51,16 @@ pub fn providers(v: &Value) -> Vec<Provider> {
             Some(Provider {
                 name: p["name"].as_str().unwrap_or(&id).to_owned(),
                 env: p["envVar"].as_str().unwrap_or_default().to_owned(),
-                key: p["key"].as_str().unwrap_or("none").to_owned(),
+                // Codezal says `none` of one it calls with no key, such as a local server, and gives nothing for one
+                // that has no key.
+                key: match p["key"].as_str() {
+                    Some("none") => "free",
+                    Some(k) => k,
+                    None => "none",
+                }
+                .to_owned(),
                 active: p["active"].as_bool().unwrap_or(false),
+                added: p["added"].as_bool().unwrap_or(false),
                 id,
             })
         })
@@ -81,11 +93,7 @@ pub fn logged_in(s: &mut Host, provider: String, r: Result<Value, String>) {
             st.connecting = None;
             st.error = None;
             st.notice = v["warning"].as_str().map(|w| format!("{provider}: {w}"));
-            // The models offered change with the providers that have keys.
-            s.settings.model.model = None;
-            s.choices.stale = true;
-            crate::models::forget(s);
-            enter(s);
+            providers_changed(s);
         }
         Err(e) => st.error = Some(e),
     }
@@ -95,6 +103,11 @@ pub fn logged_out(s: &mut Host, r: Result<Value, String>) {
     if let Err(e) = r {
         s.settings.connection.error = Some(e);
     }
+    providers_changed(s);
+}
+
+/// The models offered change with the providers that can be called: they are read again, and so is the list.
+pub fn providers_changed(s: &mut Host) {
     s.settings.model.model = None;
     s.choices.stale = true;
     crate::models::forget(s);
@@ -216,6 +229,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         let rows = st.list.iter().map(|pr| provider_row(s, p, pr)).collect();
         out.push(section(p, "providers", words::providers(), rows));
     }
+    out.push(super::add_provider::view(s, p));
     if let Some(n) = &st.notice {
         out.push(note(p, n.clone()));
     }
@@ -257,14 +271,16 @@ mod tests {
         let v = json!({"providers": [
             {"providerId": "anthropic", "name": "Anthropic", "envVar": "ANTHROPIC_API_KEY", "key": "env", "active": true},
             {"providerId": "openai", "key": null},
+            {"providerId": "lab", "name": "Lab", "key": "none", "added": true},
             {"name": "no id"}
         ], "authFile": "/h/auth.json"});
         let list = super::providers(&v);
-        assert_eq!(list.len(), 2);
-        assert!(list[0].active && list[0].key == "env");
+        assert_eq!(list.len(), 3);
+        assert!(list[0].active && list[0].key == "env" && !list[0].added);
         assert_eq!(
             (list[1].name.as_str(), list[1].key.as_str()),
             ("openai", "none")
         );
+        assert!(list[2].added && list[2].key == "free");
     }
 }

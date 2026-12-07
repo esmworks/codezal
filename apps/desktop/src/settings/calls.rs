@@ -13,6 +13,8 @@ pub enum Call {
     Login { provider: String, key: String },
     /// Forgets the key kept for a provider.
     Logout { provider: String },
+    /// Adds a provider at an address of the person's, once it answers with its models.
+    Add { params: Value },
     /// The model and thinking level new chats get, and the choices for each, read from a session made for the
     /// purpose and closed again. With `set`, that option is changed first, which codezal keeps for new chats.
     Defaults {
@@ -29,11 +31,18 @@ pub enum Answer {
         result: Result<Value, String>,
     },
     LoggedOut(Result<Value, String>),
+    Added(Result<Value, String>),
     Defaults(Result<Value, String>),
 }
 
+/// An error reads as what codezal said of it; its code's name says little to the person.
 fn result(r: Result<Value, codezal_protocol::RpcError>) -> Result<Value, String> {
-    r.map_err(|e| e.message)
+    r.map_err(|e| {
+        e.data
+            .as_ref()
+            .and_then(|d| d["details"].as_str())
+            .map_or(e.message, str::to_owned)
+    })
 }
 
 pub async fn answer(client: &AcpClient, call: Call) -> Answer {
@@ -58,6 +67,9 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
                 .request(method::PROVIDERS_LOGOUT, json!({ "providerId": provider }))
                 .await,
         )),
+        Call::Add { params } => {
+            Answer::Added(result(client.request(method::PROVIDERS_ADD, params).await))
+        }
         Call::Defaults { cwd, set } => Answer::Defaults(defaults(client, cwd, set).await),
     }
 }
