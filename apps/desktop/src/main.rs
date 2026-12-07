@@ -183,7 +183,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     }
     let main = if s.on_home() {
         home::view(s, p, chrono::Local::now().hour()).child(
-            el().pin(None, Some(8.0), Some(10.0), None)
+            el().pin(None, Some(sidebar::BUTTON_TOP), Some(10.0), None)
                 .child(panel::toggle(p, s.panel.open)),
         )
     } else {
@@ -217,11 +217,16 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
                 tx.instant();
             }
         })
-        // Over the column's top, or the chat's with the column away; drawn last so the panel never covers it.
-        .child(
-            el().pin(Some(sidebar::TOGGLE_LEFT), Some(8.0), None, None)
-                .child(sidebar::toggle(p, s.sidebar.saved.hidden)),
-        )
+        // With the column away, its button stays beside the window's own; drawn last so the panel never covers it.
+        .children(s.sidebar.saved.hidden.then(|| {
+            el().pin(
+                Some(sidebar::TOGGLE_LEFT),
+                Some(sidebar::BUTTON_TOP),
+                None,
+                None,
+            )
+            .child(sidebar::toggle(p, true))
+        }))
         .children(session_view::overlays(s, p, cx))
         .children(sidebar::overlays(s, p))
         .children(models::overlay(s, p, cx.window_size()))
@@ -260,7 +265,7 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
     let head = row()
         .key("chat-head")
         .w_full()
-        .h(44.0)
+        .h(sidebar::BAR_H)
         .pl(left)
         .pr(10.0)
         .gap(8.0)
@@ -384,6 +389,11 @@ fn main() {
     };
     App::new(spec)
         .gpu_backend(rune::GpuBackend::Metal)
+        // The window's own buttons centred in the band the chat's title and the panel's tabs are centred in.
+        .chrome(rune::Chrome {
+            traffic_lights: Some(sidebar::LIGHTS),
+            ..rune::Chrome::DEFAULT
+        })
         .font_smoothing(text_rendering())
         .color_scheme(prefs.theme.scheme())
         .menu_item(

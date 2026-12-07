@@ -498,7 +498,7 @@ pub fn view(s: &Host, p: &Pal) -> El {
         .fill(p.bg_deep)
         .border(1.0, p.border_muted)
         .px(10.0)
-        .pt(44.0)
+        .pt(super::BAR_H)
         .pb(10.0)
         .gap(6.0)
         .child(new_row(s, p))
@@ -538,7 +538,14 @@ pub fn view(s: &Host, p: &Pal) -> El {
                 .px(10.0),
         );
     }
-    column.child(settings_row(p)).child(edge())
+    column
+        .child(settings_row(p))
+        // At the column's top right, level with the window's own buttons.
+        .child(
+            el().pin(None, Some(super::BUTTON_TOP), Some(10.0), None)
+                .child(super::toggle(p, false)),
+        )
+        .child(edge())
 }
 
 /// The way into the settings, at the foot of the column.

@@ -103,9 +103,18 @@ impl Sidebar {
     }
 }
 
-/// Where the button that puts the column away or brings it back starts from the window's left edge: past the
-/// window's own buttons, which sit over the column's top or, with the column away, over the chat's.
-pub const TOGGLE_LEFT: f32 = 76.0;
+/// The band at the window's top: the window's own buttons, the chat's title, the panel's tabs and the buttons that
+/// put the column and the panel away are all centred in it.
+pub const BAR_H: f32 = 44.0;
+/// Where the window's close button goes, from the window's top left: centred in the band, a little in from the
+/// edge.
+pub const LIGHTS: (f32, f32) = (16.0, (BAR_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
+/// Where the button that brings the column back starts from the window's left edge while the column is away: past
+/// the window's own buttons.
+pub const TOGGLE_LEFT: f32 =
+    LIGHTS.0 + 2.0 * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT + 8.0;
+/// The top of a 28 point button centred in the band.
+pub const BUTTON_TOP: f32 = (BAR_H - 28.0) / 2.0;
 
 /// The button that puts the column away or brings it back, beside the window's own buttons.
 pub fn toggle(p: &session_view::palette::Pal, hidden: bool) -> rune::El {

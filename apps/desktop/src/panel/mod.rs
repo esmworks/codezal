@@ -21,7 +21,7 @@ pub const WIDTH: f32 = 372.0;
 const MIN_W: f32 = 200.0;
 /// What the chat keeps beside a widened panel.
 const CHAT_MIN: f32 = 520.0;
-const HEAD_H: f32 = 40.0;
+const HEAD_H: f32 = crate::sidebar::BAR_H;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
