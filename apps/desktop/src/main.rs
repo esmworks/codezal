@@ -138,7 +138,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | panel::background::tick(s, tx)
         | panel::browser::tick(s, tx)
         | settings::poll(s, tx)
-        | search::tick(s);
+        | search::tick(s)
+        | suggest::tick(s);
     choices::tick(s);
     prompts::tick(s);
     cards::tick(s);

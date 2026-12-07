@@ -568,6 +568,45 @@ mod tests {
     }
 
     #[test]
+    fn a_message_sent_mid_turn_leaves_its_calls_in_the_reply_before_it() {
+        let call = |id: &str| {
+            format!(
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"{id}","title":"sleep","kind":"execute","status":"in_progress","rawInput":{{"command":"sleep 5"}}}}"#
+            )
+        };
+        let status = |f: &Fold, at: usize| match &reply(f, at).parts[0] {
+            Part::Tool { status, .. } => status.clone(),
+            p => panic!("{p:?}"),
+        };
+        // The call ends after the message, in the reply it was made in.
+        let mut f = Fold::new("s1");
+        f.user("go", 1);
+        feed(&mut f, &call("c1"));
+        let shown = f.user("also this", 2);
+        feed(
+            &mut f,
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}"#,
+        );
+        assert_eq!(status(&f, 1), ToolStatus::Completed);
+        assert!(matches!(&reply(&f, 3).parts[0], Part::Text { text } if text == "ok"));
+        // Taken back, the message leaves the replies around it whole and the open one still taking output.
+        assert!(f.unsay(&shown));
+        feed(
+            &mut f,
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" more"}}"#,
+        );
+        assert!(matches!(&reply(&f, 2).parts[0], Part::Text { text } if text == "ok more"));
+        // A stopped turn ends a call still running in the reply before the message.
+        let mut f = Fold::new("s1");
+        f.user("go", 1);
+        feed(&mut f, &call("c1"));
+        f.user("also this", 2);
+        f.end(Ended::Stopped, 9);
+        assert_eq!(status(&f, 1), ToolStatus::Error);
+    }
+
+    #[test]
     fn a_failure_before_any_output_is_still_shown() {
         let mut f = Fold::new("s1");
         f.user("hi", 1);

@@ -211,6 +211,20 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_left_mid_turn_sends_what_it_held_when_the_turn_ends_well() {
+        let mut s = chat(true);
+        send(&mut s, "later".into());
+        s.new_session();
+        assert!(crate::away::running(&s, "a"));
+        assert!(crate::away::ended(&mut s, "a", Ended::Done));
+        assert!(crate::away::running(&s, "a"), "it runs the held message");
+        assert_eq!(held(&s, "a"), 0);
+        s.open_session("a", "/p");
+        assert!(said(&s).contains("later"));
+        assert!(s.live);
+    }
+
+    #[test]
     fn what_a_turn_away_gave_back_waits_for_its_chat() {
         let mut s = chat(false);
         s.session = None;

@@ -32,6 +32,8 @@ pub struct State {
     commands: HashMap<String, Vec<Command>>,
     /// The files of a folder, listed when an `@` word was first typed there.
     files: Option<(String, Vec<String>)>,
+    /// The listing of a folder on its way from a thread: git or a walk can take a while in a large one.
+    listing: Option<(String, crate::panel::work::Pending<Vec<String>>)>,
     /// The row marked.
     at: usize,
     /// The composer's text the list was closed over with Escape; it opens again once the text changes.
@@ -236,18 +238,34 @@ pub fn changed(s: &mut Host) {
     }
     let typing_mention =
         s.edit.text.is_char_boundary(s.edit.focus) && mention(&s.edit.text, s.edit.focus).is_some();
-    let listed = s
-        .suggest
-        .files
-        .as_ref()
-        .is_some_and(|(cwd, _)| *cwd == s.cwd);
+    let here = |c: &String| *c == s.cwd;
+    let listed = s.suggest.files.as_ref().is_some_and(|(c, _)| here(c))
+        || s.suggest.listing.as_ref().is_some_and(|(c, _)| here(c));
     if typing_mention && !listed {
-        let files = crate::panel::files::paths(&s.cwd);
-        s.suggest.files = Some((s.cwd.clone(), files));
+        let cwd = s.cwd.clone();
+        let dir = cwd.clone();
+        let pending = crate::panel::work::Pending::spawn(s.waker.as_ref(), move || {
+            crate::panel::files::paths(&dir)
+        });
+        s.suggest.listing = Some((cwd, pending));
     } else if !typing_mention && listed {
         // Listed again at the next `@`, so files made since are there.
         s.suggest.files = None;
+        s.suggest.listing = None;
     }
+}
+
+/// Takes the folder's files once they are listed; true when they came.
+pub fn tick(s: &mut Host) -> bool {
+    let Some((cwd, pending)) = &s.suggest.listing else {
+        return false;
+    };
+    let Some(files) = pending.take() else {
+        return false;
+    };
+    s.suggest.files = Some((cwd.clone(), files));
+    s.suggest.listing = None;
+    true
 }
 
 /// The composer's keys while the list shows: the arrows move the mark, Return and Tab choose, Escape closes.
@@ -261,14 +279,24 @@ pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => s.suggest.at = (s.suggest.at + 1) % n,
         Key::Up => s.suggest.at = (s.suggest.at + n - 1) % n,
         Key::Enter | Key::Tab if !ev.mods.shift => {
-            let at = s.suggest.at.min(list.len() - 1);
-            choose(s, &list[at]);
+            let item = &list[s.suggest.at.min(list.len() - 1)];
+            // Return on a name typed out in full sends the message rather than only adding a space after it.
+            if ev.key == Key::Enter && typed_out(&s.edit.text, item) {
+                return false;
+            }
+            let item = item.clone();
+            choose(s, &item);
         }
         Key::Escape => s.suggest.closed = Some(s.edit.text.clone()),
         _ => return false,
     }
     tx.instant();
     true
+}
+
+/// Whether `text` already holds what choosing `item` would write, but for the space after it.
+fn typed_out(text: &str, item: &Item) -> bool {
+    text.get(item.start..item.end) == Some(item.insert.trim_end())
 }
 
 fn choose(s: &mut Host, item: &Item) {
@@ -280,6 +308,7 @@ fn choose(s: &mut Host, item: &Item) {
     s.edit.focused = true;
     s.suggest.at = 0;
     s.suggest.files = None;
+    s.suggest.listing = None;
 }
 
 /// The row the screen reader is told is marked.
@@ -430,6 +459,15 @@ mod tests {
             offered("me@main", 7, &[], &files).is_empty(),
             "an address is not one"
         );
+    }
+
+    #[test]
+    fn return_on_a_name_typed_out_in_full_is_left_to_send_the_message() {
+        let c = commands();
+        let full = offered("/init", 5, &c, &[]);
+        assert!(typed_out("/init", &full[0]));
+        let part = offered("/in", 3, &c, &[]);
+        assert!(!typed_out("/in", &part[0]));
     }
 
     #[test]
