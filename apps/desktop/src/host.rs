@@ -98,12 +98,12 @@ impl Host {
         self.pool.get(self.chat_agent.as_deref())?.peer.as_ref()
     }
 
-    /// Starts the chat's agent when it is another that does not run yet.
+    /// Starts the chat's agent when it is another that does not run, or has stopped since.
     pub fn ensure_agent(&mut self) {
         let Some(name) = self.chat_agent.clone() else {
             return;
         };
-        if self.pool.get(Some(&name)).is_some() {
+        if self.pool.get(Some(&name)).is_some_and(|r| !r.gone) {
             return;
         }
         if let Some(wake) = self.waker.clone() {
@@ -217,6 +217,7 @@ impl Host {
             // The session opened ahead was the other agent's: one is opened with this one instead.
             self.chat_agent = self.new_agent.clone();
             self.choices.stale = true;
+            crate::choices::let_go_stale(self);
             self.ensure_agent();
         }
     }
@@ -224,8 +225,14 @@ impl Host {
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.leave();
-        // A chat started with another agent is opened by that agent, started now if it does not run.
-        self.chat_agent = self.pool.agent_of(id).map(str::to_owned);
+        // A chat started with another agent is opened by that agent, started now if it does not run. The session
+        // opened ahead for new chats is let go of when that is another agent, which may stop the one it is on.
+        let agent = self.pool.agent_of(id).map(str::to_owned);
+        if agent != self.chat_agent {
+            self.chat_agent = agent;
+            self.choices.stale = true;
+            crate::choices::let_go_stale(self);
+        }
         self.ensure_agent();
         self.cwd = cwd.to_owned();
         self.fold = RefCell::new(Fold::replay(id));
@@ -395,6 +402,7 @@ impl Host {
             Incoming::Gone(why) => {
                 if let Some(r) = self.pool.get_mut(Some(&name)) {
                     r.status = Some(why.clone());
+                    r.gone = true;
                 }
                 if shown {
                     if self.live {

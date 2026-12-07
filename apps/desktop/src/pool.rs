@@ -20,6 +20,8 @@ pub struct Running {
     pub peer: Option<Peer>,
     /// Why it is not ready: starting, or why it stopped.
     pub status: Option<String>,
+    /// It stopped, or could not start: asked for again, it is started anew.
+    pub gone: bool,
 }
 
 impl Running {
@@ -35,6 +37,7 @@ impl Running {
             agent: Agent::start(launch, wake),
             peer: None,
             status: Some(status),
+            gone: false,
         }
     }
 }
@@ -55,7 +58,7 @@ impl Pool {
 
     /// Makes `name` the other agent, started with `launch`, unless it already is. The one it replaces stops.
     pub fn start_other(&mut self, name: &str, launch: Result<Launch, String>, wake: Waker) {
-        if self.other.as_ref().is_some_and(|(n, _)| n == name) {
+        if self.other.as_ref().is_some_and(|(n, r)| n == name && !r.gone) {
             return;
         }
         self.other = Some((name.to_owned(), Running::start(launch, wake)));

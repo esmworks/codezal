@@ -352,6 +352,8 @@ fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
                 s.models.wanted = (!value.is_empty()).then(|| value.clone());
                 s.choices.error = None;
                 s.choices.stale = true;
+                // One that stopped is started again.
+                s.ensure_agent();
             }
             None => return,
         }

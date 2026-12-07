@@ -578,6 +578,27 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_chat_of_another_agent_lets_go_of_the_session_opened_ahead() {
+        for ahead in [
+            Ahead::Opening { cwd: "/p".into() },
+            Ahead::Ready {
+                session: "c1".into(),
+                cwd: "/p".into(),
+                choices: Box::default(),
+            },
+        ] {
+            let mut s = Host::for_test("/p");
+            s.chat_agent = Some("claude".into());
+            s.new_agent = Some("claude".into());
+            s.pool.sessions.insert("g1".into(), "gemini".into());
+            s.choices.ahead = ahead;
+            s.open_session("g1", "/p");
+            assert_eq!(s.choices.ahead, Ahead::None);
+            assert_eq!(s.chat_agent.as_deref(), Some("gemini"));
+        }
+    }
+
+    #[test]
     fn a_model_codezal_has_no_name_for_shows_without_its_provider() {
         let model = Choice {
             id: "model".into(),
