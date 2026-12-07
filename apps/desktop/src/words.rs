@@ -891,3 +891,19 @@ pub fn steer_returned(why: &str) -> String {
 pub fn commands() -> &'static str {
     pick("Komutlar", "Commands")
 }
+
+pub fn mode_switched(name: &str) -> String {
+    if tr() {
+        format!("İzin modu: {name}")
+    } else {
+        format!("Permission mode: {name}")
+    }
+}
+
+pub fn thinking_switched(name: &str) -> String {
+    if tr() {
+        format!("Düşünme: {name}")
+    } else {
+        format!("Thinking: {name}")
+    }
+}

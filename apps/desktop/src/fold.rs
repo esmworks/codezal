@@ -114,6 +114,15 @@ impl Fold {
         self.replaying = false;
     }
 
+    /// A line the window adds between messages, such as a change of model the person made.
+    pub fn marker(&mut self, kind: NoticeKind) {
+        let id = self.id("n");
+        self.transcript
+            .messages
+            .push(Message::Notice(Notice { id, kind }));
+        self.touch();
+    }
+
     fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
         // A replayed message's id is kept apart from those sent in the window, whose send times are recorded by id.
@@ -889,5 +898,18 @@ mod tests {
             (f.title.as_deref(), f.cost.as_deref()),
             (Some("Files"), Some("0.01 USD"))
         );
+    }
+
+    #[test]
+    fn a_marker_goes_after_what_was_said_and_moves_the_version() {
+        let mut f = Fold::new("s1");
+        f.user("hi", 0);
+        let before = f.version;
+        f.marker(NoticeKind::Text("Permission mode: Ask".into()));
+        assert!(f.version > before);
+        assert!(matches!(
+            f.transcript.messages.last(),
+            Some(Message::Notice(Notice { kind: NoticeKind::Text(t), .. })) if t == "Permission mode: Ask"
+        ));
     }
 }

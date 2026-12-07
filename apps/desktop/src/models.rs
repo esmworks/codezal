@@ -268,8 +268,8 @@ pub fn apply_wanted(s: &mut Host, session: &str) {
     if m.current == value || (other && !m.options.iter().any(|(v, _)| *v == value)) {
         return;
     }
-    m.current = value.clone();
-    choices::set(s, session, "model", &value);
+    let previous = std::mem::replace(&mut m.current, value.clone());
+    choices::set(s, session, "model", &value, &previous);
 }
 
 /// The answer to [`Ask::Models`].
@@ -358,14 +358,18 @@ fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
         match choices::current(s) {
             Some((session, c)) if !value.is_empty() => {
                 let session = session.to_owned();
-                let unchanged = c.model.as_ref().is_some_and(|m| m.current == value);
-                if !unchanged {
+                let previous = c
+                    .model
+                    .as_ref()
+                    .map(|m| m.current.clone())
+                    .unwrap_or_default();
+                if previous != value {
                     if let Some(m) =
                         choices::current_mut(s, &session).and_then(|c| c.model.as_mut())
                     {
                         m.current = value.clone();
                     }
-                    choices::set(s, &session, "model", &value);
+                    choices::set(s, &session, "model", &value, &previous);
                 }
             }
             Some(_) => {}

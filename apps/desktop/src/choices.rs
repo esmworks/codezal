@@ -4,6 +4,7 @@
 //! A session nobody writes to leaves nothing behind, and opening it early also starts its MCP servers before the
 //! first message rather than with it.
 
+use opencode_kit::model::{ModelRef, NoticeKind};
 use rune::{El, PopupAnchor, PopupItem, PopupMenu, Tx, el, icon, row, spacer, text};
 use serde_json::Value;
 use session_view::palette::Pal;
@@ -99,6 +100,8 @@ pub struct State {
     /// Picks sent and not answered yet; a message waits for them, so it runs with what was picked.
     busy: u32,
     held: Option<String>,
+    /// Picks sent, by session and option, with the value each had before.
+    sent: Vec<(String, String, String)>,
     /// Why the last pick did not take.
     pub error: Option<String>,
     /// The settings changed what a session would be offered; the one opened ahead is opened again.
@@ -295,6 +298,13 @@ pub fn configured(
     match result {
         Ok(v) => {
             s.choices.error = None;
+            // The value it had before the pick, which the window shows as soon as it is made.
+            let before = s
+                .choices
+                .sent
+                .iter()
+                .position(|(at, c, _)| *at == session && *c == config)
+                .map(|i| s.choices.sent.remove(i).2);
             if let Some(c) = current_mut(s, &session) {
                 // The mode is not among the options codezal lists back, so it is set here.
                 if config == "mode" {
@@ -305,8 +315,18 @@ pub fn configured(
                     c.options(&v["configOptions"]);
                 }
             }
+            let after =
+                current_mut(s, &session).and_then(|c| c.get_mut(&config).map(|c| c.clone()));
+            if let (Some(before), Some(after)) = (before, after) {
+                mark(s, &session, &before, &after);
+            }
         }
-        Err(why) => s.choices.error = Some(why),
+        Err(why) => {
+            s.choices
+                .sent
+                .retain(|(at, c, _)| !(*at == session && *c == config));
+            s.choices.error = Some(why);
+        }
     }
     if s.choices.busy == 0
         && let Some(text) = s.choices.held.take()
@@ -315,8 +335,46 @@ pub fn configured(
     }
 }
 
-pub fn set(s: &mut Host, session: &str, config: &str, value: &str) {
+/// The open chat says where a pick changed what it runs with, so a reply reads against the model and mode it had.
+/// A chat with nothing in it yet needs no such line.
+fn mark(s: &mut Host, session: &str, before: &str, after: &Choice) {
+    if before == after.current
+        || s.session.as_deref() != Some(session)
+        || s.fold.transcript.messages.is_empty()
+    {
+        return;
+    }
+    let model = |id: &str| ModelRef {
+        id: id.to_owned(),
+        ..ModelRef::default()
+    };
+    let kind = match after.id.as_str() {
+        "model" => NoticeKind::Model {
+            model: model(&after.current),
+            previous: Some(model(before)),
+        },
+        "mode" => NoticeKind::Text(words::mode_switched(&name_of(after))),
+        "thinking" => NoticeKind::Text(words::thinking_switched(&words::thinking_level(
+            &after.current,
+        ))),
+        _ => return,
+    };
+    s.fold.marker(kind);
+}
+
+fn name_of(c: &Choice) -> String {
+    c.options
+        .iter()
+        .find(|(v, _)| *v == c.current)
+        .map_or_else(|| c.current.clone(), |(_, n)| n.clone())
+}
+
+/// Sets `config` of `session` to `value`, from `previous`.
+pub fn set(s: &mut Host, session: &str, config: &str, value: &str, previous: &str) {
     s.choices.busy += 1;
+    s.choices
+        .sent
+        .push((session.to_owned(), config.to_owned(), previous.to_owned()));
     s.ask(Ask::Configure {
         session: session.to_owned(),
         config: config.to_owned(),
@@ -356,7 +414,7 @@ fn pick(s: &mut Host, config: &'static str, tx: &mut Tx) {
             if let Some(c) = current_mut(s, &session).and_then(|c| c.get_mut(config)) {
                 c.current = picked.to_owned();
             }
-            set(s, &session, config, picked);
+            set(s, &session, config, picked, &choice.current);
             tx.instant();
         },
     );
@@ -615,5 +673,98 @@ mod tests {
             options: vec![],
         };
         assert_eq!(short_model(&model), "local-model");
+    }
+
+    /// A host with chat `s1` open, said something in, and set to `state`.
+    fn chat(state: Value) -> Host {
+        let mut s = Host::for_test("/p");
+        s.session = Some("s1".into());
+        s.fold = crate::fold::Fold::new("s1");
+        s.fold.user("hi", 0);
+        s.choices.open = Some(("s1".into(), Choices::read(&state)));
+        s
+    }
+
+    fn last(s: &Host) -> Option<&NoticeKind> {
+        match s.fold.transcript.messages.last() {
+            Some(opencode_kit::model::Message::Notice(n)) => Some(&n.kind),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_picked_model_leaves_a_line_from_the_one_before() {
+        let options = json!([{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]);
+        let mut s = chat(
+            json!({"configOptions": [{"id": "model", "currentValue": "a", "options": options}]}),
+        );
+        // The window shows the pick at once, as the menu does, so the value before comes with the pick.
+        s.choices.busy = 1;
+        s.choices
+            .sent
+            .push(("s1".into(), "model".into(), "a".into()));
+        let answer =
+            json!({"configOptions": [{"id": "model", "currentValue": "b", "options": options}]});
+        configured(&mut s, "s1".into(), "model".into(), "b".into(), Ok(answer));
+        match last(&s) {
+            Some(NoticeKind::Model { model, previous }) => {
+                assert_eq!(model.id, "b");
+                assert_eq!(previous.as_ref().map(|p| p.id.as_str()), Some("a"));
+            }
+            k => panic!("{k:?}"),
+        }
+        assert!(s.choices.sent.is_empty());
+    }
+
+    #[test]
+    fn a_picked_mode_is_said_and_a_refused_one_is_not() {
+        let state = json!({"modes": {"currentModeId": "full-access", "availableModes": [{"id": "full-access"}, {"id": "ask"}]}});
+        let mut s = chat(state);
+        s.choices
+            .sent
+            .push(("s1".into(), "mode".into(), "full-access".into()));
+        configured(
+            &mut s,
+            "s1".into(),
+            "mode".into(),
+            "ask".into(),
+            Err("no".into()),
+        );
+        assert!(!matches!(last(&s), Some(NoticeKind::Text(_))));
+        assert!(s.choices.sent.is_empty());
+        s.choices
+            .sent
+            .push(("s1".into(), "mode".into(), "full-access".into()));
+        configured(
+            &mut s,
+            "s1".into(),
+            "mode".into(),
+            "ask".into(),
+            Ok(json!({})),
+        );
+        assert_eq!(
+            last(&s),
+            Some(&NoticeKind::Text(words::mode_switched(&words::mode_name(
+                "ask"
+            ))))
+        );
+    }
+
+    #[test]
+    fn an_empty_chat_gets_no_line() {
+        let state = json!({"modes": {"currentModeId": "full-access", "availableModes": [{"id": "full-access"}, {"id": "ask"}]}});
+        let mut s = chat(state);
+        s.fold = crate::fold::Fold::new("s1");
+        s.choices
+            .sent
+            .push(("s1".into(), "mode".into(), "full-access".into()));
+        configured(
+            &mut s,
+            "s1".into(),
+            "mode".into(),
+            "ask".into(),
+            Ok(json!({})),
+        );
+        assert!(s.fold.transcript.messages.is_empty());
     }
 }
