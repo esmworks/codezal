@@ -1,10 +1,13 @@
 //! The chats started here with another agent. That agent keeps each chat's history and opens it again, but it
 //! lists every session of its own program, those started elsewhere too; the window lists only the chats started in
 //! it, so this record says which they are, on which agent, in which folder, and what they are called. It is read
-//! without starting any program, so the sidebar shows them beside Codezal's own chats from the start.
+//! without starting any program, so the sidebar shows them beside Codezal's own chats from the start. It also keeps
+//! the models each agent offered last, which it tells only in an open session's options, so the model list can
+//! offer them before that agent's program runs.
 //!
 //! Kept in `desktop-chats.json` of codezal's home, a file of its own beside the window's other files.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,9 @@ pub struct Chat {
 pub struct Record {
     #[serde(default)]
     pub chats: Vec<Chat>,
+    /// By agent name, the models its last session offered: each one's value and name.
+    #[serde(default)]
+    pub models: BTreeMap<String, Vec<(String, String)>>,
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -85,6 +91,15 @@ impl Record {
             }
             None => false,
         }
+    }
+
+    /// Keeps the models agent `name` offers now; whether they differ from the ones kept.
+    pub fn keep_models(&mut self, name: &str, models: Vec<(String, String)>) -> bool {
+        if models.is_empty() || self.models.get(name) == Some(&models) {
+            return false;
+        }
+        self.models.insert(name.to_owned(), models);
+        true
     }
 
     /// Takes chat `id` off the list; its agent keeps its history. Whether it was one of the record's.
@@ -161,6 +176,9 @@ mod tests {
         let path = dir.join("desktop-chats.json");
         let mut r = Record::default();
         r.touch("c1", "claude", "/p", Some("Hi"), "2026-12-07T10:00:00Z");
+        let models = vec![("opus".to_owned(), "Opus".to_owned())];
+        assert!(r.keep_models("claude", models.clone()));
+        assert!(!r.keep_models("claude", models) && !r.keep_models("gemini", Vec::new()));
         r.store(Some(&path)).unwrap();
         assert_eq!(Record::load(Some(&path)), r);
         std::fs::write(&path, "{ not json").unwrap();

@@ -736,6 +736,15 @@ pub fn providers_connected(n: usize) -> String {
     }
 }
 
+/// The row of an agent whose models are not known yet: picking it starts the new chat there, which lists them.
+pub fn start_with(agent: &str) -> String {
+    if tr() {
+        format!("{agent} ile başla")
+    } else {
+        format!("Start with {agent}")
+    }
+}
+
 pub fn loading_models() -> &'static str {
     pick("Modeller alınıyor…", "Getting the models…")
 }

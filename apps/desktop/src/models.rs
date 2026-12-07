@@ -4,6 +4,10 @@
 //!
 //! The list comes from `_codezal/models`, which asks each connected provider for its models once and keeps them,
 //! so the menu codezal offers with a session lists them too after a pick.
+//!
+//! On the home screen the other agents whose programs are here are listed too, each with the models its last
+//! session offered: a pick there starts the new chat on that agent with that model. A chat stays on the agent it
+//! started on, so its list holds only that agent's models.
 
 use rune::{Align, El, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
 use serde_json::Value;
@@ -59,9 +63,14 @@ pub struct State {
     pub search: TextEdit,
     /// The group lit on the left: none for the recent picks, else a provider's id.
     pub group: Option<String>,
+    /// Codezal's providers and their models.
     pub list: Option<Vec<Provider>>,
     pub loading: bool,
     pub error: Option<String>,
+    /// The other agents to offer, by name and title, read when the list opens on the home screen.
+    pub agents: Vec<(String, String)>,
+    /// A model picked on the home screen for an agent whose session was not there yet: set once it is.
+    pub wanted: Option<String>,
 }
 
 /// Reads what `_codezal/models` gives.
@@ -107,19 +116,20 @@ pub fn toggle(s: &mut Host, tx: &mut Tx) {
         close(s, tx);
         return;
     }
-    if choices::current(s).is_none() {
+    let home = s.on_home();
+    if !home && choices::current(s).is_none() {
         return;
     }
+    s.models.agents = if home { other_agents() } else { Vec::new() };
     let st = &mut s.models;
     st.open = true;
     st.search = TextEdit::new("");
     st.search.focused = true;
     // The group that holds the model in use, else the recent picks.
     st.group = None;
-    if s.foreign() {
-        // Another agent lists its models only in the session's options, by its own names.
-        s.models.list = Some(vec![agent_models(s)]);
-    } else if s.models.list.is_none() && !s.models.loading {
+    // Another agent lists its models only in a session's options, by its own names; Codezal's providers are
+    // asked of Codezal's own agent, which always runs.
+    if (home || !s.foreign()) && s.models.list.is_none() && !s.models.loading {
         s.models.loading = true;
         s.models.error = None;
         s.ask(Ask::Models);
@@ -136,42 +146,110 @@ pub fn close(s: &mut Host, tx: &mut Tx) {
     tx.instant();
 }
 
-/// Lights the provider of the model in use when there are no recent picks to show first.
+/// Lights the group of the model in use: the recent picks first when it is Codezal's, else its agent's group.
 fn light_current(s: &mut Host) {
-    if !recent(s).is_empty() {
+    if s.chat_agent.is_none() && !recent(s).is_empty() {
         return;
     }
     let now = current(s);
-    let Some(list) = &s.models.list else { return };
-    s.models.group = list
+    let all = sources(s);
+    let ours = |g: &&Group| g.agent == s.chat_agent;
+    s.models.group = all
         .iter()
-        .find(|p| p.models.iter().any(|m| Some(&m.value) == now.as_ref()))
-        .or_else(|| list.first())
-        .map(|p| p.id.clone());
+        .filter(ours)
+        .find(|g| g.models.iter().any(|m| Some(&m.value) == now.as_ref()))
+        .or_else(|| all.iter().find(ours))
+        .or_else(|| all.first())
+        .and_then(|g| g.id.clone());
 }
 
-/// The models the open chat's options offer, under the agent's name.
-fn agent_models(s: &Host) -> Provider {
-    let models = choices::current(s)
+/// The other agents whose programs are here to start. Finding a program walks the `PATH`, so this is read when
+/// the list opens rather than as it is drawn.
+fn other_agents() -> Vec<(String, String)> {
+    crate::agents::choices()
+        .into_iter()
+        .filter(|c| c.installed && c.broken.is_none())
+        .filter_map(|c| Some((c.name?, c.title)))
+        .collect()
+}
+
+/// Agent `name`'s group: the models its session open now offers, else the ones its last session did.
+fn agent_group(s: &Host, name: &str, title: &str) -> Group {
+    let live = choices::current(s)
+        .filter(|_| s.chat_agent.as_deref() == Some(name))
         .and_then(|(_, c)| c.model.as_ref())
-        .map(|m| {
-            m.options
-                .iter()
-                .map(|(value, name)| Model {
-                    value: value.clone(),
-                    id: value.clone(),
-                    name: Some(name.clone()),
-                    window: None,
-                })
-                .collect()
+        .map(|m| m.options.clone());
+    let models = live
+        .or_else(|| s.record.models.get(name).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(value, label)| Model {
+            id: value.clone(),
+            value,
+            name: Some(label),
+            window: None,
         })
-        .unwrap_or_default();
-    Provider {
-        id: "agent".into(),
-        name: s.peer().map(|p| p.title.clone()).unwrap_or_default(),
+        .collect();
+    Group {
+        id: Some(format!("agent:{name}")),
+        agent: Some(name.to_owned()),
+        name: title.to_owned(),
         models,
         error: None,
     }
+}
+
+/// The groups there are to pick from, before the recent picks and the search: Codezal's providers, on the home
+/// screen and in a chat of Codezal's, then the other agents, all of them on the home screen and in a chat only
+/// its own.
+fn sources(s: &Host) -> Vec<Group> {
+    let home = s.on_home();
+    let mut out: Vec<Group> = Vec::new();
+    if home || !s.foreign() {
+        out.extend(s.models.list.iter().flatten().map(|p| Group {
+            id: Some(p.id.clone()),
+            agent: None,
+            name: p.name.clone(),
+            models: p.models.clone(),
+            error: p.error.clone(),
+        }));
+    }
+    let own_title = |name: &str| {
+        s.peer()
+            .filter(|p| !p.codezal)
+            .map_or_else(|| name.to_owned(), |p| p.title.clone())
+    };
+    if home {
+        for (name, title) in &s.models.agents {
+            out.push(agent_group(s, name, title));
+        }
+        // The agent new chats start on is offered even when it is not among those found, as one `--agent` names.
+        if let Some(name) = &s.chat_agent
+            && !s.models.agents.iter().any(|(n, _)| n == name)
+        {
+            out.push(agent_group(s, name, &own_title(name)));
+        }
+    } else if let Some(name) = &s.chat_agent {
+        out.push(agent_group(s, name, &own_title(name)));
+    }
+    out
+}
+
+/// Sets the session opened ahead to the model picked for it before it was there. Another agent's is set only to
+/// a model it offers, since the list it was picked from is the one its last session gave.
+pub fn apply_wanted(s: &mut Host, session: &str) {
+    let Some(value) = s.models.wanted.take() else {
+        return;
+    };
+    let other = s.chat_agent.is_some();
+    let Some(m) = choices::current_mut(s, session).and_then(|c| c.model.as_mut()) else {
+        return;
+    };
+    if m.current == value || (other && !m.options.iter().any(|(v, _)| *v == value)) {
+        return;
+    }
+    m.current = value.clone();
+    choices::set(s, session, "model", &value);
 }
 
 /// The answer to [`Ask::Models`].
@@ -192,9 +270,9 @@ pub fn forget(s: &mut Host) {
     s.models.list = None;
 }
 
-/// The recent picks still offered, newest first.
+/// The recent picks still offered, newest first. They are Codezal's, so a chat of another agent has none.
 fn recent(s: &Host) -> Vec<&Model> {
-    let Some(list) = &s.models.list else {
+    let Some(list) = s.models.list.as_ref().filter(|_| s.on_home() || !s.foreign()) else {
         return Vec::new();
     };
     s.settings
@@ -205,37 +283,41 @@ fn recent(s: &Host) -> Vec<&Model> {
         .collect()
 }
 
-/// A group on the left: its id (none for the recent picks), its name, and its models the search leaves.
-struct Group<'a> {
-    id: Option<&'a str>,
+/// A group on the left: the recent picks, one of Codezal's providers, or another agent.
+struct Group {
+    /// Its key: none for the recent picks, a provider's id, or `agent:` and an agent's name.
+    id: Option<String>,
+    /// The agent its models run on; `None` for Codezal's own.
+    agent: Option<String>,
     name: String,
-    models: Vec<&'a Model>,
-    error: Option<&'a str>,
+    models: Vec<Model>,
+    error: Option<String>,
 }
 
-fn groups<'a>(s: &'a Host, query: &str) -> Vec<Group<'a>> {
+/// The groups with the models the search leaves.
+fn groups(s: &Host, query: &str) -> Vec<Group> {
     let mut out = Vec::new();
-    let recent: Vec<&Model> = recent(s).into_iter().filter(|m| m.matches(query)).collect();
+    let recent: Vec<Model> = recent(s)
+        .into_iter()
+        .filter(|m| m.matches(query))
+        .cloned()
+        .collect();
     if !recent.is_empty() {
         out.push(Group {
             id: None,
+            agent: None,
             name: words::recent_models().to_owned(),
             models: recent,
             error: None,
         });
     }
-    for p in s.models.list.iter().flatten() {
-        let models: Vec<&Model> = p.models.iter().filter(|m| m.matches(query)).collect();
-        // A search leaves out the providers with nothing it found.
-        if !query.is_empty() && models.is_empty() {
+    for mut g in sources(s) {
+        g.models.retain(|m| m.matches(query));
+        // A search leaves out the groups with nothing it found.
+        if !query.is_empty() && g.models.is_empty() {
             continue;
         }
-        out.push(Group {
-            id: Some(&p.id),
-            name: p.name.clone(),
-            models,
-            error: p.error.as_deref(),
-        });
+        out.push(g);
     }
     out
 }
@@ -244,34 +326,63 @@ fn groups<'a>(s: &'a Host, query: &str) -> Vec<Group<'a>> {
 fn lit(s: &Host, groups: &[Group]) -> usize {
     groups
         .iter()
-        .position(|g| g.id == s.models.group.as_deref())
+        .position(|g| g.id == s.models.group)
         .unwrap_or(0)
 }
 
-/// Sets the composer's session to `value` and keeps it among the recent picks.
-fn pick(s: &mut Host, value: String, tx: &mut Tx) {
-    let Some((session, c)) = choices::current(s) else {
-        return;
-    };
-    let session = session.to_owned();
-    let unchanged = c.model.as_ref().is_some_and(|m| m.current == value);
-    if !unchanged {
-        if let Some(m) = choices::current_mut(s, &session).and_then(|c| c.model.as_mut()) {
-            m.current = value.clone();
+/// Sets the composer's session to `value` of `agent` (Codezal's own for `None`), and keeps one of Codezal's among
+/// the recent picks. On the home screen a pick of another agent's moves the new chat there and keeps that agent
+/// for the next ones; an empty `value` only moves it. A chat stays on its own agent.
+fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
+    if agent == s.chat_agent {
+        match choices::current(s) {
+            Some((session, c)) if !value.is_empty() => {
+                let session = session.to_owned();
+                let unchanged = c.model.as_ref().is_some_and(|m| m.current == value);
+                if !unchanged {
+                    if let Some(m) = choices::current_mut(s, &session).and_then(|c| c.model.as_mut()) {
+                        m.current = value.clone();
+                    }
+                    choices::set(s, &session, "model", &value);
+                }
+            }
+            Some(_) => {}
+            // No session could be opened for it here, as when it was signed out: picking tries again.
+            None if s.on_home() => {
+                s.models.wanted = (!value.is_empty()).then(|| value.clone());
+                s.choices.error = None;
+                s.choices.stale = true;
+            }
+            None => return,
         }
-        choices::set(s, &session, "model", &value);
+    } else {
+        if !s.on_home() {
+            return;
+        }
+        if let Some(name) = &agent
+            && let Err(why) = crate::agents::launch(name)
+        {
+            s.choices.error = Some(why);
+            close(s, tx);
+            return;
+        }
+        s.settings.prefs.agent = agent.clone();
+        s.use_agent(agent.clone());
+        s.models.wanted = (!value.is_empty()).then(|| value.clone());
     }
-    let recent = &mut s.settings.prefs.recent_models;
-    recent.retain(|v| *v != value);
-    recent.insert(0, value);
-    recent.truncate(RECENT);
+    if agent.is_none() && !value.is_empty() {
+        let recent = &mut s.settings.prefs.recent_models;
+        recent.retain(|v| *v != value);
+        recent.insert(0, value);
+        recent.truncate(RECENT);
+    }
     s.settings.save();
     close(s, tx);
 }
 
 fn group_row(p: &Pal, g: &Group, lit: bool, holds_current: bool) -> El {
-    let id = g.id.map(str::to_owned);
-    let key = format!("models-group-{}", g.id.unwrap_or("recent"));
+    let id = g.id.clone();
+    let key = format!("models-group-{}", g.id.as_deref().unwrap_or("recent"));
     let mut item = row()
         .key(key)
         .w_full()
@@ -316,8 +427,9 @@ fn tag(p: &Pal, label: String) -> El {
         .child(text(label).font(style(11.5, 400.0)).color(p.muted))
 }
 
-fn model_row(p: &Pal, m: &Model, current: bool) -> El {
+fn model_row(p: &Pal, m: &Model, agent: &Option<String>, current: bool) -> El {
     let value = m.value.clone();
+    let agent = agent.clone();
     let mut item = row()
         .key(format!("model-{}", m.value))
         .w_full()
@@ -341,11 +453,35 @@ fn model_row(p: &Pal, m: &Model, current: bool) -> El {
                 .center()
                 .children(current.then(|| icon(&icons::CHECK, 14.0).color(p.text))),
         )
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| pick(s, value.clone(), tx));
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| pick(s, agent.clone(), value.clone(), tx));
     if current {
         item = item.fill(p.hover);
     }
     item
+}
+
+/// The row of an agent whose models are not known yet, which starts the new chat on it.
+fn start_row(p: &Pal, agent: &str, title: &str) -> El {
+    let name = agent.to_owned();
+    row()
+        .key(format!("model-start-{agent}"))
+        .w_full()
+        .h(33.0)
+        .px(12.0)
+        .gap(8.0)
+        .radius(8.0)
+        .center_y()
+        .hover(p.hover)
+        .child(
+            text(words::start_with(title))
+                .font(style(13.0, 400.0))
+                .color(p.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(p.faint))
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| pick(s, Some(name.clone()), String::new(), tx))
 }
 
 fn note(p: &Pal, said: &str) -> El {
@@ -400,12 +536,11 @@ pub fn overlay(s: &Host, p: &Pal, window: (f32, f32)) -> Vec<El> {
                 .on_submit(|s: &mut Host, tx: &mut Tx| {
                     let query = crate::settings::fold(s.models.search.text.trim());
                     let groups = groups(s, &query);
-                    let first = groups
-                        .get(lit(s, &groups))
-                        .and_then(|g| g.models.first())
-                        .map(|m| m.value.clone());
-                    if let Some(value) = first {
-                        pick(s, value, tx);
+                    let first = groups.get(lit(s, &groups)).and_then(|g| {
+                        g.models.first().map(|m| (g.agent.clone(), m.value.clone()))
+                    });
+                    if let Some((agent, value)) = first {
+                        pick(s, agent, value, tx);
                     }
                 })
                 .grow(1.0)
@@ -421,21 +556,28 @@ pub fn overlay(s: &Host, p: &Pal, window: (f32, f32)) -> Vec<El> {
         .gap(2.0)
         .padding(6.0)
         .children(all.iter().enumerate().map(|(i, g)| {
-            let holds = g.models.iter().any(|m| Some(&m.value) == now.as_ref());
+            let holds = g.agent == s.chat_agent
+                && g.models.iter().any(|m| Some(&m.value) == now.as_ref());
             group_row(p, g, i == at, holds)
         }));
-    let right = match (shown, &s.models.error) {
-        (_, Some(e)) if s.models.list.is_none() => note(p, e),
-        _ if s.models.loading => note(p, words::loading_models()),
-        (None, _) => note(p, words::no_matching_model()),
-        (Some(g), _) if g.models.is_empty() => {
-            note(p, g.error.unwrap_or(words::no_matching_model()))
+    // Loading and its failure are of Codezal's providers, said while one of them, or nothing yet, is lit.
+    let codezal = shown.is_none_or(|g| g.agent.is_none());
+    let right = match shown {
+        _ if codezal && s.models.list.is_none() && s.models.error.is_some() => {
+            note(p, s.models.error.as_deref().unwrap_or_default())
         }
-        (Some(g), _) => col().w_full().gap(2.0).padding(6.0).children(
-            g.models
-                .iter()
-                .map(|m| model_row(p, m, Some(&m.value) == now.as_ref())),
-        ),
+        _ if codezal && s.models.loading => note(p, words::loading_models()),
+        None => note(p, words::no_matching_model()),
+        Some(g) if g.models.is_empty() => match &g.agent {
+            Some(name) if s.on_home() => start_row(p, name, &g.name),
+            _ => note(p, g.error.as_deref().unwrap_or(words::no_matching_model())),
+        },
+        Some(g) => {
+            let ours = g.agent == s.chat_agent;
+            col().w_full().gap(2.0).padding(6.0).children(g.models.iter().map(|m| {
+                model_row(p, m, &g.agent, ours && Some(&m.value) == now.as_ref())
+            }))
+        }
     };
     let body = row()
         .key("models-body")
@@ -535,6 +677,72 @@ mod tests {
         assert_eq!(list[0].models[1].label(), "Kimi");
         assert_eq!(list[0].models[1].window, None);
         assert_eq!(list[1].error.as_deref(), Some("no key yet"));
+    }
+
+    fn options(current: &str, values: &[&str]) -> choices::Choices {
+        choices::Choices {
+            model: Some(crate::settings::model::Choice {
+                id: "model".into(),
+                current: current.into(),
+                options: values.iter().map(|v| ((*v).into(), v.to_uppercase())).collect(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn ids(s: &Host) -> Vec<String> {
+        groups(s, "").into_iter().filter_map(|g| g.id).collect()
+    }
+
+    #[test]
+    fn the_home_screen_offers_every_agent_and_a_chat_only_its_own() {
+        let mut s = Host::for_test("/p");
+        s.settings.prefs.recent_models.clear();
+        s.models.list = Some(read(&json!({"providers": [
+            {"providerId": "go", "name": "Go", "models": [{"value": "go::glm", "id": "glm"}]}
+        ]})));
+        s.models.agents = vec![("claude".into(), "Claude".into()), ("gemini".into(), "Gemini".into())];
+        s.record.keep_models("claude", vec![("opus".into(), "Opus".into())]);
+        assert_eq!(ids(&s), ["go", "agent:claude", "agent:gemini"]);
+        let all = groups(&s, "");
+        assert_eq!(all[1].models[0].value, "opus");
+        assert_eq!(all[1].agent.as_deref(), Some("claude"));
+        assert!(all[2].models.is_empty());
+        // A search leaves out an agent with no models it found.
+        assert_eq!(groups(&s, "opus").len(), 1);
+
+        // A chat on Claude offers the models its session offers, and nothing of Codezal's.
+        s.session = Some("c1".into());
+        s.chat_agent = Some("claude".into());
+        s.choices.open = Some(("c1".into(), options("sonnet", &["sonnet", "haiku"])));
+        let all = groups(&s, "");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id.as_deref(), Some("agent:claude"));
+        assert_eq!(all[0].models.len(), 2);
+
+        // A chat of Codezal's offers only Codezal's providers.
+        s.chat_agent = None;
+        assert_eq!(ids(&s), ["go"]);
+    }
+
+    #[test]
+    fn a_model_picked_before_the_session_is_set_only_when_offered() {
+        let mut s = Host::for_test("/p");
+        s.chat_agent = Some("claude".into());
+        s.choices.ahead = choices::Ahead::Ready {
+            session: "a1".into(),
+            cwd: "/p".into(),
+            choices: Box::new(options("small", &["small", "big"])),
+        };
+        s.models.wanted = Some("big".into());
+        apply_wanted(&mut s, "a1");
+        assert_eq!(current(&s).as_deref(), Some("big"));
+        assert!(s.models.wanted.is_none());
+        // One the last list had and this session does not offer is let go.
+        s.models.wanted = Some("gone".into());
+        apply_wanted(&mut s, "a1");
+        assert_eq!(current(&s).as_deref(), Some("big"));
+        assert!(s.models.wanted.is_none());
     }
 
     #[test]

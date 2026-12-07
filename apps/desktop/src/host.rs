@@ -134,6 +134,12 @@ impl Host {
         s
     }
 
+    /// A window with nothing started and nothing read but the settings, for tests.
+    #[cfg(test)]
+    pub fn for_test(cwd: &str) -> Self {
+        Host::bare(cwd.to_owned())
+    }
+
     fn bare(cwd: String) -> Self {
         Host {
             knobs: Knobs::default(),
@@ -236,9 +242,11 @@ impl Host {
     pub fn use_agent(&mut self, name: Option<String>) {
         self.new_agent = name;
         self.queued = None;
-        crate::models::forget(self);
+        // A model picked for the agent left is not this one's.
+        self.models.wanted = None;
         self.new_session();
         self.choices.stale = true;
+        crate::choices::let_go_stale(self);
     }
 
     /// Stops what the session left had running, closes it in the agent and forgets its questions: their answers
@@ -339,10 +347,25 @@ impl Host {
 
     /// Writes the record, and reads the list again so the sidebar shows it.
     pub fn keep_record(&mut self) {
+        self.store_record();
+        self.ask(Ask::List);
+    }
+
+    fn store_record(&self) {
         if let Err(e) = self.record.store(crate::record::path().as_deref()) {
             eprintln!("codezal-desktop: could not keep the list of chats: {e}");
         }
-        self.ask(Ask::List);
+    }
+
+    /// Keeps the models another agent's session offers, for the model list to show before it runs again.
+    fn note_models(&mut self, name: &str, state: &serde_json::Value) {
+        let models = crate::choices::Choices::read(state)
+            .model
+            .map(|m| m.options)
+            .unwrap_or_default();
+        if self.record.keep_models(name, models) {
+            self.store_record();
+        }
     }
 
     /// Takes in what the agent sent; true when anything changed.
@@ -404,16 +427,21 @@ impl Host {
                 }
                 self.take(m);
             }
-            Incoming::Opened { ref session, .. } => {
+            Incoming::Opened {
+                ref session,
+                ref state,
+                ..
+            } => {
+                self.note_models(&name, state);
                 self.pool.sessions.insert(session.clone(), name);
                 self.take(m);
             }
-            Incoming::Prepared {
-                result: Ok((ref session, _)),
-                ..
-            } => {
-                self.pool.sessions.insert(session.clone(), name);
-                self.take(m);
+            Incoming::Prepared { cwd, result } => {
+                if let Ok((session, state)) = &result {
+                    self.note_models(&name, state);
+                    self.pool.sessions.insert(session.clone(), name.clone());
+                }
+                crate::choices::prepared(self, Some(&name), cwd, result);
             }
             Incoming::Forked {
                 result: Ok(ref v), ..
@@ -485,7 +513,9 @@ impl Host {
                         self.settled = true;
                     }
                 } else {
-                    // A new one: the message that asked for it is sent into it below.
+                    // A new one: the message that asked for it is sent into it below, after the model picked for
+                    // it before it was there.
+                    crate::models::apply_wanted(self, &session);
                     self.fold = RefCell::new(Fold::new(&session));
                     self.session = Some(session);
                 }
@@ -516,7 +546,7 @@ impl Host {
                 self.cards.quota.stale = true;
             }
             Incoming::Settings(answer) => crate::settings::take(self, answer),
-            Incoming::Prepared { cwd, result } => crate::choices::prepared(self, cwd, result),
+            Incoming::Prepared { cwd, result } => crate::choices::prepared(self, None, cwd, result),
             Incoming::Models(result) => crate::models::listed(self, result),
             Incoming::Quota { provider, result } => {
                 crate::cards::quota::taken(self, provider, result)

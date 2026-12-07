@@ -108,17 +108,12 @@ pub struct State {
 /// Opens a session ahead for the home screen's folder, once the agent of new chats is ready and nothing else is
 /// on its way.
 pub fn tick(s: &mut Host) {
+    let_go_stale(s);
     if s.pool.own.is_none() || s.agent_trouble().is_some() || !s.on_home() || s.wanted.is_some() {
         return;
     }
     if s.cwd.is_empty() {
         return;
-    }
-    // One on its way is let go of too: its answer, when it comes, finds it no longer asked for and closes it.
-    if std::mem::take(&mut s.choices.stale)
-        && let Ahead::Ready { session, .. } = std::mem::take(&mut s.choices.ahead)
-    {
-        s.ask(Ask::Close { session });
     }
     let here = s.cwd.clone();
     let again = match &s.choices.ahead {
@@ -140,6 +135,18 @@ pub fn tick(s: &mut Host) {
     }
 }
 
+/// Lets go of the session opened ahead once the settings changed what it would get, at once rather than when the
+/// agent of new chats is ready: a message sent while a newly picked agent starts must not go to the session the
+/// one before opened. One on its way is let go of too: its answer, when it comes, finds it no longer asked for and
+/// closes it.
+pub fn let_go_stale(s: &mut Host) {
+    if std::mem::take(&mut s.choices.stale)
+        && let Ahead::Ready { session, .. } = std::mem::take(&mut s.choices.ahead)
+    {
+        s.ask(Ask::Close { session });
+    }
+}
+
 /// The session opened ahead for this folder, handed to the first message: it becomes the open chat.
 pub fn take_ahead(s: &mut Host) -> Option<String> {
     match &s.choices.ahead {
@@ -156,6 +163,11 @@ pub fn take_ahead(s: &mut Host) -> Option<String> {
     Some(session)
 }
 
+/// Whether the session for the home screen's folder was opened ahead, or could not be.
+pub fn settled(s: &Host) -> bool {
+    matches!(&s.choices.ahead, Ahead::Ready { cwd, .. } | Ahead::Failed { cwd } if *cwd == s.cwd)
+}
+
 /// Whether the session for this folder is on its way, so a message waits for it instead of opening another.
 pub fn coming(s: &Host) -> bool {
     matches!(&s.choices.ahead, Ahead::Opening { cwd } if *cwd == s.cwd)
@@ -170,16 +182,25 @@ pub fn hold(s: &mut Host, text: &str) -> bool {
     true
 }
 
-/// The answer to [`Ask::Prepare`].
-pub fn prepared(s: &mut Host, cwd: String, result: Result<(String, Value), String>) {
-    let asked = matches!(&s.choices.ahead, Ahead::Opening { cwd: c } if *c == cwd);
+/// The answer to [`Ask::Prepare`] from agent `from` (Codezal's own for `None`). One from an agent new chats no
+/// longer start on was asked for before a switch, and is closed like one for a folder the window has left.
+pub fn prepared(
+    s: &mut Host,
+    from: Option<&str>,
+    cwd: String,
+    result: Result<(String, Value), String>,
+) {
+    let mine = from == s.chat_agent.as_deref();
+    let asked = mine && matches!(&s.choices.ahead, Ahead::Opening { cwd: c } if *c == cwd);
     match result {
         Ok((session, state)) if asked && cwd == s.cwd => {
             s.choices.ahead = Ahead::Ready {
-                session,
+                session: session.clone(),
                 cwd,
                 choices: Box::new(Choices::read(&state)),
             };
+            // A model picked for it before it was there is set before any message goes to it.
+            crate::models::apply_wanted(s, &session);
             // A message sent while it was on its way goes to it now.
             if s.opening
                 && s.session.is_none()
@@ -198,7 +219,11 @@ pub fn prepared(s: &mut Host, cwd: String, result: Result<(String, Value), Strin
         }
         Err(why) => {
             eprintln!("codezal-desktop: could not open a session ahead for {cwd}: {why}");
+            if !mine {
+                return;
+            }
             if asked {
+                s.models.wanted = None;
                 s.choices.ahead = Ahead::Failed { cwd: cwd.clone() };
                 // A subscription's program that is signed out says so here, with how to sign in, before anything
                 // is typed rather than after.
@@ -392,6 +417,16 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
     let mut items = vec![session_view::composer::attach_button::<Host>(p)];
     let Some((_, c)) = current(s) else {
         items.push(spacer().key("room").h(28.0).min_w(0.0));
+        // On the home screen the model list is also how to start with another agent, so it stays at hand while
+        // no session could be opened, as when a subscription is signed out.
+        if s.on_home() && !coming(s) {
+            let label = match (s.peer().filter(|p| !p.codezal), &s.chat_agent) {
+                (Some(peer), _) => peer.title.clone(),
+                (None, Some(name)) => name.clone(),
+                (None, None) => words::no_models().to_owned(),
+            };
+            items.push(chip(p, "model", None, label, p.muted));
+        }
         return items;
     };
     if let Some(mode) = &c.mode {
@@ -513,6 +548,33 @@ mod tests {
         // A mode Codezal knows by that id keeps the window's own name for it.
         assert_eq!(mode.options[1], ("plan".into(), words::mode_name("plan")));
         assert_eq!(mode.options[2], ("bare".into(), "bare".into()));
+    }
+
+    #[test]
+    fn a_session_opened_ahead_is_taken_only_from_the_agent_new_chats_start_on() {
+        let mut s = Host::for_test("/p");
+        s.chat_agent = Some("claude".into());
+        s.choices.ahead = Ahead::Opening { cwd: "/p".into() };
+        // Asked of Codezal's own before the switch: not this one's.
+        prepared(&mut s, None, "/p".into(), Ok(("z1".into(), json!({}))));
+        assert_eq!(s.choices.ahead, Ahead::Opening { cwd: "/p".into() });
+        prepared(&mut s, None, "/p".into(), Err("no key".into()));
+        assert!(s.choices.error.is_none());
+        prepared(&mut s, Some("claude"), "/p".into(), Ok(("c1".into(), json!({}))));
+        assert!(matches!(&s.choices.ahead, Ahead::Ready { session, .. } if session == "c1"));
+    }
+
+    #[test]
+    fn a_switch_lets_go_of_the_session_opened_ahead_before_the_new_agent_is_ready() {
+        let mut s = Host::for_test("/p");
+        s.choices.ahead = Ahead::Ready {
+            session: "z1".into(),
+            cwd: "/p".into(),
+            choices: Box::default(),
+        };
+        s.use_agent(Some("claude".into()));
+        assert_eq!(s.choices.ahead, Ahead::None);
+        assert!(take_ahead(&mut s).is_none());
     }
 
     #[test]

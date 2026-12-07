@@ -377,7 +377,10 @@ fn main() {
                 .id("codezal.settings")
                 .key_equivalent("mod+comma".parse().expect("a valid shortcut")),
         )
-        // A headless capture with --settle waits for the turn or the session asked for at start.
-        .settle_ready(Duration::from_secs(90), |s: &Host| s.settled)
+        // A headless capture with --settle waits for the turn or the session asked for at start, and on the home
+        // screen for its session opened ahead, which brings the composer's choices.
+        .settle_ready(Duration::from_secs(90), |s: &Host| {
+            s.settled && (!s.on_home() || choices::settled(s))
+        })
         .run();
 }
