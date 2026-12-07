@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use crate::{auth, qualify, Engine};
 
 use codezal_protocol::method::{
-    MODELS, PROVIDERS_LOGIN as LOGIN, PROVIDERS_LOGOUT as LOGOUT, PROVIDERS_REACHABLE as PROVIDERS,
-    QUOTA,
+    MODELS, PROVIDERS_ADD as ADD, PROVIDERS_LOGIN as LOGIN, PROVIDERS_LOGOUT as LOGOUT,
+    PROVIDERS_REACHABLE as PROVIDERS, QUOTA,
 };
 
 /// Answers one of the methods above; `None` for any other method.
@@ -27,6 +27,7 @@ pub async fn handle(
         PROVIDERS => Ok(providers(engine)),
         LOGIN => login(engine, params).await,
         LOGOUT => logout(engine, params),
+        ADD => add(engine, params).await,
         MODELS => Ok(models(engine, params).await),
         QUOTA => crate::quota::quota(engine, params).await,
         _ => return None,
@@ -47,8 +48,7 @@ fn string_param<'a>(params: &'a Value, name: &str) -> Result<&'a str, RpcError> 
 fn providers(engine: &Engine) -> Value {
     let active = engine.active_provider();
     let list: Vec<Value> = engine
-        .config
-        .providers
+        .provider_entries()
         .iter()
         .map(|e| {
             json!({
@@ -70,10 +70,7 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
     let id = string_param(params, "providerId")?;
     let key = string_param(params, "apiKey")?;
     let entry = engine
-        .config
-        .providers
-        .iter()
-        .find(|e| e.id == id)
+        .provider_entry(id)
         .ok_or_else(|| RpcError::invalid_params(format!("unknown provider `{id}`")))?;
     // Keys are printable ASCII; anything else (a typographic dash, a stray control character) would only fail
     // every later request.
@@ -120,6 +117,86 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
     }))
 }
 
+/// Adds a provider at the address the person gives (`name`, `apiType`, `baseUrl`, and `apiKey` when it needs one).
+/// It is asked for its models first: one that cannot be reached, or refuses the key, leaves nothing behind.
+async fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
+    let name = string_param(params, "name")?;
+    let api_type = string_param(params, "apiType")?;
+    let base_url = string_param(params, "baseUrl")?.trim_end_matches('/');
+    let key = params
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    let api = match api_type {
+        "openai" | "anthropic" => codezal_providers::ApiType::from_acp(api_type)
+            .ok_or_else(|| RpcError::invalid_params("unknown apiType"))?,
+        _ => return Err(RpcError::invalid_params("apiType is openai or anthropic")),
+    };
+    if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+        return Err(RpcError::invalid_params(
+            "the address starts with https:// or http://",
+        ));
+    }
+    if key.is_some_and(|k| !k.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err(RpcError::invalid_params(
+            "the key holds spaces or characters keys never have; check it and try again",
+        ));
+    }
+    let taken: Vec<String> = engine
+        .provider_entries()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    let id = crate::added_providers::new_id(name, &taken);
+    let entry = crate::config::added_entry(&id, name, api, base_url, key);
+    let cfg = entry
+        .ready()
+        .cloned()
+        .ok_or_else(|| RpcError::internal("the provider cannot be called"))?;
+    let (listed, warning) = match list_models(&engine.http, &cfg).await {
+        Ok(models) => (models, None),
+        Err(ListError::Rejected) => {
+            return Err(RpcError::auth_required(
+                "key_rejected",
+                match key {
+                    Some(_) => "the provider refused this key; check it and try again",
+                    None => "the provider asks for a key; go back and enter one",
+                },
+            ))
+        }
+        Err(e @ (ListError::Unreachable(_) | ListError::Unusable)) => {
+            return Err(RpcError::invalid_params(format!(
+                "{e}; nothing was added, check the address and try again"
+            )))
+        }
+        Err(e @ ListError::Unavailable(_)) => {
+            (Vec::new(), Some(format!("added without a model list: {e}")))
+        }
+    };
+    crate::added_providers::add(engine.home(), &id, name, api_type, base_url)
+        .map_err(|e| RpcError::internal(format!("cannot keep the provider: {e:#}")))?;
+    let mut warning = warning;
+    if let Some(k) = key {
+        if let Err(e) = auth::save(engine.home(), &id, k) {
+            tracing::warn!("cannot save the key of `{id}`: {e}");
+            warning = Some(format!(
+                "the key works but could not be saved ({e}); it lasts until codezal quits"
+            ));
+        }
+    }
+    engine.add_provider(entry);
+    if !listed.is_empty() {
+        engine.set_listed(&id, listed);
+    }
+    Ok(json!({
+        "providerId": id,
+        "name": name,
+        "warning": warning,
+        "models": model_rows(engine, &id, &engine.listed(&id).unwrap_or_default()),
+    }))
+}
+
 fn logout(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
     let id = string_param(params, "providerId")?;
     let removed = auth::remove(engine.home(), id)
@@ -137,10 +214,9 @@ async fn models(engine: &Engine, params: &Value) -> Value {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let ids: Vec<String> = engine
-        .config
-        .providers
-        .iter()
-        .map(|e| e.id.clone())
+        .provider_entries()
+        .into_iter()
+        .map(|e| e.id)
         .filter(|id| only.is_none_or(|o| o == id) && engine.connected(id))
         .collect();
     let lookups = ids.iter().map(|id| async move {
@@ -155,13 +231,7 @@ async fn models(engine: &Engine, params: &Value) -> Value {
         // The provider in use is offered even when its variable is unset; asking it without a key would only be
         // refused, and blame a key nobody gave.
         if engine.key_source(id) == Some("none") {
-            if let Some(var) = engine
-                .config
-                .providers
-                .iter()
-                .find(|e| &e.id == id)
-                .and_then(|e| e.api_key_env.as_deref())
-            {
+            if let Some(var) = engine.provider_entry(id).and_then(|e| e.api_key_env) {
                 return (
                     id,
                     Err(format!(
@@ -184,11 +254,8 @@ async fn models(engine: &Engine, params: &Value) -> Value {
         .into_iter()
         .map(|(id, got)| {
             let name = engine
-                .config
-                .providers
-                .iter()
-                .find(|e| &e.id == id)
-                .map(|e| e.name.clone())
+                .provider_entry(id)
+                .map(|e| e.name)
                 .unwrap_or_else(|| id.clone());
             let (listed, error) = match got {
                 Ok(m) => (m, None),
@@ -292,6 +359,74 @@ mod tests {
         assert!(!r.to_string().contains("good\""));
         let all = handle(&e, PROVIDERS, &json!({})).await.unwrap().unwrap();
         assert!(!all.to_string().contains("good\""));
+    }
+
+    #[tokio::test]
+    async fn a_provider_added_at_an_address_is_offered_and_kept_for_the_next_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = provider("200 OK", r#"{"data":[{"id":"qwen"}]}"#).await;
+        let e = engine(dir.path(), &base);
+        let add_it = |key: Option<&str>| {
+            let mut params =
+                json!({"name": "My Lab", "apiType": "openai", "baseUrl": format!("{base}/")});
+            if let Some(k) = key {
+                params["apiKey"] = json!(k);
+            }
+            params
+        };
+        let r = handle(&e, ADD, &add_it(Some("lab-key")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["providerId"], "my-lab");
+        assert_eq!(r["models"][0]["value"], "my-lab::qwen");
+        assert_eq!(e.key_source("my-lab"), Some("saved"));
+        assert!(e.connected("my-lab"));
+        let all = handle(&e, PROVIDERS, &json!({})).await.unwrap().unwrap();
+        assert!(all["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["providerId"] == "my-lab"));
+        assert!(!all.to_string().contains("lab-key"));
+        // A second one of the same name gets its own id; one without a key is connected too.
+        let r = handle(&e, ADD, &add_it(None)).await.unwrap().unwrap();
+        assert_eq!(r["providerId"], "my-lab-2");
+        assert!(e.connected("my-lab-2"));
+        // The next run reads them back, with the key, and config.json is left alone.
+        let next = crate::Config::load(dir.path()).unwrap();
+        let lab = next.providers.iter().find(|p| p.id == "my-lab").unwrap();
+        assert!(lab.saved.is_some());
+        assert_eq!(lab.base_url, base);
+        assert!(!dir.path().join("config.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_cannot_be_reached_or_refuses_is_not_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = provider("401 Unauthorized", "{}").await;
+        let e = engine(dir.path(), &refused);
+        let add = |base: &str| json!({"name": "X", "apiType": "openai", "baseUrl": base});
+        let r = handle(&e, ADD, &add(&refused)).await.unwrap().unwrap_err();
+        assert!(
+            r.to_string().contains("asks for a key") || format!("{r:?}").contains("asks for a key")
+        );
+        let r = handle(&e, ADD, &add("http://127.0.0.1:1/v1"))
+            .await
+            .unwrap();
+        assert!(r.is_err());
+        let r = handle(&e, ADD, &add("ftp://example.com")).await.unwrap();
+        assert!(r.is_err());
+        let r = handle(
+            &e,
+            ADD,
+            &json!({"name": "X", "apiType": "gemini", "baseUrl": refused}),
+        )
+        .await
+        .unwrap();
+        assert!(r.is_err());
+        assert!(!crate::added_providers::path(dir.path()).exists());
+        assert!(e.provider_entry("x").is_none());
     }
 
     #[tokio::test]

@@ -29,6 +29,7 @@ use crate::view::Target;
 const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 use crate::Options;
 
+mod add_provider;
 mod agents;
 mod background;
 mod commands;
@@ -138,6 +139,8 @@ enum Done {
     Providers(Result<Value, RpcError>),
     /// The answer to a key typed for a provider.
     LoggedIn(String, Result<Value, RpcError>),
+    /// `/providers` › Other: the provider was added, or why not.
+    Added(Result<Value, RpcError>),
     LoggedOut(String, Result<Value, RpcError>),
     /// The messages of the session that can be gone back to.
     Checkpoints(Result<Value, RpcError>),
@@ -1027,6 +1030,7 @@ impl App {
                     }
                 }
             },
+            Done::Added(r) => self.added(r),
             Done::LoggedIn(id, r) => {
                 let at = self.picker.iter().rposition(|s| {
                     s.kind == crate::picker::Kind::Key && s.provider.as_deref() == Some(id.as_str())

@@ -109,7 +109,7 @@ pub(super) fn draw_picker(
     let room = (area.height as usize * 7 / 10)
         .saturating_sub(chrome)
         .max(3);
-    let list_rows = if s.kind == Kind::Key {
+    let list_rows = if s.is_field() {
         s.prompt.len().max(1)
     } else {
         lines.len().clamp(1, room)
@@ -135,7 +135,7 @@ pub(super) fn draw_picker(
     }
 
     let search = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
-    if s.kind == Kind::Key {
+    if s.is_field() {
         draw_key_field(f, inner, s);
         return;
     }
@@ -413,18 +413,29 @@ pub(super) fn draw_question(f: &mut Frame, area: Rect, asked: &crate::app::Asked
 fn draw_key_field(f: &mut Frame, inner: Rect, s: &crate::picker::Screen) {
     let dim = fg(theme().dim);
     let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
+    use crate::picker::{Kind, Step};
     let typed = s.secret.chars().count();
-    let label = "API key  ";
-    let count = if typed > 0 {
+    let (label, empty) = match s.kind {
+        Kind::Field(Step::Address) => ("Address  ", "such as https://api.example.com/v1"),
+        Kind::Field(Step::Name) => ("Name  ", "as the lists show it"),
+        Kind::Field(_) => ("API key  ", "leave it empty if it needs none"),
+        _ => ("API key  ", "paste or type it here"),
+    };
+    let count = if typed > 0 && s.hides() {
         format!("  {typed} characters")
     } else {
         String::new()
     };
     let room = (field.width as usize).saturating_sub(label.len() + count.len() + 1);
-    let dots = "•".repeat(typed.min(room));
+    // A key is shown as dots; an address or a name as typed, its end in view.
+    let dots: String = if s.hides() {
+        "•".repeat(typed.min(room))
+    } else {
+        s.secret.chars().skip(typed.saturating_sub(room)).collect()
+    };
     let mut spans = vec![Span::styled(label, dim)];
     if typed == 0 {
-        spans.push(Span::styled("paste or type it here", dim));
+        spans.push(Span::styled(empty, dim));
     } else {
         spans.push(Span::raw(dots.clone()));
         spans.push(Span::styled(count, dim));

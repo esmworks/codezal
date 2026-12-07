@@ -4,6 +4,7 @@
 //! reaper). [`session::Session`] runs turns. [`server`] speaks ACP over a pair of byte streams and is the only
 //! way clients reach the engine, the TUI included.
 
+pub mod added_providers;
 pub mod agents;
 pub mod auth;
 pub mod catalog;
@@ -39,7 +40,7 @@ use codezal_providers::models::ModelInfo;
 use codezal_providers::{make_provider, ApiType, Provider, ProviderConfig};
 use codezal_store::Store;
 
-pub use config::Config;
+pub use config::{Config, ProviderEntry};
 pub use session::Session;
 
 /// How the model's questions reach the person, as the client said in `initialize`.
@@ -99,6 +100,8 @@ struct Providers {
     logged_out: BTreeSet<String>,
     /// What each provider's endpoint listed in this run.
     listed: BTreeMap<String, Vec<ModelInfo>>,
+    /// Providers a client added in this run (`_codezal/providers/add`), after the config's.
+    added: Vec<ProviderEntry>,
 }
 
 /// Separates a provider from a model in a model value: `opencode-go::glm-5.4`. Model ids hold `/` and `:`
@@ -316,10 +319,9 @@ impl Engine {
             .clone()
             .filter(|a| lists(a))
             .or_else(|| {
-                self.config
-                    .providers
-                    .iter()
-                    .map(|e| e.id.clone())
+                self.provider_entries()
+                    .into_iter()
+                    .map(|e| e.id)
                     .find(|id| self.connected(id) && lists(id))
             })
             .or(active);
@@ -342,7 +344,12 @@ impl Engine {
         if let Some(c) = p.from_client.get(id).or_else(|| p.logged_in.get(id)) {
             return Some(c.clone());
         }
-        let entry = self.config.providers.iter().find(|e| e.id == id)?;
+        let entry = self
+            .config
+            .providers
+            .iter()
+            .chain(&p.added)
+            .find(|e| e.id == id)?;
         if p.logged_out.contains(id) {
             entry.env.clone()
         } else {
@@ -360,7 +367,12 @@ impl Engine {
         if p.logged_in.contains_key(id) {
             return Some("saved");
         }
-        let entry = self.config.providers.iter().find(|e| e.id == id)?;
+        let entry = self
+            .config
+            .providers
+            .iter()
+            .chain(&p.added)
+            .find(|e| e.id == id)?;
         if entry.saved.is_some() && !p.logged_out.contains(id) {
             Some("saved")
         } else if entry.env_has_key() {
@@ -378,11 +390,40 @@ impl Engine {
         match self.key_source(id) {
             Some("client" | "saved" | "env") => true,
             Some(_) => {
-                let entry = self.config.providers.iter().find(|e| e.id == id);
+                let entry = self.provider_entry(id);
                 entry.is_some_and(|e| e.api_key_env.is_none())
                     || self.active_provider().as_deref() == Some(id)
             }
             None => false,
+        }
+    }
+
+    /// Every provider: the config's, then those a client added in this run.
+    pub fn provider_entries(&self) -> Vec<ProviderEntry> {
+        let mut all = self.config.providers.clone();
+        if let Ok(p) = self.providers.read() {
+            all.extend(p.added.iter().cloned());
+        }
+        all
+    }
+
+    /// Provider `id`, of the config or added in this run.
+    pub fn provider_entry(&self, id: &str) -> Option<ProviderEntry> {
+        let p = self.providers.read().ok()?;
+        self.config
+            .providers
+            .iter()
+            .chain(&p.added)
+            .find(|e| e.id == id)
+            .cloned()
+    }
+
+    /// Offers `entry` from now on, as a client added it.
+    pub fn add_provider(&self, entry: ProviderEntry) {
+        if let Ok(mut p) = self.providers.write() {
+            p.added.retain(|e| e.id != entry.id);
+            p.logged_out.remove(&entry.id);
+            p.added.push(entry);
         }
     }
 
@@ -418,8 +459,8 @@ impl Engine {
 
     /// The models the config file lists for provider `id`.
     pub fn configured_models(&self, id: &str) -> Vec<String> {
-        let entry = self.config.providers.iter().find(|e| e.id == id);
-        entry.map(|e| e.models.clone()).unwrap_or_default()
+        let entry = self.provider_entry(id);
+        entry.map(|e| e.models).unwrap_or_default()
     }
 
     /// The models known for provider `id` without asking it: those of the config file, else those it listed.
@@ -443,8 +484,7 @@ impl Engine {
         }
         self.config.model.as_deref() == Some(value)
             || self
-                .config
-                .providers
+                .provider_entries()
                 .iter()
                 .any(|e| self.known_models(&e.id).iter().any(|m| m == value))
     }

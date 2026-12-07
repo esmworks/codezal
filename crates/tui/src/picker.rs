@@ -1,7 +1,8 @@
 //! Pickers: a window in the middle of the screen with a search line over a list, for choosing a model, a session
 //! and the like. Pickers stack, so one can open another, and Esc goes back one step. Every picker takes the same
-//! keys: letters search, Up and Down choose, Enter picks, Esc clears the search and then goes back. The one
-//! screen that is not a list, the key field, takes a secret instead of a search and never shows it.
+//! keys: letters search, Up and Down choose, Enter picks, Esc clears the search and then goes back. The screens
+//! that are not a list are fields: the key field takes a secret instead of a search and never shows it, and the
+//! steps of adding a provider take its address and name.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -25,6 +26,10 @@ pub enum Kind {
     Providers,
     /// The API key of `Screen::provider`.
     Key,
+    /// The kind of API of a provider to add (`/providers` › Other).
+    Api,
+    /// A step of adding a provider; `Screen::provider` holds the kind of API picked.
+    Field(Step),
     /// The user's messages in the session, newest first, to go back to one.
     Rewind,
     /// Whether going back to the message at this place in the history puts the files back too.
@@ -68,8 +73,20 @@ impl Listing {
     }
 }
 
+/// A step of adding a provider at an address of the person's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Address,
+    Name,
+    /// Its key, which may be left empty: a local server often needs none.
+    Key,
+}
+
 /// What a `/providers` row's id starts with when it is an agent to switch to rather than a provider.
 pub const AGENT_ROW: &str = "agent:";
+
+/// The id of the `/providers` row that adds a provider at an address of the person's.
+pub const OTHER_ROW: &str = "other:";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -166,6 +183,31 @@ impl Screen {
         s
     }
 
+    /// A step of adding a provider of API `api`, with `value` typed in already.
+    pub fn field(step: Step, api: &str, value: &str, prompt: Vec<String>) -> Self {
+        let title = match step {
+            Step::Address => "Address",
+            Step::Name => "Name",
+            Step::Key => "Key",
+        };
+        let mut s = Screen::new(Kind::Field(step), title);
+        s.provider = Some(api.to_string());
+        s.secret = value.to_string();
+        s.prompt = prompt;
+        s.loading = false;
+        s
+    }
+
+    /// Whether it takes a line typed in rather than a search over a list.
+    pub fn is_field(&self) -> bool {
+        matches!(self.kind, Kind::Key | Kind::Field(_))
+    }
+
+    /// Whether what is typed into it stays hidden: a key.
+    pub fn hides(&self) -> bool {
+        matches!(self.kind, Kind::Key | Kind::Field(Step::Key))
+    }
+
     /// Fills the list again, keeping the selected row where it still is.
     pub fn replace_rows(&mut self, rows: Vec<Row>) {
         let was = self.selected_row().map(|r| r.id.clone());
@@ -182,11 +224,13 @@ impl Screen {
 
     /// Text pasted while this picker is open: into the key, or into the search.
     pub fn paste(&mut self, text: &str) {
-        if self.kind == Kind::Key {
+        if self.is_field() {
             if !self.loading {
-                // A key has no spaces; a copied one often ends in a newline.
+                // A key or an address has no spaces; a copied one often ends in a newline. A name may have some.
+                let spaces = self.kind == Kind::Field(Step::Name);
+                let text = text.lines().collect::<Vec<_>>().join(" ");
                 self.secret
-                    .extend(text.chars().filter(|c| !c.is_whitespace()));
+                    .extend(text.chars().filter(|c| spaces || !c.is_whitespace()));
                 self.note = None;
             }
             return;
@@ -290,7 +334,7 @@ impl Screen {
 
     pub fn key(&mut self, key: KeyEvent, page: usize) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.kind == Kind::Key {
+        if self.is_field() {
             return self.key_field_key(key, ctrl);
         }
         let len = self.shown().len();
@@ -389,15 +433,18 @@ impl Screen {
         if self.loading {
             return Action::None;
         }
+        // Only a provider's key may be left empty.
+        let may_be_empty = self.kind == Kind::Field(Step::Key);
+        let spaces = self.kind == Kind::Field(Step::Name);
         match key.code {
-            KeyCode::Enter if !self.secret.trim().is_empty() => {
+            KeyCode::Enter if may_be_empty || !self.secret.trim().is_empty() => {
                 return Action::Submit(self.secret.trim().to_string())
             }
             KeyCode::Backspace => {
                 self.secret.pop();
             }
             KeyCode::Char('u') if ctrl => self.secret.clear(),
-            KeyCode::Char(c) if !ctrl && !c.is_whitespace() => self.secret.push(c),
+            KeyCode::Char(c) if !ctrl && (spaces || !c.is_whitespace()) => self.secret.push(c),
             _ => return Action::None,
         }
         self.note = None;
@@ -419,6 +466,9 @@ impl Screen {
                 "↑↓ choose · Enter connect · Ctrl+K new key · Ctrl+D forget key · Esc back".into()
             }
             Kind::Key => "Enter check and save · Ctrl+U clear · Esc back".into(),
+            Kind::Api => "↑↓ choose · Enter next · Esc back".into(),
+            Kind::Field(Step::Key) => "Enter check and add · Ctrl+U clear · Esc back".into(),
+            Kind::Field(_) => "Enter next · Ctrl+U clear · Esc back".into(),
             Kind::Sessions { list } => format!(
                 "↑↓ choose · Enter open · Ctrl+A {} · Ctrl+D delete · Tab {} · Esc back",
                 if list == Listing::Archived {
@@ -621,6 +671,25 @@ mod tests {
         s.key(ctrl_u, 5);
         assert!(s.secret.is_empty());
         assert_eq!(s.key(key(KeyCode::Enter), 5), Action::None);
+    }
+
+    #[test]
+    fn a_name_takes_spaces_and_a_provider_key_may_be_left_empty() {
+        let mut name = Screen::field(Step::Name, "openai", "lab", vec![]);
+        for c in " box".chars() {
+            name.key(key(KeyCode::Char(c)), 5);
+        }
+        assert_eq!(
+            name.key(key(KeyCode::Enter), 5),
+            Action::Submit("lab box".into())
+        );
+        let mut address = Screen::field(Step::Address, "openai", "", vec![]);
+        assert_eq!(address.key(key(KeyCode::Enter), 5), Action::None);
+        address.paste("http://x/v1 \n");
+        assert_eq!(address.secret, "http://x/v1");
+        let mut k = Screen::field(Step::Key, "openai", "", vec![]);
+        assert!(k.hides() && !address.hides());
+        assert_eq!(k.key(key(KeyCode::Enter), 5), Action::Submit(String::new()));
     }
 
     #[test]

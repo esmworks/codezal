@@ -1112,18 +1112,15 @@ async fn config_options(engine: &Engine, s: &Session) -> Value {
         })
         .or_else(|| engine.default_model())
         .unwrap_or_default();
-    let ids: Vec<&str> = engine
-        .config
-        .providers
+    let entries = engine.provider_entries();
+    let ids: Vec<&str> = entries
         .iter()
         .map(|e| e.id.as_str())
         .filter(|id| engine.connected(id))
         .collect();
     let mut options: Vec<Value> = Vec::new();
     for id in &ids {
-        let name = engine
-            .config
-            .providers
+        let name = entries
             .iter()
             .find(|e| e.id == *id)
             .map(|e| e.name.as_str())

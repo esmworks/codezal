@@ -37,6 +37,8 @@ pub(crate) enum Then {
     Models(String),
     /// The field for its key.
     Key(String),
+    /// The steps of adding one at an address of the person's.
+    Other,
 }
 
 /// The group of the subscriptions in `/providers`, between the providers connected and those not.
@@ -258,6 +260,15 @@ impl App {
         }
     }
 
+    /// `/providers` › Other: its steps, on Codezal's own agent, which is gone back to first if another is in use.
+    pub(super) fn pick_other(&mut self) {
+        if self.peer.codezal {
+            self.open_other();
+        } else {
+            self.switch_then(Then::Other);
+        }
+    }
+
     /// Asks Codezal's own agent for its providers, starting it only for that, when another agent is in use and
     /// none were listed yet (it was the agent picked last).
     pub(super) fn list_own_providers(&self) {
@@ -342,6 +353,7 @@ impl App {
             match then {
                 Then::Models(id) => self.open_models(Some(id)),
                 Then::Key(id) => self.open_key(&id),
+                Then::Other => self.open_other(),
             }
         }
         if let Err(e) = (self.agent.remember)(self.agent.current.name.as_deref()) {

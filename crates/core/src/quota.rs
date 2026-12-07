@@ -47,11 +47,8 @@ pub async fn quota(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
             .ok_or_else(|| RpcError::invalid_params("no provider is in use"))?,
     };
     let name = engine
-        .config
-        .providers
-        .iter()
-        .find(|e| e.id == id)
-        .map_or_else(|| id.clone(), |e| e.name.clone());
+        .provider_entry(&id)
+        .map_or_else(|| id.clone(), |e| e.name);
     let unsupported = json!({ "providerId": id, "name": name, "supported": false, "windows": [] });
     let Some(report) = REPORTS.iter().find(|r| r.provider == id) else {
         return Ok(unsupported);

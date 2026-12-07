@@ -170,6 +170,12 @@ by their usual key variables, and `providers` in the config file adds any other.
 is first checked by asking the provider for its models, then kept in `~/.codezal/auth.json`, a file only you can
 read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over the environment's.
 
+**Other** in the provider list adds one at an address of your own, OpenAI or Anthropic compatible (a local server,
+a gateway): it asks for its kind of API, its address, a name and its key, which may be left empty for a server that
+needs none. The provider is asked for its models first and kept only when it answers, in `~/.codezal/providers.json`
+(in the format of `providers` below, without the key), so `config.json` stays as you wrote it; a provider of the
+same id there wins.
+
 `CODEZAL_MODEL` overrides the model. A config file looks like this; a key is named in it, never written:
 
 ```json

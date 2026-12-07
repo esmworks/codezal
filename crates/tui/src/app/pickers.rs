@@ -298,6 +298,7 @@ impl App {
                 })
             })
             .collect();
+        rows.push(add_provider::other_row());
         // Connected ones first, then the agents to switch to, then the rest; each group in its own order.
         rows.extend(self.agent.rows());
         rows.sort_by_key(|r| agents::group_order(&r.group));
@@ -620,6 +621,7 @@ impl App {
                 });
             }
             Action::Providers => self.open_providers(),
+            Action::NewKey(id) if id == crate::picker::OTHER_ROW => self.pick_other(),
             Action::NewKey(id) if !self.peer.codezal => self.switch_then(agents::Then::Key(id)),
             Action::NewKey(id) => self.open_key(&id),
             Action::Typed(model) => {
@@ -634,6 +636,11 @@ impl App {
                 };
                 self.picker.clear();
                 self.set_model(value).await;
+            }
+            Action::Submit(text) if matches!(kind, Kind::Field(_)) => {
+                if let Kind::Field(step) = kind {
+                    self.other_submit(step, text);
+                }
             }
             Action::Submit(key) => {
                 let Some(id) = top.provider.clone() else {
@@ -694,6 +701,9 @@ impl App {
                 Kind::Providers if id.starts_with(crate::picker::AGENT_ROW) => {
                     self.switch_agent(&id)
                 }
+                Kind::Providers if id == crate::picker::OTHER_ROW => self.pick_other(),
+                Kind::Api => self.other_api(id),
+                Kind::Field(_) => {}
                 Kind::Providers => {
                     let connected = top.selected_row().is_some_and(|r| r.group == "Connected");
                     if !self.peer.codezal {

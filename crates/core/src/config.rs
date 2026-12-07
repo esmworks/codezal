@@ -624,6 +624,27 @@ impl Config {
                 crate::mcp_file::path(home).display()
             )),
         }
+        // Providers added from a client; config.json's own win, being the person's own writing.
+        match crate::added_providers::read(home) {
+            Ok(added) => {
+                for (id, v) in added {
+                    if file.providers.0.iter().any(|(i, _)| *i == id) {
+                        continue;
+                    }
+                    match serde_json::from_value::<FileProvider>(v) {
+                        Ok(p) => file.providers.0.push((id, p)),
+                        Err(e) => file.problems.push(format!(
+                            "provider `{id}` of {} was left out: {e}",
+                            crate::added_providers::path(home).display()
+                        )),
+                    }
+                }
+            }
+            Err(e) => file.problems.push(format!(
+                "{} was left out: {e:#}",
+                crate::added_providers::path(home).display()
+            )),
+        }
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         Self::from_parts_with(home, file, &env, &Stored::load(home))
             .with_context(|| format!("in {}", path.display()))
@@ -938,6 +959,35 @@ fn expand(value: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String, S
 
 fn legacy_id(p: &FileProvider) -> String {
     p.id.clone().unwrap_or_else(|| "default".into())
+}
+
+/// Provider `id` as a client adds it, at `base_url` with `api`, called with `key` if it needs one: like one of the
+/// config file's `providers`.
+pub(crate) fn added_entry(
+    id: &str,
+    name: &str,
+    api: ApiType,
+    base_url: &str,
+    key: Option<&str>,
+) -> ProviderEntry {
+    let base_url = base_url.trim_end_matches('/').to_string();
+    let keyless = ProviderConfig {
+        id: id.to_string(),
+        api,
+        base_url: base_url.clone(),
+        headers: Default::default(),
+    };
+    ProviderEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        api,
+        saved: key.map(|k| ProviderConfig::with_key(id, api, &base_url, k)),
+        env: Some(keyless),
+        base_url,
+        api_key_env: None,
+        models: Vec::new(),
+        configured: true,
+    }
 }
 
 /// The providers of the config file (`provider` first, then `providers`), then the known ones it does not name,
