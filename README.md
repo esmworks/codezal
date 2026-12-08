@@ -486,7 +486,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   or `.claude/skills/` in any folder from the working folder up to the repository root, and under
   `~/.codezal/skills/`, `~/.agents/skills/` and `~/.claude/skills/`; the nearest wins when names clash. The model
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
-  directly; `disable-model-invocation: true` keeps a skill for that use only.
+  directly; `disable-model-invocation: true` keeps a skill for that use only. A skill named in `"off"` of
+  `~/.codezal/skills.json` stays on disk but is neither offered nor run.
 - **Memory.** The agent keeps what it learns about you and your projects across sessions as Markdown notes:
   `~/.codezal/memory/global/` for everything and `~/.codezal/memory/projects/<project>/` for the repository a
   session works in (its folder outside one). A note has front matter (`name`, `description`, `type`: `user`,
@@ -653,7 +654,10 @@ what the person said of a finding, which it then carries as `verdict`. `_codezal
 `{enabled, global, project}`, each `{dir, notes}`, a note `{file, name, description, type, body}`),
 `_codezal/memory/save` (`{cwd, scope: global | project, file?, name, description, type, body}` → `{note}`; with
 `file` it changes that note) and `_codezal/memory/remove` (`{cwd, scope, file}`) show and change the memory's
-notes for a working folder. A `subagent` tool call carries
+notes for a working folder. `_codezal/skills/list` (`{cwd}` → `{dir, skills}`, a skill `{name, description,
+path, scope: project | codezal | user, enabled, commandOnly}`) lists the skills found for a working folder, and
+`_codezal/skills/set` (`{name, enabled}`) turns one off or on again; open sessions then announce their commands
+again. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

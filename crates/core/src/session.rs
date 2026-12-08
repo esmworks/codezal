@@ -637,6 +637,17 @@ impl Session {
         let skills = crate::prompt::skills(&self.cwd, eng.home());
         match crate::prompt::expand_skill_command(text, &skills) {
             Some(Ok(expanded)) => *text = expanded,
+            Some(Err(_))
+                if crate::prompt::expand_skill_command(
+                    text,
+                    &crate::prompt::all_skills(&self.cwd, eng.home()),
+                )
+                .is_some_and(|r| r.is_ok()) =>
+            {
+                return Err(RpcError::invalid_params(
+                    "that skill is turned off; turn it on in the settings to run it",
+                ));
+            }
             Some(Err(e)) => return Err(RpcError::invalid_params(e)),
             None => {}
         }

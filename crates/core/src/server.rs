@@ -44,6 +44,7 @@ mod memory;
 mod review;
 mod setup;
 mod side;
+mod skills;
 
 /// The client end of the connection, as the engine sees it.
 pub struct Peer {
@@ -589,6 +590,8 @@ async fn handle(
         method::MEMORY_LIST => memory::list(engine, params),
         method::MEMORY_SAVE => memory::save(engine, params),
         method::MEMORY_REMOVE => memory::remove(engine, params),
+        method::SKILLS_LIST => skills::list(engine, params),
+        method::SKILLS_SET => skills::set(engine, peer, params),
         method::SESSION_GOAL => {
             let p: GoalParams = parse(params)?;
             let s = session(engine, &p.session_id)?;

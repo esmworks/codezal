@@ -65,6 +65,11 @@ pub mod method {
     pub const MEMORY_SAVE: &str = "_codezal/memory/save";
     /// Deletes a note: `{cwd, scope, file}`.
     pub const MEMORY_REMOVE: &str = "_codezal/memory/remove";
+    /// The skills for a working folder: `{cwd}` gives `{dir, skills}`, a skill being `{name, description, path,
+    /// scope: project | codezal | user, enabled, commandOnly}`.
+    pub const SKILLS_LIST: &str = "_codezal/skills/list";
+    /// Turns a skill on or off by name: `{name, enabled}`; it is then left out of the prompt and the commands.
+    pub const SKILLS_SET: &str = "_codezal/skills/set";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.

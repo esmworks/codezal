@@ -311,7 +311,17 @@ fn skills_in(cwd: &Path, home: &Path, user_home: Option<&Path>) -> Vec<Skill> {
     out
 }
 
+/// The skills turned on ([`crate::skills`]): those offered and run.
 pub fn skills(cwd: &Path, home: &Path) -> Vec<Skill> {
+    let off = crate::skills::off(home);
+    all_skills(cwd, home)
+        .into_iter()
+        .filter(|s| !off.contains(&s.name))
+        .collect()
+}
+
+/// Every skill found, those turned off too.
+pub fn all_skills(cwd: &Path, home: &Path) -> Vec<Skill> {
     skills_in(cwd, home, user_home().as_deref())
 }
 
@@ -350,9 +360,10 @@ fn system_prompt_in(cwd: &Path, home: &Path, user_home: Option<&Path>) -> String
         "\nFolders below the working directory may have their own AGENTS.md or CLAUDE.md; when you read a file \
          there, its instructions come with the result. Follow the most specific ones.\n",
     );
+    let off = crate::skills::off(home);
     let skills: Vec<Skill> = skills_in(cwd, home, user_home)
         .into_iter()
-        .filter(|s| !s.hidden)
+        .filter(|s| !s.hidden && !off.contains(&s.name))
         .collect();
     if !skills.is_empty() {
         p.push_str(

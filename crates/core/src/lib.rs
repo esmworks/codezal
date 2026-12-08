@@ -27,6 +27,7 @@ pub mod question;
 pub mod quota;
 pub mod server;
 pub mod session;
+pub mod skills;
 pub mod snapshot;
 pub mod subagent;
 pub mod update;
