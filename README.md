@@ -425,7 +425,7 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `ask` also asks before any tool reaches outside the working folder and the repository it is in, since what is read
   goes to the model provider: `read`, `grep`, `find` and `ls` on another path, an edit there, or a command whose
   arguments name one (`cat ~/.ssh/config`, `ls ../other`, `cp x /tmp`). Paths are compared after following links
-  and `..`; the skill folders, the memory folder and the folder of saved command output count as inside. "Always" then also covers
+  and `..`; the skill folders and the folder of saved command output count as inside. "Always" then also covers
   that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
   `auto` asks about the same calls as `ask`, but first shows each to a reviewer, the session's own model, which
@@ -497,8 +497,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `feedback`, `project` or `reference`) and the fact as its body; each folder's `MEMORY.md` lists the notes, one
   line each. Every session's system prompt says where the folders are and holds both `MEMORY.md` files (8 KB of
   each at most), so the model reads a note when it is relevant and saves one when you tell it something worth
-  keeping or ask it to remember. It saves with `write` and `edit`, so the mode decides as for any file: plan mode
-  refuses, `ask` asks. The notes are plain files to read, change or delete; `"memory": false` in `config.json`
+  keeping or ask it to remember. It saves with `write` and `edit`, so the mode decides as for any file outside the
+  project: plan mode refuses, `ask` asks each time. The notes are plain files to read, change or delete; `"memory": false` in `config.json`
   leaves all of it out of the prompt.
 - **Background commands.** `bash` with `run_in_background` starts a command that keeps running, such as a dev
   server or a watcher, and answers at once with its id (`bg1`) and the file its output goes to. `bash_output` reads
