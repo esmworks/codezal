@@ -67,6 +67,12 @@ pub struct Prefs {
     /// Each turn of Codezal's agent that changed files is reviewed out of sight by a second, read-only agent.
     #[serde(default)]
     pub shadow_review: bool,
+    /// The most the month's estimated cost should reach, in US dollars; none for no warning.
+    #[serde(default)]
+    pub monthly_budget: Option<f64>,
+    /// The budget warnings given, as `<month start>:<level>:<budget>`, so each is given once.
+    #[serde(default)]
+    pub budget_warned: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -85,6 +91,8 @@ impl Default for Prefs {
             details: false,
             auto_update: true,
             shadow_review: false,
+            monthly_budget: None,
+            budget_warned: Vec::new(),
         }
     }
 }
@@ -136,6 +144,8 @@ mod tests {
             details: true,
             auto_update: false,
             shadow_review: true,
+            monthly_budget: Some(25.5),
+            budget_warned: vec!["2026-12-01:80:25.5".into()],
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);

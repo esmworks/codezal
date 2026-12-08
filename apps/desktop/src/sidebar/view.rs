@@ -551,6 +551,7 @@ pub fn view(s: &Host, p: &Pal) -> El {
     }
     column
         .children(crate::update::card(s, p))
+        .children(crate::settings::usage::card(s, p))
         .child(settings_row(p))
         // At the column's top right, level with the window's own buttons.
         .child(

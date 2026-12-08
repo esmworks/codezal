@@ -17,6 +17,7 @@ mod shortcuts;
 mod skills;
 mod subagents;
 mod subscriptions;
+pub mod usage;
 pub mod view;
 pub mod words;
 
@@ -43,6 +44,7 @@ pub enum Page {
     Agents,
     Memory,
     Skills,
+    Usage,
     Diagnostics,
     Archive,
 }
@@ -67,7 +69,7 @@ impl Group {
 }
 
 impl Page {
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 12] = [
         Page::General,
         Page::Shortcuts,
         Page::Personal,
@@ -77,6 +79,7 @@ impl Page {
         Page::Agents,
         Page::Memory,
         Page::Skills,
+        Page::Usage,
         Page::Diagnostics,
         Page::Archive,
     ];
@@ -92,6 +95,7 @@ impl Page {
             Page::Agents => "agents",
             Page::Memory => "memory",
             Page::Skills => "skills",
+            Page::Usage => "usage",
             Page::Diagnostics => "diagnostics",
             Page::Archive => "archive",
         }
@@ -108,6 +112,7 @@ impl Page {
             Page::Agents => words::page_agents(),
             Page::Memory => memory::words::title(),
             Page::Skills => skills::words::title(),
+            Page::Usage => usage::words::title(),
             Page::Diagnostics => words::page_diagnostics(),
             Page::Archive => words::page_archive(),
         }
@@ -122,6 +127,7 @@ impl Page {
             | Page::Agents
             | Page::Memory
             | Page::Skills
+            | Page::Usage
             | Page::Diagnostics => Group::Manage,
             Page::Archive => Group::Archive,
         }
@@ -138,6 +144,7 @@ impl Page {
             Page::Agents => &icons::BOT,
             Page::Memory => &icons::BRAIN,
             Page::Skills => &icons::LIST,
+            Page::Usage => &icons::CHANGES,
             Page::Diagnostics => &icons::BUG,
             Page::Archive => &icons::ARCHIVE,
         }
@@ -188,6 +195,7 @@ pub struct Settings {
     pub subagents: subagents::State,
     pub memory: memory::State,
     pub skills: skills::State,
+    pub usage: usage::State,
 }
 
 impl Settings {
@@ -210,6 +218,7 @@ impl Settings {
             subagents: subagents::State::default(),
             memory: memory::State::default(),
             skills: skills::State::default(),
+            usage: usage::State::default(),
         }
     }
 
@@ -277,6 +286,7 @@ pub fn show(s: &mut Host, page: Page, tx: &mut Tx) {
         Page::Agents => subagents::enter(s),
         Page::Memory => memory::enter(s),
         Page::Skills => skills::enter(s),
+        Page::Usage => usage::enter(s),
         _ => {}
     }
     tx.instant();
@@ -353,6 +363,7 @@ pub fn take(s: &mut Host, answer: Answer) {
         Answer::MemoryChanged(r) => memory::changed(s, r),
         Answer::SkillsListed(r) => skills::listed(s, r),
         Answer::SkillsChanged(r) => skills::changed(s, r),
+        Answer::Usage(r) => usage::taken(s, r),
     }
 }
 

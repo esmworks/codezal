@@ -622,6 +622,7 @@ impl Host {
                 }
                 self.status = None;
                 self.ask(Ask::List);
+                crate::settings::usage::look(self);
             }
             Incoming::Gone(why) => {
                 if let Some(r) = self.pool.own.as_mut() {
@@ -743,6 +744,9 @@ impl Host {
                 usage,
             } => {
                 crate::review::ended(self, &session, matches!(how, crate::fold::Ended::Done));
+                if self.pool.agent_of(&session).is_none() {
+                    crate::settings::usage::look(self);
+                }
                 crate::notify::tell(self, &session, crate::notify::News::Ended(&how));
                 if crate::handoff::ended(self, &session, &how) {
                     self.ask(Ask::List);

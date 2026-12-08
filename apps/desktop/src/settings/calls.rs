@@ -68,6 +68,10 @@ pub enum Call {
         name: String,
         enabled: bool,
     },
+    /// The usage ledger summed over the last `days` days.
+    Usage {
+        days: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -97,6 +101,7 @@ pub enum Answer {
     SkillsListed(Result<Value, String>),
     /// A skill was turned on or off.
     SkillsChanged(Result<Value, String>),
+    Usage(Result<Value, String>),
 }
 
 /// An error reads as what codezal said of it; its code's name says little to the person.
@@ -192,6 +197,9 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
                     json!({ "name": name, "enabled": enabled }),
                 )
                 .await,
+        )),
+        Call::Usage { days } => Answer::Usage(result(
+            client.request(method::USAGE, json!({ "days": days })).await,
         )),
         Call::MemoryRemove { params } => {
             Answer::MemoryChanged(result(client.request(method::MEMORY_REMOVE, params).await))
