@@ -129,7 +129,9 @@ pub fn look(s: &mut Host) {
     u.looking = Some(Pending::spawn(s.waker.as_ref(), move || {
         let body = fetch::get(&url)?;
         let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        Ok(newest(&v, env!("CARGO_PKG_VERSION"), arch()))
+        let found = newest(&v, env!("CARGO_PKG_VERSION"), arch());
+        fetch::tidy(found.as_ref().map(|r| r.version.as_str()));
+        Ok(found)
     }));
 }
 

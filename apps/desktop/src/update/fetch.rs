@@ -42,6 +42,11 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     let dir = running
         .parent()
         .ok_or_else(|| super::words::no_bundle().to_owned())?;
+    let staged = dir.join(format!(".Codezal-{}.app", r.version));
+    // One downloaded at an earlier start, and not restarted into, is taken as it is if it still checks out.
+    if staged.is_dir() && same_signer(&running, &staged).is_ok() {
+        return Ok(staged);
+    }
     let work = std::env::temp_dir().join(format!("codezal-update-{}", r.version));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -62,7 +67,6 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
         ])
         .arg(&mount)
         .arg(&dmg))?;
-    let staged = dir.join(format!(".Codezal-{}.app", r.version));
     let copied = copy_app(&mount, &staged);
     let _ = run(Command::new("hdiutil")
         .arg("detach")
@@ -86,6 +90,29 @@ fn copy_app(mount: &Path, to: &Path) -> Result<(), String> {
         .ok_or_else(|| super::words::no_app_in_image().to_owned())?;
     let _ = std::fs::remove_dir_all(to);
     run(Command::new("ditto").arg(&app).arg(to))
+}
+
+/// Removes the apps downloaded beside the running one for versions other than `keep`: older ones left by an
+/// update that was never restarted into, and the one an update moved aside.
+pub fn tidy(keep: Option<&str>) {
+    let Some(dir) = bundle().and_then(|b| b.parent().map(Path::to_path_buf)) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for e in entries.filter_map(Result::ok) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(version) = name
+            .strip_prefix(".Codezal-")
+            .and_then(|n| n.strip_suffix(".app"))
+        else {
+            continue;
+        };
+        if Some(version) != keep {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// The new app's signature holds and names the running app's team; an unsigned running app takes nothing.
