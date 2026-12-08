@@ -60,6 +60,14 @@ pub enum Call {
     MemoryRemove {
         params: Value,
     },
+    /// The skills found for `cwd`.
+    SkillsList {
+        cwd: String,
+    },
+    SkillsSet {
+        name: String,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -86,6 +94,9 @@ pub enum Answer {
     MemoryListed(Result<Value, String>),
     /// A note was saved or deleted.
     MemoryChanged(Result<Value, String>),
+    SkillsListed(Result<Value, String>),
+    /// A skill was turned on or off.
+    SkillsChanged(Result<Value, String>),
 }
 
 /// An error reads as what codezal said of it; its code's name says little to the person.
@@ -169,6 +180,19 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
         Call::MemorySave { params } => {
             Answer::MemoryChanged(result(client.request(method::MEMORY_SAVE, params).await))
         }
+        Call::SkillsList { cwd } => Answer::SkillsListed(result(
+            client
+                .request(method::SKILLS_LIST, json!({ "cwd": cwd }))
+                .await,
+        )),
+        Call::SkillsSet { name, enabled } => Answer::SkillsChanged(result(
+            client
+                .request(
+                    method::SKILLS_SET,
+                    json!({ "name": name, "enabled": enabled }),
+                )
+                .await,
+        )),
         Call::MemoryRemove { params } => {
             Answer::MemoryChanged(result(client.request(method::MEMORY_REMOVE, params).await))
         }
