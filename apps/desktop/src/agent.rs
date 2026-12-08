@@ -93,6 +93,20 @@ pub enum Ask {
         session: String,
         action: String,
     },
+    /// Has what the chat's last turns changed reviewed out of sight.
+    Review {
+        session: String,
+    },
+    /// The chat's last review, kept by the agent.
+    Reviews {
+        session: String,
+    },
+    /// Marks a review's finding real or a false positive.
+    Verdict {
+        session: String,
+        finding: String,
+        verdict: String,
+    },
     /// Names a chat. One not open in the window is opened for it and closed again, as the agent renames only
     /// open sessions.
     Rename {
@@ -152,6 +166,9 @@ impl Ask {
             | Ask::StopSubagent { session, .. }
             | Ask::CancelAlarm { session }
             | Ask::Goal { session, .. }
+            | Ask::Review { session }
+            | Ask::Reviews { session }
+            | Ask::Verdict { session, .. }
             | Ask::Side { session }
             | Ask::Promote { session, .. }
             | Ask::Rename { session, .. }
@@ -273,6 +290,12 @@ pub enum Incoming {
     SideStarted {
         parent: String,
         result: Result<String, String>,
+    },
+    /// The answer to [`Ask::Review`] (`fresh`) or [`Ask::Reviews`].
+    Reviewed {
+        session: String,
+        fresh: bool,
+        result: Result<Value, String>,
     },
     /// A side chat was made a chat of its own.
     Promoted {
@@ -793,6 +816,39 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(
                     method::SESSION_GOAL,
                     json!({ "sessionId": session, "action": action }),
+                )
+                .await;
+            return r.err().map(|e| Incoming::Refused(e.message));
+        }
+        Ask::Review { session } => {
+            let r = client
+                .request(method::SESSION_REVIEW, json!({ "sessionId": session }))
+                .await;
+            Incoming::Reviewed {
+                session,
+                fresh: true,
+                result: r.map_err(|e| client.failure_text(&e)),
+            }
+        }
+        Ask::Reviews { session } => {
+            let r = client
+                .request(method::SESSION_REVIEWS, json!({ "sessionId": session }))
+                .await;
+            Incoming::Reviewed {
+                session,
+                fresh: false,
+                result: r.map_err(|e| client.failure_text(&e)),
+            }
+        }
+        Ask::Verdict {
+            session,
+            finding,
+            verdict,
+        } => {
+            let r = client
+                .request(
+                    method::REVIEW_VERDICT,
+                    json!({ "sessionId": session, "findingId": finding, "verdict": verdict }),
                 )
                 .await;
             return r.err().map(|e| Incoming::Refused(e.message));

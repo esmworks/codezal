@@ -64,6 +64,9 @@ pub struct Prefs {
     pub details: bool,
     /// A newer version is downloaded as soon as it is found, not only announced.
     pub auto_update: bool,
+    /// Each turn of Codezal's agent that changed files is reviewed out of sight by a second, read-only agent.
+    #[serde(default)]
+    pub shadow_review: bool,
 }
 
 impl Default for Prefs {
@@ -81,6 +84,7 @@ impl Default for Prefs {
             welcomed: false,
             details: false,
             auto_update: true,
+            shadow_review: false,
         }
     }
 }
@@ -131,6 +135,7 @@ mod tests {
             welcomed: true,
             details: true,
             auto_update: false,
+            shadow_review: true,
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);
@@ -138,7 +143,9 @@ mod tests {
         let old = Prefs::load(Some(&path));
         assert_eq!(old.theme, Theme::Light);
         assert!(old.greet && old.cards && !old.keep_awake && old.recent_models.is_empty());
-        assert!(old.notify && !old.welcomed && !old.details && old.auto_update);
+        assert!(
+            old.notify && !old.welcomed && !old.details && old.auto_update && !old.shadow_review
+        );
         assert_eq!(old.agent, None);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());

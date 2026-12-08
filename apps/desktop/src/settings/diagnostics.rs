@@ -113,21 +113,39 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         reveal(p, "reveal-log", log),
     ));
     let details = s.settings.prefs.details;
-    let replies = vec![line(
-        p,
-        "details",
-        words::details(),
-        Some(words::details_about()),
-        toggle(
+    let shadow = s.settings.prefs.shadow_review;
+    let replies = vec![
+        line(
             p,
             "details",
-            details,
-            true,
-            move |s: &mut Host, tx: &mut Tx| {
-                super::set_prefs(s, tx, |prefs| prefs.details = !details);
-            },
+            words::details(),
+            Some(words::details_about()),
+            toggle(
+                p,
+                "details",
+                details,
+                true,
+                move |s: &mut Host, tx: &mut Tx| {
+                    super::set_prefs(s, tx, |prefs| prefs.details = !details);
+                },
+            ),
         ),
-    )];
+        line(
+            p,
+            "shadow-review",
+            crate::review::words::setting(),
+            Some(crate::review::words::setting_about()),
+            toggle(
+                p,
+                "shadow-review",
+                shadow,
+                true,
+                move |s: &mut Host, tx: &mut Tx| {
+                    super::set_prefs(s, tx, |prefs| prefs.shadow_review = !shadow);
+                },
+            ),
+        ),
+    ];
     vec![
         section(p, "environment", words::environment(), rows),
         section(p, "replies", words::replies(), replies),

@@ -35,6 +35,7 @@ mod prompts;
 mod quote;
 mod rail;
 mod record;
+mod review;
 mod search;
 mod settings;
 mod side;
@@ -264,6 +265,7 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
         .max_w(860.0)
         .h_full()
         .child(body)
+        .children(review::card(s, p))
         .children(goal::strip(s, p))
         .child(composer_dock(s, p));
     let title = s

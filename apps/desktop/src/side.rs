@@ -442,7 +442,7 @@ pub fn panel(s: &Host, p: &Pal, window_h: f32) -> Option<El> {
     )
 }
 
-fn head_button(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
+pub(crate) fn head_button(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str) -> El {
     el().key(key)
         .size(26.0, 26.0)
         .center()

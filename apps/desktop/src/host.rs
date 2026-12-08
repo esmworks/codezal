@@ -70,6 +70,8 @@ pub struct Host {
     pub goal: crate::goal::State,
     /// The chats' side chats and the panel's question.
     pub side: crate::side::State,
+    /// The chats' shadow reviews.
+    pub review: crate::review::State,
     /// What is selected in the timeline, for the composer to quote.
     pub quote: Option<String>,
     pub sessions: Vec<Value>,
@@ -205,6 +207,7 @@ impl Host {
             update: Default::default(),
             goal: Default::default(),
             side: Default::default(),
+            review: Default::default(),
             quote: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
@@ -384,6 +387,7 @@ impl Host {
         }
         match self.session.clone() {
             Some(session) if !self.opening => {
+                crate::review::sending(self, &session);
                 let sent = crate::handoff::wrap(self, &session, &text);
                 if let Some(agent) = self.pool.agent_of(&session).map(str::to_owned) {
                     self.note_chat(&session, &agent, &text);
@@ -639,6 +643,7 @@ impl Host {
             }
             Incoming::Update(n) => {
                 crate::goal::told(self, &n.session_id, &n.update);
+                crate::review::told(self, &n.session_id, &n.update);
                 // A plan's use is the agent's, whichever of its chats told it.
                 if let codezal_protocol::SessionUpdate::UsageUpdate { meta: Some(m), .. } =
                     &n.update
@@ -702,6 +707,7 @@ impl Host {
                 if self.session.as_deref() == Some(session.as_str()) {
                     // A loaded session: its history has been replayed.
                     self.fold.replayed(now);
+                    crate::review::opened(self, &session);
                     if self.queued.is_none() {
                         self.settled = true;
                     }
@@ -734,6 +740,7 @@ impl Host {
                 how,
                 usage,
             } => {
+                crate::review::ended(self, &session, matches!(how, crate::fold::Ended::Done));
                 crate::notify::tell(self, &session, crate::notify::News::Ended(&how));
                 if crate::handoff::ended(self, &session, &how) {
                     self.ask(Ask::List);
@@ -783,6 +790,11 @@ impl Host {
                 result,
             } => crate::choices::configured(self, session, config, value, result),
             Incoming::SideStarted { parent, result } => crate::side::started(self, parent, result),
+            Incoming::Reviewed {
+                session,
+                fresh,
+                result,
+            } => crate::review::taken(self, session, fresh, result),
             Incoming::Promoted { session, cwd } => {
                 self.open_session(&session, &cwd);
                 self.ask(Ask::List);
