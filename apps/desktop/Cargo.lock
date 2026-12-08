@@ -673,6 +673,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "codezal-client",
+ "codezal-exec",
  "codezal-protocol",
  "codezal-providers",
  "codezal-store",

@@ -100,7 +100,7 @@ pub fn paths(cwd: &str) -> Vec<String> {
 
 fn list(cwd: &str) -> Listing {
     let marks = git::marks(cwd);
-    let git_list = std::process::Command::new("git")
+    let git_list = crate::proc::command("git")
         .args([
             "ls-files",
             "--cached",

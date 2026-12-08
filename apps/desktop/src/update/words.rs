@@ -37,6 +37,7 @@ pub fn ready() -> &'static str {
     )
 }
 
+#[cfg(target_os = "macos")]
 pub fn restart() -> &'static str {
     pick("Yeniden başlat", "Restart")
 }
@@ -61,6 +62,19 @@ pub fn not_yet() -> &'static str {
     pick("Henüz denetlenmedi", "Not checked yet")
 }
 
+/// The package went to the browser; the person puts it in place.
+pub fn opened(version: &str) -> String {
+    if tr() {
+        format!(
+            "{version} sürümü tarayıcıda indiriliyor. Uygulamayı kapatıp paketi bu sürümün üzerine açın."
+        )
+    } else {
+        format!(
+            "Version {version} is downloading in your browser. Quit the app and unpack it over this one."
+        )
+    }
+}
+
 pub fn disabled() -> &'static str {
     pick(
         "Geliştirme sürümünde güncelleme kapalı",
@@ -68,6 +82,7 @@ pub fn disabled() -> &'static str {
     )
 }
 
+#[cfg(target_os = "macos")]
 pub fn no_bundle() -> &'static str {
     pick(
         "Uygulama paketinden çalışmıyor",
@@ -75,6 +90,7 @@ pub fn no_bundle() -> &'static str {
     )
 }
 
+#[cfg(target_os = "macos")]
 pub fn no_app_in_image() -> &'static str {
     pick(
         "Disk görüntüsünde uygulama yok",
@@ -82,6 +98,7 @@ pub fn no_app_in_image() -> &'static str {
     )
 }
 
+#[cfg(target_os = "macos")]
 pub fn other_signer() -> &'static str {
     pick(
         "İndirilen uygulamanın imzası bu uygulamanınkiyle eşleşmiyor",
@@ -105,6 +122,12 @@ pub fn auto() -> &'static str {
 }
 
 pub fn auto_about() -> &'static str {
+    if !super::installs_in_place() {
+        return pick(
+            "Bu sistemde paketler henüz imzasız olduğundan güncelleme kendiliğinden kurulmaz: yeni sürüm duyurulur, paketi tarayıcıda indirip bu klasörün üzerine açarsın.",
+            "Packages for this system are not signed yet, so updates are not put in place by themselves: a new version is announced, and you download it in the browser and unpack it over this one.",
+        );
+    }
     pick(
         "Kapalıyken yeni sürüm yalnız duyurulur, indirmeyi sen başlatırsın. Kurulum yeniden başlatınca olur.",
         "When off, a new version is only announced and you start the download. It is put in place on restart.",

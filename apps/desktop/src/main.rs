@@ -35,6 +35,8 @@ mod notify;
 mod open_in;
 mod panel;
 mod pool;
+mod popup;
+mod proc;
 mod prompts;
 mod quote;
 mod rail;
@@ -72,7 +74,14 @@ pub(crate) fn arg(flag: &str) -> Option<String> {
 }
 
 fn init() -> Host {
-    let cwd = arg("--cwd")
+    let asked = arg("--cwd");
+    // The program's own folder counts as no choice only when the folder was not asked for.
+    let exe_dir = asked
+        .is_none()
+        .then(|| std::env::current_exe().ok())
+        .flatten()
+        .and_then(|e| Some(e.parent()?.display().to_string()));
+    let cwd = asked
         .or_else(|| {
             std::env::current_dir()
                 .ok()
@@ -81,7 +90,12 @@ fn init() -> Host {
         .unwrap_or_else(|| "/".into());
     let kept = sidebar::saved::Saved::load(sidebar::saved::path().as_deref()).folders;
     let home = codezal_store::home_dir().map(|h| h.display().to_string());
-    let mut s = Host::new(launch::folder(&cwd, &kept, home.as_deref()));
+    let mut s = Host::new(launch::folder(
+        &cwd,
+        &kept,
+        home.as_deref(),
+        exe_dir.as_deref(),
+    ));
     s.name = first_name();
     if let Some(path) = arg("--replay") {
         // A recording that cannot be read stops the capture with the reason, as it always did.
@@ -94,10 +108,37 @@ fn init() -> Host {
 }
 
 /// The first word of the account's full name, as the system has it.
+#[cfg(target_os = "macos")]
 fn first_name() -> Option<String> {
     let out = std::process::Command::new("id").arg("-F").output().ok()?;
     let full = String::from_utf8(out.stdout).ok()?;
     full.split_whitespace().next().map(str::to_owned)
+}
+
+/// The first word of the account's full name: the first part of the comment field of its passwd entry, asked of
+/// `getent` so accounts from a directory service count too.
+#[cfg(target_os = "linux")]
+fn first_name() -> Option<String> {
+    let user = std::env::var("USER").ok().filter(|u| !u.is_empty())?;
+    let out = std::process::Command::new("getent")
+        .args(["passwd", &user])
+        .output()
+        .ok()?;
+    let entry = String::from_utf8(out.stdout).ok()?;
+    let gecos = entry.lines().next()?.split(':').nth(4)?;
+    gecos
+        .split(',')
+        .next()?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+}
+
+/// Windows keeps the full name with the account, and asking for it needs the network for a domain account; the
+/// greeting goes without a name there.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn first_name() -> Option<String> {
+    None
 }
 
 /// Recorded updates drawn as one finished turn after the prompt that started them, so a capture does not depend
@@ -193,7 +234,8 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
             .fill(p.bg_base)
             .child(settings::view(s, p))
             .children(session_view::overlays(s, p, cx))
-            .children(sidebar::overlays(s, p));
+            .children(sidebar::overlays(s, p))
+            .children(popup::overlay(s, p));
     }
     let main = if s.on_home() {
         home::view(s, p, chrono::Local::now().hour()).child(
@@ -253,6 +295,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(suggest::overlay(s, p))
         .children(quote::overlay(s, p))
         .children(notify::overlay(s, p))
+        .children(popup::overlay(s, p))
 }
 
 /// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.
@@ -402,8 +445,9 @@ fn text_rendering() -> rune::FontSmoothing {
 }
 
 fn main() {
-    // Opened from Finder or the Dock, the window has the system's bare PATH; codezal's tools need the shell's.
-    if launch::from_bundle()
+    // Opened from Finder, the Dock or a Linux launcher, the window has the session's bare PATH; codezal's tools need
+    // the shell's.
+    if launch::wants_shell_path()
         && let Some(path) = launch::shell_path()
     {
         // SAFETY: nothing else runs yet: the window, the agent's runtime and their threads start after this.
@@ -445,6 +489,7 @@ fn main() {
         .font_smoothing(text_rendering())
         .color_scheme(prefs.theme.scheme())
         .menu_item(settings_item)
+        .on_popup_menu(popup::take)
         // A headless capture with --settle waits for the turn or the session asked for at start, and on the home
         // screen for its session opened ahead, which brings the composer's choices.
         .settle_ready(Duration::from_secs(90), |s: &Host| {

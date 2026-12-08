@@ -1,10 +1,12 @@
 //! The browser tab: an address bar with back, forward and reload over a web page, for looking at what the agent
 //! serves (a dev server on localhost) or at a page it names. The page is the system's web view, so it shows in a
-//! window on macOS and not in a headless capture.
+//! window on macOS and not in a headless capture. Windows and Linux have no web view the window can hold yet: there
+//! the address opens in the system's browser, and the tab says so.
 
 #[cfg(target_os = "macos")]
 mod native;
 
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use rune::{El, Icon, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
@@ -27,6 +29,7 @@ pub struct Page {
 }
 
 /// How often the page's address and state are read while the tab shows.
+#[cfg(target_os = "macos")]
 const EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
@@ -41,6 +44,9 @@ pub struct Browser {
     unavailable: bool,
     /// A page has been asked for; until then the tab shows its own hint.
     started: bool,
+    /// The last address sent to the system's browser, where the window holds no web view.
+    #[cfg(not(target_os = "macos"))]
+    outside: Option<String>,
 }
 
 /// What was typed, as an address: a URL as it is, a host (with a port, or localhost) over http or https, and
@@ -80,16 +86,17 @@ pub fn address(input: &str) -> String {
 }
 
 impl Browser {
-    /// Loads what was typed.
-    pub fn go(&mut self, input: &str) {
+    /// Loads what was typed: in the tab on macOS, in the system's browser elsewhere.
+    pub fn go(&mut self, input: &str, tx: &mut Tx) {
         if input.trim().is_empty() {
             return;
         }
         let url = address(input);
         self.address.replace_text(url.clone());
-        self.started = true;
         #[cfg(target_os = "macos")]
         {
+            let _ = tx;
+            self.started = true;
             if self.web.is_none() && !self.unavailable {
                 self.web = Web::new();
                 self.unavailable = self.web.is_none();
@@ -103,7 +110,9 @@ impl Browser {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            self.unavailable = true;
+            // The tab keeps its hint, which now names where the page went, or why it went nowhere.
+            self.unavailable = tx.open_url(&url).is_err();
+            self.outside = Some(url);
         }
     }
 
@@ -112,6 +121,9 @@ impl Browser {
         if let Some(w) = &self.web {
             what(w);
         }
+        // No page is held in the window, so back, forward and stop show greyed out and have nothing to act on.
+        #[cfg(not(target_os = "macos"))]
+        let _ = what;
     }
 
     fn place(&mut self, r: [f32; 4]) {
@@ -132,7 +144,8 @@ impl Browser {
     }
 }
 
-/// Where there is no system web view to put in the window, the tab keeps its bar and says so.
+/// Where there is no system web view to put in the window, the bar's buttons have no page to act on; they show
+/// greyed out, and the tab says the page went to the system's browser.
 #[cfg(not(target_os = "macos"))]
 pub struct Web;
 
@@ -154,6 +167,8 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if !shows {
         return false;
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = tx;
     #[cfg(target_os = "macos")]
     if let Some(w) = &b.web {
         let page = w.page();
@@ -196,7 +211,7 @@ fn bar(s: &Host, p: &Pal) -> El {
         .on_edit(|s: &mut Host| &mut s.panel.browser.address)
         .on_submit(|s: &mut Host, tx: &mut Tx| {
             let typed = s.panel.browser.address.text.clone();
-            s.panel.browser.go(&typed);
+            s.panel.browser.go(&typed, tx);
             tx.instant();
         })
         .grow(1.0)
@@ -251,7 +266,7 @@ fn bar(s: &Host, p: &Pal) -> El {
                         b.act(Web::reload);
                     } else {
                         let typed = b.address.text.clone();
-                        b.go(&typed);
+                        b.go(&typed, tx);
                     }
                     tx.instant();
                 },
@@ -275,10 +290,17 @@ fn bar(s: &Host, p: &Pal) -> El {
 
 fn hint(s: &Host, p: &Pal) -> El {
     let b = &s.panel.browser;
+    #[cfg(target_os = "macos")]
     let note = if b.unavailable {
-        words::browser_unavailable()
+        words::browser_unavailable().to_owned()
     } else {
-        words::browser_hint()
+        words::browser_hint().to_owned()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let note = match &b.outside {
+        Some(url) if b.unavailable => words::browser_not_opened(url),
+        Some(url) => words::browser_opened_outside(url),
+        None => words::browser_outside_hint().to_owned(),
     };
     col()
         .key("browser-hint")
@@ -289,7 +311,7 @@ fn hint(s: &Host, p: &Pal) -> El {
         .padding(24.0)
         .child(icon(&icons::GLOBE, 22.0).color(p.faint))
         .child(
-            text(note.to_owned())
+            text(note)
                 .font(TextStyle::new(12.5, 400.0))
                 .color(p.muted)
                 .align(rune::Align::Center),

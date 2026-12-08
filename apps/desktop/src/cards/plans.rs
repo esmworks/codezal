@@ -5,7 +5,7 @@
 //! reads no one's credentials either way.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -53,7 +53,7 @@ pub fn reader(agent: &str) -> Option<fn() -> Option<Vec<Window>>> {
 
 /// Asks Codex's app server for the account's rate limits.
 fn read_codex() -> Option<Vec<Window>> {
-    let mut child = Command::new("codex")
+    let mut child = crate::proc::command("codex")
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -121,7 +121,7 @@ fn by_length(minutes: i64) -> &'static str {
 
 /// Runs `agy usage --json`.
 fn read_antigravity() -> Option<Vec<Window>> {
-    let mut child = Command::new("agy")
+    let mut child = crate::proc::command("agy")
         .args(["usage", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

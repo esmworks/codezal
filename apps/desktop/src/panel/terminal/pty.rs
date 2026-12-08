@@ -23,13 +23,28 @@ pub struct Shell {
     pub size: (u16, u16),
 }
 
-/// The shell to run: the person's own, or zsh when nothing names one (a window started from Finder or with a
-/// cleared environment).
-fn shell_path() -> String {
-    std::env::var("SHELL")
+/// The shell to run, as a login shell: the person's own, or the system's when nothing names one (a window started
+/// with a cleared environment).
+#[cfg(unix)]
+fn shell() -> CommandBuilder {
+    let path = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/zsh".into())
+        .unwrap_or_else(|| crate::launch::default_shell().to_owned());
+    let mut cmd = CommandBuilder::new(path);
+    cmd.arg("-l");
+    cmd
+}
+
+/// The shell to run on Windows, which has no login shell: PowerShell 7 where it is installed, else the Windows
+/// PowerShell every Windows has. The pseudo-terminal is ConPTY.
+#[cfg(windows)]
+fn shell() -> CommandBuilder {
+    let pwsh = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pwsh.exe").is_file()));
+    let mut cmd = CommandBuilder::new(if pwsh { "pwsh.exe" } else { "powershell.exe" });
+    cmd.arg("-NoLogo");
+    cmd
 }
 
 fn nonzero(n: u16) -> NonZeroU16 {
@@ -53,8 +68,7 @@ impl Shell {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| e.to_string())?;
-        let mut cmd = CommandBuilder::new(shell_path());
-        cmd.arg("-l");
+        let mut cmd = shell();
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -162,7 +176,8 @@ impl Drop for Shell {
     }
 }
 
-#[cfg(test)]
+// Drives the shell with POSIX commands (printf, stty), which PowerShell does not have.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

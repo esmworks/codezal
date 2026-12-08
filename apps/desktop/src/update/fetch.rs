@@ -1,15 +1,20 @@
-//! The work behind an update, done with the system's own tools (`curl`, `hdiutil`, `ditto`, `codesign`) so the
-//! window carries no HTTP client: reading the release list, downloading and opening the disk image, checking the
-//! app in it, and swapping it for the running one.
+//! The work behind an update, done with the system's own tools (`curl`, and on macOS `hdiutil`, `ditto`,
+//! `codesign`) so the window carries no HTTP client: reading the release list everywhere, and on macOS
+//! downloading and opening the disk image, checking the app in it, and swapping it for the running one. Windows 10
+//! and later ship curl too.
 
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::process::Command;
+use std::process::Stdio;
 
+#[cfg(target_os = "macos")]
 use super::Release;
 
 /// The body at `url`, failing on an HTTP error.
 pub fn get(url: &str) -> Result<String, String> {
-    let out = Command::new("curl")
+    let out = crate::proc::command("curl")
         .args([
             "-fsSL",
             "--max-time",
@@ -27,6 +32,7 @@ pub fn get(url: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "macos")]
 /// The running app's bundle: the `.app` folder its program is in.
 pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -35,6 +41,7 @@ pub fn bundle() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(target_os = "macos")]
 /// Downloads the release's disk image, copies the app in it beside the running one under a hidden name, and
 /// checks that it is signed, unchanged, by the team that signed the running one. Gives the copy's path.
 pub fn download(r: &Release) -> Result<PathBuf, String> {
@@ -54,7 +61,7 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     run(Command::new("curl")
         .args(["-fsSL", "--retry", "2", "-o"])
         .arg(&dmg)
-        .arg(&r.dmg))?;
+        .arg(&r.asset))?;
     let mount = work.join("mount");
     std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
     run(Command::new("hdiutil")
@@ -81,6 +88,7 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
+#[cfg(target_os = "macos")]
 fn copy_app(mount: &Path, to: &Path) -> Result<(), String> {
     let app = std::fs::read_dir(mount)
         .map_err(|e| e.to_string())?
@@ -92,6 +100,7 @@ fn copy_app(mount: &Path, to: &Path) -> Result<(), String> {
     run(Command::new("ditto").arg(&app).arg(to))
 }
 
+#[cfg(target_os = "macos")]
 /// Removes the apps downloaded beside the running one for versions other than `keep`: older ones left by an
 /// update that was never restarted into, and the one an update moved aside.
 pub fn tidy(keep: Option<&str>) {
@@ -115,6 +124,7 @@ pub fn tidy(keep: Option<&str>) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// The new app's signature holds and names the running app's team; an unsigned running app takes nothing.
 fn same_signer(running: &Path, new: &Path) -> Result<(), String> {
     run(Command::new("codesign")
@@ -126,6 +136,7 @@ fn same_signer(running: &Path, new: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn team(app: &Path) -> Option<String> {
     let out = Command::new("codesign")
         .args(["-dv", "--verbose=2"])
@@ -141,6 +152,7 @@ fn team(app: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[cfg(target_os = "macos")]
 /// Swaps the downloaded app in for the running one, which keeps running from where it was moved, and leaves a
 /// shell to open the new one once this process has gone and to remove the old one.
 pub fn install(staged: &Path) -> Result<(), String> {
@@ -173,6 +185,7 @@ pub fn install(staged: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd
         .stdin(Stdio::null())

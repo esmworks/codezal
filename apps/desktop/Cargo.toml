@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 codezal-client = { path = "../../crates/client" }
+# Finds a bare program name as a shell would, `.cmd` scripts on Windows included.
+codezal-exec = { path = "../../crates/exec" }
 codezal-protocol = { path = "../../crates/protocol" }
 # Read only: the chat search looks into codezal's saved sessions through codezal's own reader of them.
 codezal-providers = { path = "../../crates/providers" }

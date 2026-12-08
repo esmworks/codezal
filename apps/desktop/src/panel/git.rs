@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 /// The tree of an empty repository, to diff against before the first commit.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -24,7 +23,7 @@ pub struct Scan {
 }
 
 fn git(cwd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::proc::command("git")
         .args(args)
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -126,7 +125,7 @@ pub fn marks(cwd: &str) -> HashMap<String, char> {
 /// back and removes every untracked file.
 pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
     let run = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("git")
+        let out = crate::proc::command("git")
             .args(args)
             .current_dir(cwd)
             .output()
@@ -170,7 +169,7 @@ pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
 /// short id, or why git refused.
 pub fn commit(cwd: &str, message: &str) -> Result<String, String> {
     let run = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new("git")
+        let out = crate::proc::command("git")
             .args(args)
             .current_dir(cwd)
             .output()

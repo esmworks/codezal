@@ -504,6 +504,7 @@ pub fn forward() -> &'static str {
     pick("İleri", "Forward")
 }
 
+#[cfg(target_os = "macos")]
 pub fn browser_hint() -> &'static str {
     pick(
         "Bir adres yazın: geliştirme sunucunuz (localhost:3000) ya da herhangi bir sayfa.",
@@ -511,6 +512,38 @@ pub fn browser_hint() -> &'static str {
     )
 }
 
+/// Where the window holds no web view (Windows, Linux): what the tab says before an address is typed.
+#[cfg(not(target_os = "macos"))]
+pub fn browser_outside_hint() -> &'static str {
+    pick(
+        "Bu sistemde sayfa pencerenin içinde gösterilemiyor. Bir adres yazın (localhost:3000 ya da herhangi bir sayfa); varsayılan tarayıcınızda açılır.",
+        "Pages can't be shown inside the window on this system. Type an address (localhost:3000 or any page) and it opens in your default browser.",
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn browser_opened_outside(url: &str) -> String {
+    if tr() {
+        format!(
+            "{url} varsayılan tarayıcınızda açıldı. Bu sistemde sayfa pencerenin içinde gösterilemiyor."
+        )
+    } else {
+        format!(
+            "{url} opened in your default browser. Pages can't be shown inside the window on this system."
+        )
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn browser_not_opened(url: &str) -> String {
+    if tr() {
+        format!("{url} açılamadı: tarayıcıya yalnızca http ve https adresleri gönderilir.")
+    } else {
+        format!("{url} could not be opened: only http and https addresses go to the browser.")
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn browser_unavailable() -> &'static str {
     pick(
         "Sayfa yalnızca açık bir pencerede gösterilebilir.",

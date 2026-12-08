@@ -111,6 +111,8 @@ pub struct Host {
     pub wanted: Option<String>,
     /// A list of the sessions was asked for because the open one was not in the last.
     relisting: bool,
+    /// A pop-up menu the window draws itself, where the system has none (Linux).
+    pub popup: Option<rune::PopupMenuRequest>,
 }
 
 impl Host {
@@ -228,6 +230,7 @@ impl Host {
             settled: false,
             wanted: None,
             relisting: false,
+            popup: None,
         }
     }
 

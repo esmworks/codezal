@@ -1,8 +1,11 @@
-//! The chat's folder opened in an editor, a terminal or Finder from the chat's head bar: a button that opens it in
-//! the app picked last, and beside it the list of those installed. Which are installed is asked once, off the
-//! window's thread; the pick is kept with the window's preferences.
+//! The chat's folder opened in an editor, a terminal or the file manager (Finder, File Explorer) from the chat's
+//! head bar: a button that opens it in the app picked last, and beside it the list of those installed. Which are
+//! installed is asked once, off the window's thread; the pick is kept with the window's preferences. macOS finds
+//! the apps by bundle id and Windows by their install folders; Linux finds their commands on the PATH.
 
-use opencode_feature_open_in::{APPS, FINDER, Launcher, SystemLauncher, label_of};
+#[cfg(not(target_os = "linux"))]
+use opencode_feature_open_in::SystemLauncher;
+use opencode_feature_open_in::{APPS, FINDER, Launcher, label_of};
 use rune::{El, PopupAnchor, PopupItem, PopupMenu, TextStyle, Tx, el, icon, row, text};
 use session_view::palette::Pal;
 
@@ -22,12 +25,93 @@ pub struct State {
 pub fn setup(s: &mut Host) {
     s.open_in.looking = Some(Pending::spawn(s.waker.as_ref(), || {
         let bundles: Vec<&'static str> = APPS.iter().map(|a| a.open_with).collect();
-        let found = SystemLauncher::default().installed(&bundles);
+        let found = launcher().installed(&bundles);
         APPS.iter()
             .filter(|a| found.contains(&a.open_with))
             .map(|a| a.id)
             .collect()
     }));
+}
+
+/// What finds and opens the apps: the system's own on macOS and Windows.
+#[cfg(not(target_os = "linux"))]
+fn launcher() -> SystemLauncher {
+    SystemLauncher::default()
+}
+
+/// On Linux the shared launcher finds no app and waits for the one it opens to exit, so the window has its own.
+#[cfg(target_os = "linux")]
+fn launcher() -> linux::OnPath {
+    linux::OnPath
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    use opencode_feature_open_in::{Launcher, SystemLauncher};
+
+    /// The commands an app of the list answers to on Linux, by what the list finds it by.
+    fn commands(open_with: &str) -> &'static [&'static str] {
+        match open_with {
+            "code" => &["code"],
+            "cursor" => &["cursor"],
+            // Some distributions package Zed's command under the second name.
+            "zed" => &["zed", "zeditor"],
+            "Sublime Text" => &["subl"],
+            _ => &[],
+        }
+    }
+
+    fn on_path(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+    }
+
+    fn found(open_with: &str) -> Option<PathBuf> {
+        commands(open_with).iter().find_map(|c| on_path(c))
+    }
+
+    /// Apps found by their commands on the PATH and started apart from the window; the folder itself opens in the
+    /// file manager through the shared launcher (`xdg-open`).
+    pub struct OnPath;
+
+    impl Launcher for OnPath {
+        fn installed(&self, apps: &[&'static str]) -> Vec<&'static str> {
+            apps.iter()
+                .copied()
+                .filter(|a| found(a).is_some())
+                .collect()
+        }
+
+        fn open(&self, path: &str, app: Option<&str>) -> Result<(), String> {
+            let Some(app) = app else {
+                return self.reveal(path);
+            };
+            if !Path::new(path).is_dir() {
+                return Err(format!("{path} is not a folder"));
+            }
+            let program = found(app).ok_or_else(|| format!("{app} is not on the PATH"))?;
+            let mut child = Command::new(program)
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            // An editor's command may keep running as the editor itself; it is waited for off the window's thread
+            // so it leaves no zombie when it ends.
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+
+        fn reveal(&self, path: &str) -> Result<(), String> {
+            SystemLauncher::default().reveal(path)
+        }
+    }
 }
 
 /// Takes the list of installed apps when it has come.
@@ -54,7 +138,7 @@ fn current(s: &Host) -> &'static str {
 /// Opens the chat's folder in app `id`; Finder shows it selected in its parent.
 fn open(s: &mut Host, id: &str) {
     let bundle = APPS.iter().find(|a| a.id == id).map(|a| a.open_with);
-    if let Err(why) = SystemLauncher::default().open(&s.cwd, bundle) {
+    if let Err(why) = launcher().open(&s.cwd, bundle) {
         s.choices.error = Some(words::open_in_failed(label_of(id), &why));
     }
 }

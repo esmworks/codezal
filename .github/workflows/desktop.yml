@@ -52,8 +52,9 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop -> target
-      # Vulkan in software (lavapipe) for a runner without a GPU, and an X server to open the window on.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb
+      # xkbcommon to link the keyboard handling against, Vulkan in software (lavapipe) for a runner without a GPU,
+      # and an X server to open the window on.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev mesa-vulkan-drivers xvfb
       - run: apps/desktop/scripts/package-linux.sh
       - name: Start the window
         run: |

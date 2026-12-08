@@ -26,7 +26,7 @@ pub fn enter(s: &mut Host) {
     let (send, rx) = mpsc::channel();
     let (exe, wake) = (crate::agents::codezal(), s.waker.clone());
     std::thread::spawn(move || {
-        let said = std::process::Command::new(exe)
+        let said = crate::proc::command(exe)
             .arg("--version")
             .output()
             .ok()
@@ -181,7 +181,8 @@ fn updates(s: &Host, p: &Pal) -> Vec<El> {
                 p,
                 "auto-update",
                 auto,
-                on,
+                // Off where nothing is put in place by itself; the line beside it says why.
+                on && crate::update::installs_in_place(),
                 move |s: &mut Host, tx: &mut Tx| {
                     super::set_prefs(s, tx, |prefs| prefs.auto_update = !auto);
                 },
