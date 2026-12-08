@@ -33,6 +33,11 @@ on:
 permissions:
   contents: read
 
+# A newer push makes an older build of the same branch moot; a run started by hand is never cut short by one.
+concurrency:
+  group: desktop-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 env:
   CARGO_TERM_COLOR: always
 

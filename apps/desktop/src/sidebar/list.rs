@@ -15,18 +15,32 @@ pub const SHOWN: usize = 5;
 /// What an open chat is called before its first message names it.
 pub const UNTITLED: &str = "…";
 
+/// What separates a path's folders: Windows takes a backslash as well as `/`.
+const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
 /// The last part of a folder's path, which is how people name their projects.
 pub fn folder_name(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit('/')
+    path.trim_end_matches(SEPARATORS)
+        .rsplit(SEPARATORS)
         .next()
         .filter(|n| !n.is_empty())
         .unwrap_or(path)
 }
 
+/// The folders a tool makes a worktree for one task under, as each system spells the path.
+#[cfg(not(windows))]
+const WORKTREES: &[&str] = &["/.claude/worktrees/", "/.worktrees/"];
+#[cfg(windows)]
+const WORKTREES: &[&str] = &[
+    "/.claude/worktrees/",
+    "/.worktrees/",
+    "\\.claude\\worktrees\\",
+    "\\.worktrees\\",
+];
+
 /// The project a folder belongs to: a worktree made for one task counts as the project it was made from.
 pub fn project_of(cwd: &str) -> &str {
-    for mark in ["/.claude/worktrees/", "/.worktrees/"] {
+    for mark in WORKTREES {
         if let Some(i) = cwd.find(mark) {
             return &cwd[..i];
         }
@@ -273,6 +287,16 @@ mod tests {
     fn a_folder_is_named_by_its_last_part() {
         assert_eq!(super::folder_name("/Users/me/code/app/"), "app");
         assert_eq!(super::folder_name("/"), "/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_folder_is_named_by_its_last_part_and_a_worktree_joins_its_project() {
+        assert_eq!(super::folder_name(r"C:\Users\me\code\app\"), "app");
+        assert_eq!(
+            super::project_of(r"C:\code\app\.claude\worktrees\x-1"),
+            r"C:\code\app"
+        );
     }
 
     #[test]
