@@ -1035,3 +1035,45 @@ pub fn goal_ended(how: &str) -> &'static str {
         _ => pick("Hedef durduruldu.", "Goal stopped."),
     }
 }
+
+pub fn side_chat() -> &'static str {
+    pick("Yan sohbet", "Side chat")
+}
+
+pub fn side_open() -> &'static str {
+    pick("Yan sohbet aç", "Open a side chat")
+}
+
+pub fn side_read_only() -> &'static str {
+    pick(
+        "Salt okunur · ana işi etkilemez",
+        "Read-only · leaves the work alone",
+    )
+}
+
+pub fn side_promote() -> &'static str {
+    pick("Ayrı sohbet olarak aç", "Open as a chat of its own")
+}
+
+pub fn close() -> &'static str {
+    pick("Kapat", "Close")
+}
+
+pub fn side_empty() -> &'static str {
+    pick(
+        "Bu sohbetin şimdiye kadarki bağlamı yan sohbette. Ana işi bölmeden sor; dosya değiştirmez, komut çalıştırmaz.",
+        "The side chat has this chat's context so far. Ask without interrupting the work; it changes no file and \
+         runs no command.",
+    )
+}
+
+pub fn side_thinking() -> &'static str {
+    pick("Yanıtlanıyor…", "Answering…")
+}
+
+pub fn side_placeholder() -> &'static str {
+    pick(
+        "Ana işi bölmeden sor…",
+        "Ask without interrupting the work…",
+    )
+}

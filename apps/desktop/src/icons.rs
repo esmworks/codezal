@@ -255,3 +255,9 @@ line_icon!(
     "text-quote",
     r#"<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>"#
 );
+
+line_icon!(
+    MESSAGE,
+    "message-circle",
+    r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#
+);

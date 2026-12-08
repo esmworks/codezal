@@ -68,6 +68,8 @@ pub struct Host {
     pub update: crate::update::State,
     /// The chats' standing goals (`/goal`).
     pub goal: crate::goal::State,
+    /// The chats' side chats and the panel's question.
+    pub side: crate::side::State,
     /// What is selected in the timeline, for the composer to quote.
     pub quote: Option<String>,
     pub sessions: Vec<Value>,
@@ -202,6 +204,7 @@ impl Host {
             notify: Default::default(),
             update: Default::default(),
             goal: Default::default(),
+            side: Default::default(),
             quote: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
@@ -472,7 +475,11 @@ impl Host {
         let changed = !news.is_empty() || !probed.is_empty();
         for (from, m) in news {
             match from {
-                None => self.take(m),
+                None => {
+                    if let Some(m) = crate::side::intercept(self, m) {
+                        self.take(m)
+                    }
+                }
                 Some(name) => self.take_other(name, m),
             }
         }
@@ -775,6 +782,11 @@ impl Host {
                 value,
                 result,
             } => crate::choices::configured(self, session, config, value, result),
+            Incoming::SideStarted { parent, result } => crate::side::started(self, parent, result),
+            Incoming::Promoted { session, cwd } => {
+                self.open_session(&session, &cwd);
+                self.ask(Ask::List);
+            }
             Incoming::Changed => {
                 self.sidebar.error = None;
                 self.ask(Ask::List);

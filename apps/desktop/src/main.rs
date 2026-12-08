@@ -37,6 +37,7 @@ mod rail;
 mod record;
 mod search;
 mod settings;
+mod side;
 mod sidebar;
 mod steer;
 mod suggest;
@@ -195,7 +196,12 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
                 .child(panel::toggle(p, s.panel.open)),
         )
     } else {
-        chat(s, p, cx.window_size().0 - s.sidebar.room())
+        chat(
+            s,
+            p,
+            cx.window_size().0 - s.sidebar.room(),
+            cx.window_size().1,
+        )
     };
     let mut window = row().key("window").w_full().h_full().fill(p.bg_base);
     if !s.sidebar.saved.hidden {
@@ -245,7 +251,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
 }
 
 /// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.
-fn chat(s: &Host, p: &Pal, room: f32) -> El {
+fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
     let session = s.session_id();
     let body = s
         .with_transcript(session, |t| {
@@ -290,6 +296,7 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
                 .min_w(0.0),
         )
         .children(find::bar(s, p))
+        .children(side::button(s, p))
         .child(open_in::button(s, p))
         .child(panel::toggle(p, s.panel.open));
     col()
@@ -310,7 +317,8 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
                         .h_full()
                         .center()
                         .child(chat)
-                        .children(rail::view(s, p)),
+                        .children(rail::view(s, p))
+                        .children(side::panel(s, p, height)),
                 )
                 .children(cards::shown(s, room).then(|| cards::column(s, p))),
         )

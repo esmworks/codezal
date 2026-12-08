@@ -85,7 +85,42 @@ pub fn overlay(s: &Host, p: &Pal) -> Option<El> {
                 .color(p.text),
         )
         .on_press_tx(quote);
-    Some(row().above("composer", 8.0).child(button))
+    // Asking about it apart, without interrupting the chat's work, is for Codezal's own agent.
+    let side = (!s.foreign()).then(|| {
+        row()
+            .key("quote-side")
+            .h(30.0)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(8.0)
+            .fill(p.layer2)
+            .border(1.0, p.border)
+            .shadow(2.0, 10.0, p.shadow)
+            .hover(p.hover)
+            .role("button")
+            .label(words::side_chat())
+            .keeps_text_selection()
+            .child(icon(&icons::MESSAGE, 14.0).color(p.muted))
+            .child(
+                text(words::side_chat())
+                    .font(TextStyle::new(13.0, 500.0))
+                    .color(p.text),
+            )
+            .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                let quote = s.quote.clone();
+                crate::side::open(s, quote.as_deref());
+                tx.focus("side-input", false);
+                tx.instant();
+            })
+    });
+    Some(
+        row()
+            .above("composer", 8.0)
+            .gap(8.0)
+            .child(button)
+            .children(side),
+    )
 }
 
 #[cfg(test)]

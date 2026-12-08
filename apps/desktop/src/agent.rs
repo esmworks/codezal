@@ -78,6 +78,16 @@ pub enum Ask {
     CancelAlarm {
         session: String,
     },
+    /// Starts the side chat of a session.
+    Side {
+        session: String,
+    },
+    /// Makes a side chat a chat of its own with `title`, to be opened.
+    Promote {
+        session: String,
+        cwd: String,
+        title: String,
+    },
     /// Pauses, resumes or stops the session's goal (`/goal`).
     Goal {
         session: String,
@@ -142,6 +152,8 @@ impl Ask {
             | Ask::StopSubagent { session, .. }
             | Ask::CancelAlarm { session }
             | Ask::Goal { session, .. }
+            | Ask::Side { session }
+            | Ask::Promote { session, .. }
             | Ask::Rename { session, .. }
             | Ask::Delete { session }
             | Ask::Archive { session, .. }
@@ -256,6 +268,16 @@ pub enum Incoming {
     Forked {
         cwd: String,
         result: Result<Value, String>,
+    },
+    /// The answer to [`Ask::Side`]: the side chat's session.
+    SideStarted {
+        parent: String,
+        result: Result<String, String>,
+    },
+    /// A side chat was made a chat of its own.
+    Promoted {
+        session: String,
+        cwd: String,
     },
     Permission {
         request: RequestPermissionRequest,
@@ -732,6 +754,39 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 )
                 .await;
             return None;
+        }
+        Ask::Side { session } => {
+            let r = client
+                .request(method::SESSION_SIDE, json!({ "sessionId": session }))
+                .await;
+            Incoming::SideStarted {
+                parent: session,
+                result: r.map_err(|e| client.failure_text(&e)).and_then(|v| {
+                    v.get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(|| "no side chat".to_owned())
+                }),
+            }
+        }
+        Ask::Promote {
+            session,
+            cwd,
+            title,
+        } => {
+            let r = client
+                .request(method::SESSION_PROMOTE, json!({ "sessionId": session }))
+                .await;
+            if let Err(e) = r {
+                return Some(Incoming::Refused(e.message));
+            }
+            let _ = client
+                .request(
+                    method::SESSION_RENAME,
+                    json!({ "sessionId": session, "title": title }),
+                )
+                .await;
+            Incoming::Promoted { session, cwd }
         }
         Ask::Goal { session, action } => {
             let r = client
