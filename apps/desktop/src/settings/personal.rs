@@ -34,9 +34,7 @@ fn global_file() -> Option<PathBuf> {
 }
 
 fn claude_file() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".claude").join("CLAUDE.md"))
+    codezal_store::home_dir().map(|h| h.join(".claude").join("CLAUDE.md"))
 }
 
 /// Reads the global instructions as codezal finds them: its own file, else Claude's, which then stands in.
@@ -125,7 +123,9 @@ fn project_file(cwd: &str) -> (PathBuf, bool) {
 }
 
 fn home_display(path: &Path) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = codezal_store::home_dir()
+        .map(|h| h.display().to_string())
+        .unwrap_or_default();
     let shown = path.display().to_string();
     match shown.strip_prefix(&home) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),

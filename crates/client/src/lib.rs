@@ -76,6 +76,10 @@ pub struct AcpClient {
 
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// The agent talks over pipes and runs its own commands without a console, so it needs none either. Without this,
+/// a window app (which has no console) starting it would open an empty console window beside it.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl AcpClient {
     /// Starts `exe args...` with stderr going to `stderr_log` (or nowhere).
@@ -129,7 +133,7 @@ impl AcpClient {
         #[cfg(unix)]
         cmd.process_group(0);
         #[cfg(windows)]
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", exe.display()))?;

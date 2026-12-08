@@ -10,6 +10,10 @@
 //! updates (one ACP `session/update` a line) without an agent. The theme follows the system unless `--theme` says,
 //! and the language follows the system's unless `--lang` names one.
 
+// A release started from Explorer would otherwise open a console window beside its own. A debug build keeps the
+// console, where its messages go.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod agent;
 mod agents;
 mod attach;
@@ -76,7 +80,7 @@ fn init() -> Host {
         })
         .unwrap_or_else(|| "/".into());
     let kept = sidebar::saved::Saved::load(sidebar::saved::path().as_deref()).folders;
-    let home = std::env::var("HOME").ok();
+    let home = codezal_store::home_dir().map(|h| h.display().to_string());
     let mut s = Host::new(launch::folder(&cwd, &kept, home.as_deref()));
     s.name = first_name();
     if let Some(path) = arg("--replay") {

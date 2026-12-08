@@ -34,9 +34,7 @@ pub fn home() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("CODEZAL_HOME").filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(h));
     }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".codezal"))
+    codezal_store::home_dir().map(|h| h.join(".codezal"))
 }
 
 pub fn path() -> Option<PathBuf> {

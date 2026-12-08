@@ -1,0 +1,157 @@
+name: desktop
+
+# Builds the desktop window (apps/desktop, a workspace of its own that ci.yml does not cover) for Linux and Windows,
+# starts each build once to see that it opens a window and stays up, and packages it with the codezal agent beside
+# it. macOS is checked to still compile; its signed and notarized disk image is made on a Mac with
+# scripts/package-macos.sh, since the signing identity lives in that Mac's keychain.
+#
+# Run by hand with "release" set to an existing desktop-v* tag, it also attaches the packages to that release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/**
+      - crates/**
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/desktop.yml
+  pull_request:
+    paths:
+      - apps/desktop/**
+      - crates/**
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: A desktop-v* tag whose GitHub release gets the packages (empty keeps them as run artifacts only)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # 22.04, not latest: a binary asks for the glibc it was linked against or newer, and 22.04's is the older one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Each workspace's own Rust: the window's needs a newer Cargo than the agent's.
+      - run: rustup toolchain install
+      - run: rustup toolchain install
+        working-directory: apps/desktop
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop -> target
+      # Vulkan in software (lavapipe) for a runner without a GPU, and an X server to open the window on.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb
+      - run: apps/desktop/scripts/package-linux.sh
+      - name: Start the window
+        run: |
+          set +e
+          folder=$(ls -d apps/desktop/dist/Codezal-*-linux-x64.tar.gz | head -1)
+          mkdir -p "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/home" "$RUNNER_TEMP/work"
+          tar -C "$RUNNER_TEMP/unpacked" -xzf "$folder"
+          exe=$(ls "$RUNNER_TEMP"/unpacked/*/codezal-desktop)
+          # Still running after 20 seconds is a pass (timeout's 124); an earlier exit is a crash.
+          CODEZAL_HOME="$RUNNER_TEMP/home" xvfb-run -a timeout 20 "$exe" --cwd "$RUNNER_TEMP/work" 2> "$RUNNER_TEMP/err.txt"
+          code=$?
+          cat "$RUNNER_TEMP/err.txt"
+          if [ "$code" != 124 ]; then echo "the window exited with $code before 20 seconds"; exit 1; fi
+          if grep -q panicked "$RUNNER_TEMP/err.txt"; then echo "the window panicked"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codezal-desktop-linux-x64
+          path: |
+            apps/desktop/dist/*.tar.gz
+            apps/desktop/dist/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: rustup toolchain install
+        working-directory: apps/desktop
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop -> target
+      - run: apps/desktop/scripts/package-windows.sh
+      - name: Start the window
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem apps/desktop/dist/Codezal-*-windows-x64.zip | Select-Object -First 1
+          $unpacked = Join-Path $env:RUNNER_TEMP unpacked
+          Expand-Archive -Path $zip.FullName -DestinationPath $unpacked
+          $exe = Get-ChildItem -Recurse -Path $unpacked -Filter codezal-desktop.exe | Select-Object -First 1
+          $work = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP work)
+          $env:CODEZAL_HOME = (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP home)).FullName
+          $err = Join-Path $env:RUNNER_TEMP err.txt
+          # A runner has no GPU; Direct3D 12 falls back to WARP, its software renderer.
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--cwd', $work.FullName -PassThru -RedirectStandardError $err
+          Start-Sleep -Seconds 20
+          $alive = -not $p.HasExited
+          if ($alive) { Stop-Process -Id $p.Id -Force }
+          if (Test-Path $err) { Get-Content $err }
+          if (-not $alive) { throw "the window exited with $($p.ExitCode) before 20 seconds" }
+          if ((Test-Path $err) -and (Select-String -Path $err -Pattern panicked -Quiet)) { throw "the window panicked" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codezal-desktop-windows-x64
+          path: apps/desktop/dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+        working-directory: apps/desktop
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop -> target
+      - run: cargo check --locked
+        working-directory: apps/desktop
+
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - run: |
+          set -euo pipefail
+          case "$TAG" in desktop-v*) ;; *) echo "$TAG is not a desktop-v* tag"; exit 1 ;; esac
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          gh release upload "$TAG" packages/* --clobber --repo "$GITHUB_REPOSITORY"
+          # Said once in the release's notes, so nobody takes the warnings on first start for a fault.
+          body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body)
+          if ! grep -q "are not signed" <<< "$body"; then
+            note="The Windows and Linux packages are not signed yet: Windows SmartScreen and some Linux desktops warn on the first start. The AppImage needs FUSE (libfuse2); where it is missing, use the tar.gz."
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$(printf '%s\n\n%s' "$body" "$note")"
+          fi

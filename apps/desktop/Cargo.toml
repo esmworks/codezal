@@ -75,6 +75,12 @@ opt-level = 3
 [profile.dev.package.parley_engine]
 opt-level = 3
 
+# Windows draws with wgpu over DirectX 12 and Linux over Vulkan; Rune turns those on for each system by itself, and
+# `metal-backend` above does nothing off Apple. Linux needs the window systems too: X11, and the title in the frame a
+# GNOME Wayland session leaves the app to draw. Wayland itself is always on. `dbus` comes with the file dialog.
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "4f4f904c15652a0467d18596cfed140c7d3291d3", default-features = false, features = ["x11", "wayland-csd-title"] }
+
 # The browser tab puts a system web view over its part of the window.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -12,6 +12,13 @@ use serde_json::Value;
 
 use crate::host::Host;
 
+/// The agent's file name beside this program, as the packages put it there.
+const AGENT_FILE: &str = if cfg!(windows) {
+    "codezal.exe"
+} else {
+    "codezal"
+};
+
 /// The codezal to run: the one asked for, else one beside this program (as in a release), else the PATH's.
 pub fn codezal() -> PathBuf {
     if let Some(p) = crate::arg("--codezal").or_else(|| std::env::var("CODEZAL_BIN").ok()) {
@@ -19,7 +26,7 @@ pub fn codezal() -> PathBuf {
     }
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|e| Some(e.parent()?.join("codezal")));
+        .and_then(|e| Some(e.parent()?.join(AGENT_FILE)));
     beside
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("codezal"))
