@@ -1,5 +1,8 @@
-//! The window's own updates. A newer `desktop-v*` release on GitHub with a package for this system is told on a
-//! card at the foot of the sidebar.
+//! The window's own updates. A newer release on GitHub with a package for this system is told on a card at the
+//! foot of the sidebar. The command line and the window share one version from 2.2.0 on, released as `v<version>`;
+//! earlier windows were released apart as `desktop-v<version>`, and 2.2.0 is released under both tags, since a 2.1.0
+//! window looks only at those. A `v*` release from before the shared version holds no window package and is passed
+//! over.
 //!
 //! On macOS, on a press or by itself when the person asked for that, its disk image is downloaded, the app in it is
 //! copied beside the running one and checked to be signed by the same team, and "Restart" puts it in the running
@@ -27,8 +30,8 @@ use crate::settings::view::{button, style};
 /// `file://` one for a test), and turns updates on in a window run outside a bundle.
 const RELEASES: &str = "https://api.github.com/repos/esmworks/codezal/releases?per_page=30";
 const RELEASES_VAR: &str = "CODEZAL_DESKTOP_RELEASES";
-/// The desktop app's releases are tagged apart from the command line's `v*` ones.
-const TAG: &str = "desktop-v";
+/// How a release offering the window is tagged: the shared `v*` from 2.2.0 on, and `desktop-v*` before it.
+const TAGS: [&str; 2] = ["v", "desktop-v"];
 /// The first look waits until the window has settled; later ones come every hour, well inside GitHub's limit
 /// for an address that does not sign in.
 const FIRST_AFTER_MS: i64 = 20_000;
@@ -280,7 +283,8 @@ pub fn newest(releases: &Value, current: &str, suffix: &str) -> Option<Release> 
         .iter()
         .filter(|r| r["draft"].as_bool() != Some(true) && r["prerelease"].as_bool() != Some(true))
         .filter_map(|r| {
-            let version = r["tag_name"].as_str()?.strip_prefix(TAG)?;
+            let tag = r["tag_name"].as_str()?;
+            let version = TAGS.iter().find_map(|t| tag.strip_prefix(t))?;
             let n = parse(version)?;
             let asset = r["assets"]
                 .as_array()?
@@ -515,6 +519,54 @@ mod tests {
             "-linux-x86_64.AppImage",
         ];
         assert!(made.contains(&suffix()), "{}", suffix());
+    }
+
+    #[test]
+    fn a_shared_v_release_with_a_window_package_is_offered() {
+        let list = json!([
+            release("desktop-v2.1.0", &["Codezal-2.1.0-arm64.dmg"]),
+            release(
+                "v2.3.0",
+                &["Codezal-2.3.0-arm64.dmg", "Codezal-2.3.0-windows-x64.zip"]
+            ),
+        ]);
+        let r = newest(&list, "2.2.0", "-arm64.dmg").unwrap();
+        assert_eq!(r.version, "2.3.0");
+        assert_eq!(r.asset, "https://example.test/Codezal-2.3.0-arm64.dmg");
+        assert_eq!(r.page, "https://example.test/v2.3.0");
+        let r = newest(&list, "2.2.0", "-windows-x64.zip").unwrap();
+        assert_eq!(
+            r.asset,
+            "https://example.test/Codezal-2.3.0-windows-x64.zip"
+        );
+    }
+
+    #[test]
+    fn a_v_release_without_a_window_package_is_passed_over() {
+        // A command line release from before the shared version: higher tags, no package for the window.
+        let list = json!([
+            release("v0.7.0", &["codezal-darwin-arm64.tgz"]),
+            release("v9.0.0", &["codezal-darwin-arm64.tgz"]),
+            release("desktop-v2.2.0", &["Codezal-2.2.0-arm64.dmg"]),
+        ]);
+        let r = newest(&list, "2.1.0", "-arm64.dmg").unwrap();
+        assert_eq!(r.version, "2.2.0");
+        assert_eq!(newest(&list, "2.2.0", "-arm64.dmg"), None);
+    }
+
+    #[test]
+    fn the_release_under_both_tags_is_offered_once_and_nothing_below_the_running_version() {
+        let list = json!([
+            release("v2.2.0", &["Codezal-2.2.0-arm64.dmg"]),
+            release("desktop-v2.2.0", &["Codezal-2.2.0-arm64.dmg"]),
+            release("v2.0.0", &["Codezal-2.0.0-arm64.dmg"]),
+        ]);
+        assert_eq!(
+            newest(&list, "2.1.0", "-arm64.dmg").unwrap().version,
+            "2.2.0"
+        );
+        assert_eq!(newest(&list, "2.2.0", "-arm64.dmg"), None);
+        assert_eq!(newest(&list, "2.3.0", "-arm64.dmg"), None);
     }
 
     #[test]

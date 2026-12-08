@@ -5,7 +5,8 @@ name: desktop
 # it. macOS is checked to still compile; its signed and notarized disk image is made on a Mac with
 # scripts/package-macos.sh, since the signing identity lives in that Mac's keychain.
 #
-# Run by hand with "release" set to an existing desktop-v* tag, it also attaches the packages to that release.
+# Run by hand with "release" set to an existing v* (or, for 2.2.0, desktop-v*) tag, it also attaches the packages to
+# that release.
 
 on:
   push:
@@ -26,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: A desktop-v* tag whose GitHub release gets the packages (empty keeps them as run artifacts only)
+        description: A v* or desktop-v* tag whose GitHub release gets the packages (empty keeps them as run artifacts only)
         type: string
         default: ""
 
@@ -152,7 +153,8 @@ jobs:
           merge-multiple: true
       - run: |
           set -euo pipefail
-          case "$TAG" in desktop-v*) ;; *) echo "$TAG is not a desktop-v* tag"; exit 1 ;; esac
+          # v* from 2.2.0 on; desktop-v* for the releases a window up to 2.1.0 looks at.
+          case "$TAG" in v*|desktop-v*) ;; *) echo "$TAG is neither a v* nor a desktop-v* tag"; exit 1 ;; esac
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
           gh release upload "$TAG" packages/* --clobber --repo "$GITHUB_REPOSITORY"
           # Said once in the release's notes, so nobody takes the warnings on first start for a fault.

@@ -793,22 +793,31 @@ system, once `rustup target add x86_64-pc-windows-msvc` has added that target. T
 
 ### Releasing
 
-1. Set the new version in `Cargo.toml` (`[workspace.package]`), in `npm/codezal/package.json` and in its
-   `optionalDependencies`; `node npm/scripts/check-versions.mjs` fails while they differ. Commit to `main`.
+The command line tool and the desktop app share one version, from 2.2.0 on.
+
+1. Set the version in `Cargo.toml` (`[workspace.package]`), in `apps/desktop/Cargo.toml`, and in
+   `npm/codezal/package.json` with its `optionalDependencies`. `node npm/scripts/check-versions.mjs` fails while any of
+   them differ; the pre-push hook and CI's lint job run it. Commit to `main`.
 2. Run the `release-build` workflow from `main` with "publish" ticked. It builds the five platform packages and the
    main package, then publishes them to npm. npm trusts this workflow for every Codezal package (trusted
    publishing), so no npm token or one-time password is involved, and each package gets a provenance statement.
    A version already on npm is skipped, so a run that fails halfway can be run again.
-3. Tag the commit `v<version>` and open the GitHub release.
+3. Tag the commit `v<version>` and open its GitHub release.
+4. Make the macOS disk image with `apps/desktop/scripts/package-macos.sh` on a Mac with a Developer ID certificate
+   and a notarytool keychain profile (`xcrun notarytool store-credentials codezal-notary --team-id <team>`, once).
+   It builds the window and the `codezal` agent from the same checkout, puts the agent inside `Codezal.app`, signs
+   and notarizes both the app and its disk image, and leaves `apps/desktop/dist/Codezal-<version>-<arch>.dmg`.
+   Attach it to the release.
+5. Run the `desktop` workflow by hand with `release` set to the tag. It builds the Windows zip and the Linux
+   tar.gz and AppImage, each with the agent beside the window, and attaches them to the release. These packages
+   are not signed yet, so the workflow adds a line saying so to the release notes.
 
-The desktop app (`apps/desktop`) is released on its own, for macOS, with its own version:
+The desktop app looks for a newer release among both `v<version>` tags and the older `desktop-v<version>` tags, and
+offers the package for its own system. A `v*` release without a window package is passed over.
 
-1. Set the version in `apps/desktop/Cargo.toml` and commit to `main`.
-2. Run `apps/desktop/scripts/package-macos.sh` on a Mac with a Developer ID certificate and a notarytool keychain
-   profile (`xcrun notarytool store-credentials codezal-notary --team-id <team>`, once). It builds the window and
-   the `codezal` agent from the same checkout, puts the agent inside `Codezal.app`, signs and notarizes both the
-   app and its disk image, and leaves `apps/desktop/dist/Codezal-<version>-<arch>.dmg`.
-3. Tag the commit `desktop-v<version>` and open a GitHub release with the disk image attached.
+2.2.0 is the transition: the window up to 2.1.0 looks only at `desktop-v*` tags. So 2.2.0 is released twice,
+as `v2.2.0` with the npm notes and as `desktop-v2.2.0` with the desktop packages. From 2.3.0 on there is one release
+per version, tagged `v<version>`, holding the npm notes and every desktop package.
 
 ## License
 
