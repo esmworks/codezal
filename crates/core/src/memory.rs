@@ -246,7 +246,12 @@ pub fn remove(dir: &Path, file: &str) -> Result<()> {
     }
     if let Ok(index) = std::fs::read_to_string(dir.join(INDEX)) {
         let kept: Vec<&str> = index.lines().filter(|l| !points_at(l, file)).collect();
-        write(&dir.join(INDEX), &(kept.join("\n") + "\n"))?;
+        let text = if kept.is_empty() {
+            String::new()
+        } else {
+            kept.join("\n") + "\n"
+        };
+        write(&dir.join(INDEX), &text)?;
     }
     Ok(())
 }
@@ -354,6 +359,8 @@ mod tests {
             "- [Works on: main](works-on-main-2.md)\n"
         );
         assert!(!d.join("works-on-main.md").exists());
+        remove(&d, "works-on-main-2.md").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(INDEX)).unwrap(), "");
     }
 
     #[test]
