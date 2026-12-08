@@ -629,6 +629,8 @@ impl Host {
                     r.gone = true;
                 }
                 crate::away::gone(self, None, &why);
+                // Reviews under way end with the agent.
+                self.review.running.clear();
                 self.status = Some(why);
                 // An answer on its way is lost with codezal; the card asks again once it is back.
                 self.cards.quota.waiting = false;

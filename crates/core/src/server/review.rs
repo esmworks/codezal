@@ -121,11 +121,15 @@ pub(super) async fn start(engine: &Arc<Engine>, params: Value) -> Result<Value, 
     let answer = s.run_hidden(engine, "Shadow review", prompt, STEPS).await;
     release(&s.id);
     let answer = answer.map_err(|e| RpcError::internal(format!("the review failed: {e}")))?;
+    // Only an empty list says nothing was found: an answer without one is a review that did not finish.
+    let findings = findings(&answer).ok_or_else(|| {
+        RpcError::internal("the review failed: the reviewer gave no list of findings")
+    })?;
     let review = Review {
         id: uuid::Uuid::new_v4().to_string(),
         at: now_ms(),
         files,
-        findings: findings(&answer),
+        findings,
     };
     keep(
         &file(engine),
@@ -356,18 +360,12 @@ fn prompt(items: &[Item], files: &[String], cwd: &Path) -> String {
 }
 
 /// The findings in the reviewer's answer: the JSON array in it, each a finding with a title, at most
-/// [`MAX_FINDINGS`].
-fn findings(answer: &str) -> Vec<Finding> {
-    let (Some(from), Some(to)) = (answer.find('['), answer.rfind(']')) else {
-        return Vec::new();
-    };
-    let Some(Ok(all)) = answer
-        .get(from..=to)
-        .map(serde_json::from_str::<Vec<Value>>)
-    else {
-        return Vec::new();
-    };
-    all.into_iter()
+/// [`MAX_FINDINGS`]; `None` when the answer holds no array.
+fn findings(answer: &str) -> Option<Vec<Finding>> {
+    let (from, to) = (answer.find('[')?, answer.rfind(']')?);
+    let all = serde_json::from_str::<Vec<Value>>(answer.get(from..=to)?).ok()?;
+    let found = all
+        .into_iter()
         .filter_map(|v| serde_json::from_value::<Finding>(v).ok())
         .filter(|f| !f.title.trim().is_empty())
         .take(MAX_FINDINGS)
@@ -379,7 +377,8 @@ fn findings(answer: &str) -> Vec<Finding> {
             f.verdict = None;
             f
         })
-        .collect()
+        .collect();
+    Some(found)
 }
 
 #[cfg(test)]
@@ -437,11 +436,14 @@ mod tests {
     fn findings_are_read_from_the_answer_and_verdicts_join_them() {
         let answer = "Here:\n```json\n[{\"class\":\"bug\",\"title\":\"Off by one\",\"file\":\"a.rs\",\"line\":3},\
                       {\"class\":\"odd\",\"title\":\"Leak\"},{\"class\":\"nit\",\"title\":\" \"},{\"title\":\"no class\"}]\n```";
-        let f = findings(answer);
+        let f = findings(answer).unwrap();
         assert_eq!(f.len(), 2);
         assert_eq!((f[0].class.as_str(), f[0].line), ("bug", Some(3)));
         assert_eq!(f[1].class, "risk");
-        assert!(findings("nothing to report").is_empty());
+        assert_eq!(findings("Nothing found.\n[]"), Some(vec![]));
+        assert_eq!(findings("nothing to report"), None);
+        assert_eq!(findings(""), None);
+        assert_eq!(findings("[cut off"), None);
 
         let review = Review {
             id: "r".into(),
