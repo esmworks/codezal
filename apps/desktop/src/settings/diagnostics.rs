@@ -9,6 +9,7 @@ use session_view::palette::Pal;
 use super::view::{button, line, section, toggle, value};
 use super::words;
 use crate::host::Host;
+use crate::update::words as uw;
 
 #[derive(Default)]
 pub struct State {
@@ -130,5 +131,43 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
     vec![
         section(p, "environment", words::environment(), rows),
         section(p, "replies", words::replies(), replies),
+        section(p, "updates", uw::section(), updates(s, p)),
+    ]
+}
+
+fn updates(s: &Host, p: &Pal) -> Vec<El> {
+    let on = crate::update::enabled();
+    let busy = s.update.looking();
+    let check =
+        button(p, "update-check", uw::check()).on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            if on && !s.update.looking() {
+                crate::update::look(s);
+                tx.instant();
+            }
+        });
+    let auto = s.settings.prefs.auto_update;
+    vec![
+        line(
+            p,
+            "update-status",
+            uw::section(),
+            Some(&crate::update::status(s)),
+            if on && !busy { check } else { rune::el() },
+        ),
+        line(
+            p,
+            "auto-update",
+            uw::auto(),
+            Some(uw::auto_about()),
+            toggle(
+                p,
+                "auto-update",
+                auto,
+                on,
+                move |s: &mut Host, tx: &mut Tx| {
+                    super::set_prefs(s, tx, |prefs| prefs.auto_update = !auto);
+                },
+            ),
+        ),
     ]
 }

@@ -106,8 +106,8 @@ pub fn keywords(page: super::Page) -> &'static str {
         ),
         Agents => pick("ajan alt ajan subagent görev", "agent subagent task"),
         Diagnostics => pick(
-            "sürüm günlük klasör ev hata tur ayrıntı token süre",
-            "version log folder home debug turn details tokens timing",
+            "sürüm günlük klasör ev hata tur ayrıntı token süre güncelleme",
+            "version log folder home debug turn details tokens timing update",
         ),
         Archive => pick(
             "arşiv geri al sil eski sohbet",

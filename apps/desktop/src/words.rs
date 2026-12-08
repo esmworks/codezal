@@ -1,11 +1,11 @@
 //! The window's own words, in the language the timeline and composer speak: Turkish when that is the locale,
 //! English otherwise, so one screen never mixes the two.
 
-fn tr() -> bool {
+pub(crate) fn tr() -> bool {
     opencode_i18n::locale().id() == "tr"
 }
 
-fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
+pub(crate) fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
     if tr() { tr_text } else { en }
 }
 

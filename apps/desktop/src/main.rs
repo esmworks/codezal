@@ -42,6 +42,7 @@ mod suggest;
 mod theme;
 mod tool;
 mod trace;
+mod update;
 mod welcome;
 mod words;
 
@@ -160,7 +161,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | suggest::tick(s)
         | find::poll(s, tx)
         | open_in::tick(s)
-        | notify::tick(s, tx);
+        | notify::tick(s, tx)
+        | update::tick(s);
     choices::tick(s);
     prompts::tick(s);
     cards::tick(s);

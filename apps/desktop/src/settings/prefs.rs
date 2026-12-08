@@ -62,6 +62,8 @@ pub struct Prefs {
     pub welcomed: bool,
     /// Each finished turn tells its numbers under its reply: time to first output, tool calls, tokens.
     pub details: bool,
+    /// A newer version is downloaded as soon as it is found, not only announced.
+    pub auto_update: bool,
 }
 
 impl Default for Prefs {
@@ -78,6 +80,7 @@ impl Default for Prefs {
             notify: true,
             welcomed: false,
             details: false,
+            auto_update: true,
         }
     }
 }
@@ -127,6 +130,7 @@ mod tests {
             notify: false,
             welcomed: true,
             details: true,
+            auto_update: false,
         };
         p.store(Some(&path)).unwrap();
         assert_eq!(Prefs::load(Some(&path)), p);
@@ -134,7 +138,7 @@ mod tests {
         let old = Prefs::load(Some(&path));
         assert_eq!(old.theme, Theme::Light);
         assert!(old.greet && old.cards && !old.keep_awake && old.recent_models.is_empty());
-        assert!(old.notify && !old.welcomed && !old.details);
+        assert!(old.notify && !old.welcomed && !old.details && old.auto_update);
         assert_eq!(old.agent, None);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());

@@ -64,6 +64,8 @@ pub struct Host {
     pub open_in: crate::open_in::State,
     /// The cards saying a chat not shown needs the person.
     pub notify: crate::notify::State,
+    /// A newer version of the window, from looking for one to restarting into it.
+    pub update: crate::update::State,
     /// What is selected in the timeline, for the composer to quote.
     pub quote: Option<String>,
     pub sessions: Vec<Value>,
@@ -196,6 +198,7 @@ impl Host {
             find: Default::default(),
             open_in: Default::default(),
             notify: Default::default(),
+            update: Default::default(),
             quote: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
