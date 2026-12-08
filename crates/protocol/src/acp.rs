@@ -45,6 +45,12 @@ pub mod method {
     /// lifts or drops it without a turn; `session_info_update` tells the change. Resuming lifts the pause only:
     /// the next turn that ends goes back to the goal.
     pub const SESSION_GOAL: &str = "_codezal/session/goal";
+    /// A side chat, Codezal's own: `{sessionId}` gives `{sessionId}`, a new session holding that conversation as
+    /// it is now (a turn may be running), for the client to open with `session/load`. It runs in plan mode and is
+    /// not listed; starting another deletes the one before, and deleting the session deletes it.
+    pub const SESSION_SIDE: &str = "_codezal/session/side";
+    /// Makes a side chat a session of its own: `{sessionId}`; it is listed and takes the mode new sessions start in.
+    pub const SESSION_PROMOTE: &str = "_codezal/session/promote";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.

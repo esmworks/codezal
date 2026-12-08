@@ -630,7 +630,11 @@ client to open with `session/load`; `session/list` names the session a branch ca
 the one taken from its first message, and says so in a `session_info_update`. `_codezal/session/goal` (`{sessionId, action}`, action
 `pause`, `resume` or `stop`) changes the goal without a turn; `session_info_update`'s `_meta.codezal.goal`
 (`{text, iter, maxIter, paused}`, or null with `goalEnded`: `done`, `blocked`, `maxIter` or `stopped`) tells each
-change, and the goal again when a session is opened. A `subagent` tool call carries
+change, and the goal again when a session is opened. `_codezal/session/side` (`{sessionId}` → `{sessionId}`) starts a side chat: a
+new session holding the conversation as it is now, a running turn's included, to ask about it without touching it.
+It runs in plan mode and is not listed; a session keeps one, so starting another deletes the one before, and
+deleting the session deletes it. `_codezal/session/promote` (`{sessionId}`) makes it a session of its own, listed
+and in the mode new sessions start in. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

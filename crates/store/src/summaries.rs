@@ -17,7 +17,7 @@ use crate::{header, tmp_path, valid_id, write_private, Header, Record};
 /// Not a `.jsonl` name, so it is never taken for a session.
 const FILE: &str = ".summaries.json";
 /// Raised when an entry's fields change meaning; a cache of another version is read as none.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// A temporary file older than this was left by a write that never finished, and is removed.
 const STALE_TMP: Duration = Duration::from_secs(60 * 60);
 
@@ -33,6 +33,9 @@ pub(crate) struct Entry {
     /// The session that started this one as a subagent.
     pub parent: Option<String>,
     pub branch_of: Option<String>,
+    /// The session this one is a side chat of.
+    #[serde(default)]
+    pub side_of: Option<String>,
     /// The file holds some history.
     pub has_items: bool,
 }
@@ -113,6 +116,7 @@ fn read_entry(path: &Path, len: u64, modified_ns: u64, ino: u64) -> Option<Entry
             }),
         title,
         has_items,
+        side_of,
         ..
     } = header(File::open(path).ok()?)
     else {
@@ -126,6 +130,7 @@ fn read_entry(path: &Path, len: u64, modified_ns: u64, ino: u64) -> Option<Entry
         title,
         parent,
         branch_of,
+        side_of,
         has_items,
     })
 }

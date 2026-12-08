@@ -41,6 +41,7 @@ use crate::{Asking, Client, Engine, Session};
 
 mod listing;
 mod setup;
+mod side;
 
 /// The client end of the connection, as the engine sees it.
 pub struct Peer {
@@ -456,6 +457,7 @@ async fn handle(
         }
         method::SESSION_DELETE => {
             let p: SessionIdParams = parse(params)?;
+            side::close_sides(engine, &p.session_id).await;
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
                 s.wake.close();
@@ -577,6 +579,8 @@ async fn handle(
             let s = session(engine, &p.session_id)?;
             Ok(status_meta(engine, &s).await)
         }
+        method::SESSION_SIDE => side::start(engine, params).await,
+        method::SESSION_PROMOTE => side::promote(engine, &client, params).await,
         method::SESSION_GOAL => {
             let p: GoalParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
@@ -807,6 +811,7 @@ async fn open_session(
     let skipped = data.skipped_lines;
     let spent = data.spent;
     let goal = data.goal.clone();
+    let side = data.side_of.is_some();
     let parent = data.parent.clone();
     // A subagent's session opened on its own keeps its agent's instructions and tools.
     let agent = data.agent.as_deref().and_then(|name| {
@@ -836,6 +841,10 @@ async fn open_session(
     s.instructions = instructions;
     s.state.get_mut().spent = spent;
     s.state.get_mut().goal = goal;
+    // A side chat only reads, whatever mode new sessions start in.
+    if side {
+        s.state.get_mut().mode = crate::config::MODE_PLAN.into();
+    }
     let project_problems = apply_project(engine, &mut s);
     let s = Arc::new(s);
     // Subagents do not start subagents, even when opened on their own.

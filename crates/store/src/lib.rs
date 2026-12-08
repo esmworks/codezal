@@ -61,6 +61,12 @@ pub enum Record {
     Spent {
         usd: f64,
     },
+    /// The session is a side chat of session `of`: a read-only copy of that conversation to ask about it
+    /// without touching it, left out of the list. `None` once it was made a session of its own. The last one
+    /// counts.
+    Side {
+        of: Option<String>,
+    },
     /// The session's standing goal (`/goal`), or `None` once it has ended; the last one counts.
     Goal {
         goal: Option<Goal>,
@@ -93,6 +99,8 @@ pub struct SessionData {
     pub spent: f64,
     /// The goal still standing, as the last `goal` record says.
     pub goal: Option<Goal>,
+    /// The session this one is a side chat of, as the last `side` record says.
+    pub side_of: Option<String>,
     pub updated_at: SystemTime,
     /// Lines that could not be read (1-based): cut short by a crash, damaged, or from a newer version.
     pub skipped_lines: Vec<usize>,
@@ -117,6 +125,8 @@ struct Header {
     spent: Option<f64>,
     /// The last `goal` record's goal; `None` without one.
     goal: Option<Option<Goal>>,
+    /// The last `side` record's session.
+    side_of: Option<String>,
     /// The file holds some history: an item, or a non-empty `replace` record.
     has_items: bool,
 }
@@ -265,6 +275,57 @@ impl Store {
         self.write_whole(id, records)
     }
 
+    /// Starts session `id` as a side chat of session `from`, with `items` as its history and `title`. The file is
+    /// written whole before it appears.
+    pub fn side(&self, from: &str, id: &str, items: &[Item], title: &str) -> Result<()> {
+        let path = self.path(id)?;
+        if path.exists() {
+            bail!("session {id} already exists");
+        }
+        let origin = self.path(from)?;
+        let file = File::open(&origin).with_context(|| format!("opening {}", origin.display()))?;
+        let Header {
+            meta: Some(Record::Meta { cwd, .. }),
+            ..
+        } = header(file)
+        else {
+            bail!("{} has no meta record", origin.display());
+        };
+        let meta = Record::Meta {
+            id: id.into(),
+            cwd,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            version: FORMAT_VERSION,
+            parent: None,
+            agent: None,
+            branch_of: None,
+        };
+        let records = [
+            meta,
+            Record::Title {
+                title: title.into(),
+            },
+            Record::Side {
+                of: Some(from.into()),
+            },
+        ]
+        .into_iter()
+        .chain(items.iter().cloned().map(|item| Record::Item { item }));
+        self.write_whole(id, records)
+    }
+
+    /// The side chats of session `id`.
+    pub fn sides_of(&self, id: &str) -> Vec<String> {
+        summaries::scan(&self.dir)
+            .map(|all| {
+                all.into_iter()
+                    .filter(|(_, e)| e.side_of.as_deref() == Some(id))
+                    .map(|(child, _)| child)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The session `id` was branched from, if it is a branch.
     pub fn branch_of(&self, id: &str) -> Option<String> {
         self.summary(id).ok().flatten()?.0.branch_of
@@ -347,6 +408,7 @@ impl Store {
             items: vec![],
             spent: 0.0,
             goal: None,
+            side_of: None,
             updated_at,
             skipped_lines: vec![],
         };
@@ -381,6 +443,7 @@ impl Store {
                 Ok(Record::Replace { items }) => data.items = items,
                 Ok(Record::Spent { usd }) => data.spent = usd,
                 Ok(Record::Goal { goal }) => data.goal = goal,
+                Ok(Record::Side { of }) => data.side_of = of,
                 // A line cut short by a crash, or a record from a newer version.
                 Err(e) => {
                     tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1);
@@ -415,6 +478,7 @@ impl Store {
             items: vec![],
             spent: 0.0,
             goal: None,
+            side_of: None,
             updated_at: SystemTime::now(),
             skipped_lines: vec![],
         })
@@ -427,7 +491,7 @@ impl Store {
         let archived = archive::read(&self.dir);
         let mut out: Vec<SessionSummary> = summaries::scan(&self.dir)?
             .into_iter()
-            .filter(|(_, e)| e.parent.is_none() && e.has_items)
+            .filter(|(_, e)| e.parent.is_none() && e.side_of.is_none() && e.has_items)
             .filter(|(_, e)| cwd.is_none_or(|c| c == e.cwd))
             .map(|(id, e)| SessionSummary {
                 archived: archived.contains(&id),
@@ -474,6 +538,7 @@ impl Store {
             title,
             spent,
             goal,
+            side_of,
             ..
         } = header(file)
         else {
@@ -483,6 +548,7 @@ impl Store {
             .chain(title.map(|title| Record::Title { title }))
             .chain(spent.map(|usd| Record::Spent { usd }))
             .chain(goal.flatten().map(|g| Record::Goal { goal: Some(g) }))
+            .chain(side_of.map(|of| Record::Side { of: Some(of) }))
             .chain(items.iter().cloned().map(|item| Record::Item { item }));
         self.write_whole(id, records)
     }
@@ -531,8 +597,8 @@ impl Store {
         )))
     }
 
-    /// Deletes a session and the subagent sessions it started, which are not listed and so could not be deleted
-    /// on their own.
+    /// Deletes a session with the subagent sessions it started and its side chats, which are not listed and so
+    /// could not be deleted on their own.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let path = self.path(id)?;
         let unsaved = self.unsaved().remove(id).is_some();
@@ -545,7 +611,7 @@ impl Store {
         match summaries::scan(&self.dir) {
             Ok(all) => {
                 for (child, e) in all {
-                    if e.parent.as_deref() == Some(id) {
+                    if e.parent.as_deref() == Some(id) || e.side_of.as_deref() == Some(id) {
                         let _ = fs::remove_file(self.dir.join(format!("{child}.jsonl")));
                     }
                 }
@@ -578,7 +644,7 @@ fn header(file: File) -> Header {
         let Ok(line) = String::from_utf8(line) else {
             continue;
         };
-        if !["meta", "title", "spent", "replace", "goal"]
+        if !["meta", "title", "spent", "replace", "goal", "side"]
             .iter()
             .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
         {
@@ -589,6 +655,7 @@ fn header(file: File) -> Header {
             Ok(Record::Title { title }) => h.title = Some(title),
             Ok(Record::Spent { usd }) => h.spent = Some(usd),
             Ok(Record::Goal { goal }) => h.goal = Some(goal),
+            Ok(Record::Side { of }) => h.side_of = of,
             Ok(Record::Replace { items }) => h.has_items = !items.is_empty(),
             _ => {}
         }
@@ -782,6 +849,46 @@ mod tests {
         assert_eq!(d.skipped_lines, [3]);
         let listed = store.list(None).unwrap();
         assert_eq!(listed[0].title.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn a_side_chat_is_kept_out_of_the_list_until_it_is_made_its_own_and_goes_with_its_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        store.create("a", Path::new("/one"), None, None).unwrap();
+        store.append_items("a", &[Item::user_text("x")]).unwrap();
+        store
+            .side("a", "s", &[Item::user_text("x")], "T (side)")
+            .unwrap();
+        let ids = |store: &Store| -> Vec<String> {
+            store
+                .list(None)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(ids(&store), ["a"]);
+        assert_eq!(store.sides_of("a"), ["s"]);
+        let s = store.load("s").unwrap().unwrap();
+        assert_eq!(
+            (s.side_of.as_deref(), s.title.as_deref()),
+            (Some("a"), Some("T (side)"))
+        );
+        assert_eq!(s.cwd, Path::new("/one"));
+        // Writing the history anew keeps it a side chat.
+        store.rewrite("s", &[Item::user_text("y")]).unwrap();
+        assert_eq!(
+            store.load("s").unwrap().unwrap().side_of.as_deref(),
+            Some("a")
+        );
+        // Deleting the session deletes its side chat.
+        store.side("a", "t", &[Item::user_text("x")], "T").unwrap();
+        store.append("t", &[Record::Side { of: None }]).unwrap();
+        assert!(ids(&store).contains(&"t".to_string()));
+        assert!(store.delete("a").unwrap());
+        assert!(store.load("s").unwrap().is_none());
+        assert!(store.load("t").unwrap().is_some(), "made its own, it stays");
     }
 
     #[test]
