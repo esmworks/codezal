@@ -105,6 +105,7 @@ pub fn keywords(page: super::Page) -> &'static str {
             "service mcp server connector tool",
         ),
         Agents => pick("ajan alt ajan subagent görev", "agent subagent task"),
+        Memory => super::memory::words::keywords(),
         Diagnostics => pick(
             "sürüm günlük klasör ev hata tur ayrıntı token süre güncelleme",
             "version log folder home debug turn details tokens timing update",

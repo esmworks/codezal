@@ -50,6 +50,16 @@ pub enum Call {
     Agents {
         cwd: String,
     },
+    /// The memory's notes for `cwd`.
+    MemoryList {
+        cwd: String,
+    },
+    MemorySave {
+        params: Value,
+    },
+    MemoryRemove {
+        params: Value,
+    },
 }
 
 #[derive(Debug)]
@@ -73,6 +83,9 @@ pub enum Answer {
         result: Result<Value, String>,
     },
     AgentsListed(Result<Value, String>),
+    MemoryListed(Result<Value, String>),
+    /// A note was saved or deleted.
+    MemoryChanged(Result<Value, String>),
 }
 
 /// An error reads as what codezal said of it; its code's name says little to the person.
@@ -148,6 +161,17 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
         Call::Agents { cwd } => Answer::AgentsListed(result(
             client.request(method::AGENTS, json!({ "cwd": cwd })).await,
         )),
+        Call::MemoryList { cwd } => Answer::MemoryListed(result(
+            client
+                .request(method::MEMORY_LIST, json!({ "cwd": cwd }))
+                .await,
+        )),
+        Call::MemorySave { params } => {
+            Answer::MemoryChanged(result(client.request(method::MEMORY_SAVE, params).await))
+        }
+        Call::MemoryRemove { params } => {
+            Answer::MemoryChanged(result(client.request(method::MEMORY_REMOVE, params).await))
+        }
     }
 }
 

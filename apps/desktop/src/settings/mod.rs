@@ -8,6 +8,7 @@ pub mod calls;
 mod connection;
 mod diagnostics;
 mod general;
+mod memory;
 pub mod model;
 mod personal;
 pub mod prefs;
@@ -39,6 +40,7 @@ pub enum Page {
     Connection,
     Services,
     Agents,
+    Memory,
     Diagnostics,
     Archive,
 }
@@ -63,7 +65,7 @@ impl Group {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::General,
         Page::Shortcuts,
         Page::Personal,
@@ -71,6 +73,7 @@ impl Page {
         Page::Connection,
         Page::Services,
         Page::Agents,
+        Page::Memory,
         Page::Diagnostics,
         Page::Archive,
     ];
@@ -84,6 +87,7 @@ impl Page {
             Page::Connection => "connection",
             Page::Services => "services",
             Page::Agents => "agents",
+            Page::Memory => "memory",
             Page::Diagnostics => "diagnostics",
             Page::Archive => "archive",
         }
@@ -98,6 +102,7 @@ impl Page {
             Page::Connection => words::page_connection(),
             Page::Services => words::page_services(),
             Page::Agents => words::page_agents(),
+            Page::Memory => memory::words::title(),
             Page::Diagnostics => words::page_diagnostics(),
             Page::Archive => words::page_archive(),
         }
@@ -106,9 +111,12 @@ impl Page {
     pub fn group(self) -> Group {
         match self {
             Page::General | Page::Shortcuts | Page::Personal => Group::Prefs,
-            Page::Model | Page::Connection | Page::Services | Page::Agents | Page::Diagnostics => {
-                Group::Manage
-            }
+            Page::Model
+            | Page::Connection
+            | Page::Services
+            | Page::Agents
+            | Page::Memory
+            | Page::Diagnostics => Group::Manage,
             Page::Archive => Group::Archive,
         }
     }
@@ -122,6 +130,7 @@ impl Page {
             Page::Connection => &icons::GLOBE,
             Page::Services => &icons::PLUG,
             Page::Agents => &icons::BOT,
+            Page::Memory => &icons::BRAIN,
             Page::Diagnostics => &icons::BUG,
             Page::Archive => &icons::ARCHIVE,
         }
@@ -170,6 +179,7 @@ pub struct Settings {
     pub diagnostics: diagnostics::State,
     pub services: services::State,
     pub subagents: subagents::State,
+    pub memory: memory::State,
 }
 
 impl Settings {
@@ -190,6 +200,7 @@ impl Settings {
             diagnostics: diagnostics::State::default(),
             services: services::State::default(),
             subagents: subagents::State::default(),
+            memory: memory::State::default(),
         }
     }
 
@@ -255,6 +266,7 @@ pub fn show(s: &mut Host, page: Page, tx: &mut Tx) {
         Page::Diagnostics => diagnostics::enter(s),
         Page::Services => services::enter(s),
         Page::Agents => subagents::enter(s),
+        Page::Memory => memory::enter(s),
         _ => {}
     }
     tx.instant();
@@ -327,6 +339,8 @@ pub fn take(s: &mut Host, answer: Answer) {
         Answer::McpListed(r) => services::listed(s, r),
         Answer::McpChanged { added, result } => services::changed(s, added, result),
         Answer::AgentsListed(r) => subagents::listed(s, r),
+        Answer::MemoryListed(r) => memory::listed(s, r),
+        Answer::MemoryChanged(r) => memory::changed(s, r),
     }
 }
 

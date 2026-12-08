@@ -157,6 +157,7 @@ pub fn view(s: &Host, p: &Pal) -> El {
         Page::Diagnostics => super::diagnostics::view(s, p),
         Page::Services => super::services::view(s, p),
         Page::Agents => super::subagents::view(s, p),
+        Page::Memory => super::memory::view(s, p),
         Page::Archive => super::archive::view(s, p),
     };
     let column = col()
