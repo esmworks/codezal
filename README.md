@@ -9,8 +9,11 @@ A coding agent for the terminal, **written in Rust**. It runs on your machine, w
 choose, and speaks the Agent Client Protocol (ACP), so editors and other tools can drive it as well as its own
 terminal interface.
 
-Status: early; 0.6.0 is the latest release. The agent, its ACP server, the terminal UI and `codezal exec` work and
-are tested against scripted providers.
+It comes two ways: the command line tool (`codezal`, from npm) and a desktop app for macOS, which carries the same
+agent (see [Install](#install)).
+
+Status: early; the latest releases are CLI 0.7.0 and Desktop 2.1.0. The agent, its ACP server, the terminal UI and
+`codezal exec` work and are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
 
@@ -51,6 +54,16 @@ a determined script.
 
 ## Install
 
+### Desktop app
+
+For macOS on Apple Silicon: download `Codezal-<version>-arm64.dmg` from the newest **Codezal Desktop** release on
+the [releases page](https://github.com/esmworks/codezal/releases), open it and drag Codezal into Applications. It is
+signed with a Developer ID and notarized by Apple, and it carries its own codezal, so nothing else needs installing.
+From 2.1.0 on it updates itself from those releases. Chats and settings live in `~/.codezal`, shared with the
+terminal UI.
+
+### Command line tool
+
 With npm:
 
 ```bash
@@ -66,7 +79,7 @@ cargo install --path apps/codezal
 Builds target macOS and Linux on arm64 and x64, and Windows on x64. On Windows, commands run in Git Bash, so Git
 for Windows must be installed (or `CODEZAL_GIT_BASH_PATH` set to its `bash.exe`).
 
-### Updating
+#### Updating
 
 The terminal UI asks npm for the latest release each time it starts and every hour while it stays open, in the
 background. A newer one is installed then, with the package manager that installed this codezal (npm, pnpm or bun), its
