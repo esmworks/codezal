@@ -407,6 +407,12 @@ class Tui:
     def wait_text(self, needle, timeout=10):
         self.wait(lambda s: s.find(needle) is not None, f"{needle!r} on the screen", timeout)
 
+    def wait_wrapped(self, needle, timeout=10):
+        """Like `wait_text`, for text that may be wrapped onto the next rows: a message holding a path as long as
+        the machine's temporary folder makes it."""
+        flowing = lambda s: "".join(s.line(r) for r in range(s.rows))
+        self.wait(lambda s: needle in flowing(s), f"{needle!r} on the screen", timeout)
+
     def send(self, data, settle=0.2):
         os.write(self.fd, data.encode() if isinstance(data, str) else data)
         self.pump(settle)

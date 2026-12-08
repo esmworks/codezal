@@ -486,8 +486,18 @@ mod tests {
         assert_eq!(jobs.stop(&id).await.unwrap(), Ended::Stopped);
         assert!(started.elapsed() < Duration::from_secs(10));
         #[cfg(unix)]
-        // SAFETY: signal 0 only checks for existence.
-        assert_ne!(unsafe { libc::killpg(group, 0) }, 0, "the group is gone");
+        {
+            // A killed process counts until whoever adopted it reaps it, which takes a moment on a busy machine.
+            let gone = || {
+                // SAFETY: signal 0 only checks for existence.
+                unsafe { libc::killpg(group, 0) != 0 }
+            };
+            let until = Instant::now() + Duration::from_secs(5);
+            while !gone() && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(gone(), "the group is gone");
+        }
         let _ = group;
         assert!(jobs.list()[0].ended.is_some());
     }

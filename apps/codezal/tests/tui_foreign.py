@@ -93,7 +93,7 @@ finally:
 
 tui = Tui([EXE, "--agent", "newer"], env, project, rows=30, cols=110)
 try:
-    tui.wait_text("ACP version 2; Codezal speaks version 1", START)
+    tui.wait_wrapped("ACP version 2; Codezal speaks version 1", START)
     check(tui.exit() != 0, "an agent of another ACP version stops codezal with a reason")
 finally:
     tui.kill()
