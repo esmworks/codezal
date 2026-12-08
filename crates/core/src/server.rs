@@ -40,6 +40,7 @@ use crate::subagent::SubagentTool;
 use crate::{Asking, Client, Engine, Session};
 
 mod listing;
+mod memory;
 mod review;
 mod setup;
 mod side;
@@ -585,6 +586,9 @@ async fn handle(
         method::SESSION_REVIEW => review::start(engine, params).await,
         method::SESSION_REVIEWS => review::last(engine, params),
         method::REVIEW_VERDICT => review::verdict(engine, params),
+        method::MEMORY_LIST => memory::list(engine, params),
+        method::MEMORY_SAVE => memory::save(engine, params),
+        method::MEMORY_REMOVE => memory::remove(engine, params),
         method::SESSION_GOAL => {
             let p: GoalParams = parse(params)?;
             let s = session(engine, &p.session_id)?;

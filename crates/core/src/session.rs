@@ -264,7 +264,10 @@ impl Session {
 
     /// The system prompt for this session's next model call; `wakes` when the client starts a turn for news.
     pub(crate) fn system_prompt(&self, eng: &Engine, planning: bool, wakes: bool) -> String {
-        let base = crate::prompt::system_prompt(&self.cwd, eng.home());
+        let mut base = crate::prompt::system_prompt(&self.cwd, eng.home());
+        if eng.config.memory {
+            base.push_str(&crate::memory::prompt_section(eng.home(), &self.cwd));
+        }
         let mut p = match &self.agent {
             Some(a) => a.system_prompt(&base),
             None => base,

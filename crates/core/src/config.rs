@@ -71,6 +71,8 @@ pub struct Config {
     pub check_for_updates: bool,
     /// Whether a newer release it finds is installed then, rather than only told of.
     pub auto_update: bool,
+    /// Whether the agent keeps a memory across sessions and gets it in its system prompt ([`crate::memory`]).
+    pub memory: bool,
     /// Commands run at points of every session's turns ([`crate::hooks`]).
     pub hooks: crate::hooks::Hooks,
     /// The terminal UI's own settings (its colours and keys), an object or `Null`. Kept as written: the UI reads
@@ -282,6 +284,7 @@ pub(crate) struct FileConfig {
     thinking: Option<String>,
     check_for_updates: Option<bool>,
     auto_update: Option<bool>,
+    memory: Option<bool>,
     /// Read on its own, so that a mistake in it leaves out only these settings rather than stopping codezal.
     compaction: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
@@ -831,6 +834,7 @@ impl Config {
             web_search: file.web_search,
             check_for_updates: file.check_for_updates.unwrap_or(true),
             auto_update: file.auto_update.unwrap_or(true),
+            memory: file.memory.unwrap_or(true),
             thinking,
             compaction,
             mcp_servers,

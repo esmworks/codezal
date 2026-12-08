@@ -3,8 +3,8 @@
 //! What a tool reads goes to the model provider, so in the asking mode reading outside the working folder (or the
 //! repository it is in) is asked about too, like writing and running commands already are: `~/.ssh`, another
 //! project, `/etc`. "Always" then allows the repository the path is in, or its folder when it is in none.
-//! Codezal's own places count as inside: the skill folders, whose files the model reads, and the folder where
-//! long command output is saved for it.
+//! Codezal's own places count as inside: the skill folders, whose files the model reads, the memory folder, whose
+//! notes it reads, and the folder where long command output is saved for it.
 //! Paths are compared after following symbolic links and removing `..`, so neither can hide where a path leads.
 
 use std::path::{Component, Path, PathBuf};
@@ -30,6 +30,7 @@ impl Folders {
             inside.push(real(&dir));
         }
         inside.push(real(&codezal_exec::spill_dir()));
+        inside.push(real(&crate::memory::root(codezal_home)));
         Folders { inside }
     }
 

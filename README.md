@@ -422,7 +422,7 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `ask` also asks before any tool reaches outside the working folder and the repository it is in, since what is read
   goes to the model provider: `read`, `grep`, `find` and `ls` on another path, an edit there, or a command whose
   arguments name one (`cat ~/.ssh/config`, `ls ../other`, `cp x /tmp`). Paths are compared after following links
-  and `..`; the skill folders and the folder of saved command output count as inside. "Always" then also covers
+  and `..`; the skill folders, the memory folder and the folder of saved command output count as inside. "Always" then also covers
   that path's repository, or its folder when it is in none, and is not offered when that would be the home folder
   or the root; an argument that names a place through a variable (`$HOME/x`) is asked about every time.
   `auto` asks about the same calls as `ask`, but first shows each to a reviewer, the session's own model, which
@@ -487,6 +487,15 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `~/.codezal/skills/`, `~/.agents/skills/` and `~/.claude/skills/`; the nearest wins when names clash. The model
   sees their names and descriptions and reads one when a task calls for it. `/skill:<name> <request>` runs one
   directly; `disable-model-invocation: true` keeps a skill for that use only.
+- **Memory.** The agent keeps what it learns about you and your projects across sessions as Markdown notes:
+  `~/.codezal/memory/global/` for everything and `~/.codezal/memory/projects/<project>/` for the repository a
+  session works in (its folder outside one). A note has front matter (`name`, `description`, `type`: `user`,
+  `feedback`, `project` or `reference`) and the fact as its body; each folder's `MEMORY.md` lists the notes, one
+  line each. Every session's system prompt says where the folders are and holds both `MEMORY.md` files (8 KB of
+  each at most), so the model reads a note when it is relevant and saves one when you tell it something worth
+  keeping or ask it to remember. It saves with `write` and `edit`, so the mode decides as for any file: plan mode
+  refuses, `ask` asks. The notes are plain files to read, change or delete; `"memory": false` in `config.json`
+  leaves all of it out of the prompt.
 - **Background commands.** `bash` with `run_in_background` starts a command that keeps running, such as a dev
   server or a watcher, and answers at once with its id (`bg1`) and the file its output goes to. `bash_output` reads
   what it wrote since the last read, and can wait until it ends or until a text appears in it (`until: "ready"`);
@@ -640,7 +649,11 @@ the client is not told of; `review` is `{id, at, files, findings}`, each finding
 title, description, file, line, evidence}`, or null when those turns changed no file. Reviews are kept in
 `reviews.jsonl` in the Codezal home: `_codezal/session/reviews` (`{sessionId}` → `{review}`) gives a session's
 last one again, and `_codezal/review/verdict` (`{sessionId, findingId, verdict: real | falsePositive}`) records
-what the person said of a finding, which it then carries as `verdict`. A `subagent` tool call carries
+what the person said of a finding, which it then carries as `verdict`. `_codezal/memory/list` (`{cwd}` →
+`{enabled, global, project}`, each `{dir, notes}`, a note `{file, name, description, type, body}`),
+`_codezal/memory/save` (`{cwd, scope: global | project, file?, name, description, type, body}` → `{note}`; with
+`file` it changes that note) and `_codezal/memory/remove` (`{cwd, scope, file}`) show and change the memory's
+notes for a working folder. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

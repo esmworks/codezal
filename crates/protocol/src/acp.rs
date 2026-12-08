@@ -58,6 +58,13 @@ pub mod method {
     pub const SESSION_REVIEWS: &str = "_codezal/session/reviews";
     /// Records whether a review's finding was real: `{sessionId, findingId, verdict: real | falsePositive}`.
     pub const REVIEW_VERDICT: &str = "_codezal/review/verdict";
+    /// The memory's notes for a working folder: `{cwd}` gives `{enabled, global, project}`, each `{dir, notes}`,
+    /// a note being `{file, name, description, type, body}`.
+    pub const MEMORY_LIST: &str = "_codezal/memory/list";
+    /// Saves a note: `{cwd, scope: global | project, file?, name, description, type, body}` gives `{note}`.
+    pub const MEMORY_SAVE: &str = "_codezal/memory/save";
+    /// Deletes a note: `{cwd, scope, file}`.
+    pub const MEMORY_REMOVE: &str = "_codezal/memory/remove";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.
