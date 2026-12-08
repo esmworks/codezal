@@ -58,9 +58,11 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop -> target
-      # xkbcommon to link the keyboard handling against, Vulkan in software (lavapipe) for a runner without a GPU,
-      # and an X server to open the window on.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev mesa-vulkan-drivers xvfb
+      # xkbcommon to link the keyboard handling against and its X11 part, which an X11 window loads when it opens;
+      # Vulkan in software (lavapipe) for a runner without a GPU; and an X server to open the window on.
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libxkbcommon-dev libxkbcommon-x11-0 mesa-vulkan-drivers xvfb
       - run: apps/desktop/scripts/package-linux.sh
       - name: Start the window
         run: |
@@ -160,6 +162,6 @@ jobs:
           # Said once in the release's notes, so nobody takes the warnings on first start for a fault.
           body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body)
           if ! grep -q "are not signed" <<< "$body"; then
-            note="The Windows and Linux packages are not signed yet: Windows SmartScreen and some Linux desktops warn on the first start. The AppImage needs FUSE (libfuse2); where it is missing, use the tar.gz."
+            note="The Windows and Linux packages are not signed yet: Windows SmartScreen and some Linux desktops warn on the first start. On Linux the window needs libxkbcommon-x11 (Debian and Ubuntu: libxkbcommon-x11-0), which desktop installs usually have, and the AppImage needs FUSE (libfuse2); where FUSE is missing, use the tar.gz."
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$(printf '%s\n\n%s' "$body" "$note")"
           fi
