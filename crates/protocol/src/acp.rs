@@ -70,6 +70,10 @@ pub mod method {
     pub const SKILLS_LIST: &str = "_codezal/skills/list";
     /// Turns a skill on or off by name: `{name, enabled}`; it is then left out of the prompt and the commands.
     pub const SKILLS_SET: &str = "_codezal/skills/set";
+    /// Every model call summed, from the usage ledger: `{days?}` (30 when left out) gives `{today, month,
+    /// monthStart, days, models}`, in the machine's local days. A sum is `{calls, input, output, cacheRead,
+    /// cacheWrite, usd, unpriced}`; `usd` leaves out the `unpriced` calls of models without a known price.
+    pub const USAGE: &str = "_codezal/usage";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.

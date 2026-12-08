@@ -419,7 +419,8 @@ impl Session {
         });
     }
 
-    /// Adds what a model call cost to the session's total and the session file, when the model's price is known.
+    /// Adds a model call to the usage ledger, and what it cost to the session's total and the session file when
+    /// the model's price is known.
     pub(crate) async fn charge(
         &self,
         eng: &Engine,
@@ -427,7 +428,12 @@ impl Session {
         model: &str,
         t: Tokens,
     ) {
-        if let Some(cost) = eng.prices.cost(provider, model, t) {
+        let cost = eng.prices.cost(provider, model, t);
+        crate::usage::record(
+            eng.home(),
+            &crate::usage::Call::new(&self.id, provider, model, t, cost),
+        );
+        if let Some(cost) = cost {
             self.add_spent(eng, cost).await;
         }
     }

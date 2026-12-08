@@ -31,6 +31,7 @@ pub mod skills;
 pub mod snapshot;
 pub mod subagent;
 pub mod update;
+pub mod usage;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;

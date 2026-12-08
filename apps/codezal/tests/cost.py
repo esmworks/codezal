@@ -5,7 +5,7 @@ Usage: cost.py <codezal binary> <scratch dir>. Exits non-zero with a message whe
 The model's price is set in config.json. Every model call reports the same tokens, part of them read from the
 cache, so each costs the same. The first turn is one call; the second has the model start a subagent, whose call
 counts for the parent too. After the agent is started again, loading the session reports the same total. A model
-with no known price reports no cost.
+with no known price reports no cost. The usage ledger keeps every call, the unpriced ones counted apart.
 """
 
 import json
@@ -154,5 +154,14 @@ sid = r["sessionId"]
 agent.request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "fake::unpriced"})
 _, costs = prompt("hello")
 check(costs == [None], f"an unpriced session: {costs}")
+
+# The ledger has every call, the subagent's and the unpriced ones too, summed for today and by model.
+usage, _ = agent.request("_codezal/usage", {"days": 7})
+today = usage["today"]
+check(today["calls"] == 6 and today["unpriced"] == 2, f"today's calls: {today}")
+check(near(today["usd"], 4 * CALL) and near(usage["month"]["usd"], 4 * CALL), f"today's cost: {today}")
+check(len(usage["days"]) == 7 and usage["days"][-1]["sum"] == today, f"the days: {usage['days']}")
+models = {m["model"]: m["sum"]["calls"] for m in usage["models"]}
+check(models == {"m": 4, "unpriced": 2}, f"by model: {usage['models']}")
 agent.close()
 print("ok")

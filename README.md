@@ -218,6 +218,9 @@ the bare model id; the cache rates are the input rate when left out:
 { "prices": { "work::claude-sonnet-5-5": { "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite": 2.5 } } }
 ```
 
+Every model call is also added to `~/.codezal/usage.jsonl`, one line with its session, model, tokens and, when the
+price is known, cost, so tokens of unpriced models are counted too. `_codezal/usage` sums it by day and by model.
+
 **Project settings.** A session opened in a project takes the project's mode, model and thinking level. A
 repository's own `.codezal/config.json` (at its root) is shared with everyone who works on it, and since a
 repository is opened rather than trusted it sets only what cannot make codezal do more unasked: `model`,
@@ -657,7 +660,10 @@ what the person said of a finding, which it then carries as `verdict`. `_codezal
 notes for a working folder. `_codezal/skills/list` (`{cwd}` → `{dir, skills}`, a skill `{name, description,
 path, scope: project | codezal | user, enabled, commandOnly}`) lists the skills found for a working folder, and
 `_codezal/skills/set` (`{name, enabled}`) turns one off or on again; open sessions then announce their commands
-again. A `subagent` tool call carries
+again. `_codezal/usage` (`{days?}` → `{today, month, monthStart, days, models}`) sums the usage ledger in the
+machine's local days: `days` holds each of the last `days` days (30 when left out), `models` the calendar month by
+model, and every sum is `{calls, input, output, cacheRead, cacheWrite, usd, unpriced}`, where `usd` leaves out the
+`unpriced` calls. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

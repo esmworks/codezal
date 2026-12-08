@@ -592,6 +592,14 @@ async fn handle(
         method::MEMORY_REMOVE => memory::remove(engine, params),
         method::SKILLS_LIST => skills::list(engine, params),
         method::SKILLS_SET => skills::set(engine, peer, params),
+        method::USAGE => {
+            let days = params
+                .get("days")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .clamp(1, 366) as u32;
+            Ok(crate::usage::summary(engine.home(), days))
+        }
         method::SESSION_GOAL => {
             let p: GoalParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
