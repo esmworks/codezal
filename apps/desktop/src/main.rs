@@ -20,6 +20,7 @@ mod context;
 mod cursors;
 mod find;
 mod fold;
+mod goal;
 mod handoff;
 mod home;
 mod host;
@@ -257,6 +258,7 @@ fn chat(s: &Host, p: &Pal, room: f32) -> El {
         .max_w(860.0)
         .h_full()
         .child(body)
+        .children(goal::strip(s, p))
         .child(composer_dock(s, p));
     let title = s
         .fold

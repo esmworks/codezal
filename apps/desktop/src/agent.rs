@@ -78,6 +78,11 @@ pub enum Ask {
     CancelAlarm {
         session: String,
     },
+    /// Pauses, resumes or stops the session's goal (`/goal`).
+    Goal {
+        session: String,
+        action: String,
+    },
     /// Names a chat. One not open in the window is opened for it and closed again, as the agent renames only
     /// open sessions.
     Rename {
@@ -136,6 +141,7 @@ impl Ask {
             | Ask::StopJob { session, .. }
             | Ask::StopSubagent { session, .. }
             | Ask::CancelAlarm { session }
+            | Ask::Goal { session, .. }
             | Ask::Rename { session, .. }
             | Ask::Delete { session }
             | Ask::Archive { session, .. }
@@ -726,6 +732,15 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 )
                 .await;
             return None;
+        }
+        Ask::Goal { session, action } => {
+            let r = client
+                .request(
+                    method::SESSION_GOAL,
+                    json!({ "sessionId": session, "action": action }),
+                )
+                .await;
+            return r.err().map(|e| Incoming::Refused(e.message));
         }
         Ask::Settings(call) => {
             Incoming::Settings(crate::settings::calls::answer(client, call).await)

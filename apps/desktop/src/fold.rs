@@ -378,13 +378,22 @@ impl Fold {
                     .and_then(|m| m.pointer("/codezal/news"))
                     .and_then(Value::as_bool)
                     == Some(true);
+                // The message `/goal <text>` stood for reads as it was typed.
+                let text = if news {
+                    text
+                } else {
+                    crate::goal::typed(&text).unwrap_or(text)
+                };
                 if news {
                     // News the agent put in for the model (a background command ended): not the person's words.
                     let id = self.id("n");
+                    let text = crate::goal::note_line(&text).unwrap_or(text);
                     self.transcript.messages.push(Message::Notice(Notice {
                         id,
                         kind: NoticeKind::Text(text),
                     }));
+                    // What the model says after the news is a reply of its own, under the news.
+                    self.open = None;
                 } else if self.open.is_none()
                     && let Some(Message::User { text: last, .. }) =
                         self.transcript.messages.last_mut()

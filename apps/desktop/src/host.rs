@@ -66,6 +66,8 @@ pub struct Host {
     pub notify: crate::notify::State,
     /// A newer version of the window, from looking for one to restarting into it.
     pub update: crate::update::State,
+    /// The chats' standing goals (`/goal`).
+    pub goal: crate::goal::State,
     /// What is selected in the timeline, for the composer to quote.
     pub quote: Option<String>,
     pub sessions: Vec<Value>,
@@ -199,6 +201,7 @@ impl Host {
             open_in: Default::default(),
             notify: Default::default(),
             update: Default::default(),
+            goal: Default::default(),
             quote: None,
             sessions: Vec::new(),
             sidebar: crate::sidebar::Sidebar::load(),
@@ -628,6 +631,7 @@ impl Host {
                 }
             }
             Incoming::Update(n) => {
+                crate::goal::told(self, &n.session_id, &n.update);
                 // A plan's use is the agent's, whichever of its chats told it.
                 if let codezal_protocol::SessionUpdate::UsageUpdate { meta: Some(m), .. } =
                     &n.update

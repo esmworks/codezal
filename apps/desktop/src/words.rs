@@ -984,3 +984,54 @@ pub fn tokens_used(input: u64, output: u64, cached: u64) -> String {
         (false, false) => format!("{} in · {} out tokens", n(input), n(output)),
     }
 }
+
+pub fn goal_running() -> &'static str {
+    pick("Hedef çalışıyor", "Goal in progress")
+}
+
+pub fn goal_paused() -> &'static str {
+    pick("Hedef duraklatıldı", "Goal paused")
+}
+
+pub fn goal_step(n: u64, max: u64) -> String {
+    if tr() {
+        format!("{n}/{max} iterasyon")
+    } else {
+        format!("iteration {n} of {max}")
+    }
+}
+
+pub fn goal_pause() -> &'static str {
+    pick("Duraklat", "Pause")
+}
+
+pub fn goal_resume() -> &'static str {
+    pick("Devam", "Resume")
+}
+
+pub fn goal_stop() -> &'static str {
+    pick("Durdur", "Stop")
+}
+
+pub fn goal_went_on(step: &str) -> String {
+    if tr() {
+        format!("Hedefe devam ediliyor ({step})")
+    } else {
+        format!("Going on toward the goal ({step})")
+    }
+}
+
+pub fn goal_ended(how: &str) -> &'static str {
+    match how {
+        "done" => pick("Hedef tamamlandı.", "Goal reached."),
+        "blocked" => pick(
+            "Hedef durdu: kullanıcı girdisi bekleniyor.",
+            "Goal stopped: it needs your input.",
+        ),
+        "maxIter" => pick(
+            "Hedef iterasyon sınırına ulaştı ve durduruldu.",
+            "Goal reached its iteration limit and was stopped.",
+        ),
+        _ => pick("Hedef durduruldu.", "Goal stopped."),
+    }
+}
