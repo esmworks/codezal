@@ -12,7 +12,7 @@ terminal interface.
 It comes two ways: the command line tool (`codezal`, from npm) and a desktop app for macOS, which carries the same
 agent (see [Install](#install)).
 
-Status: early; the latest releases are CLI 0.7.0 and Desktop 2.1.0. The agent, its ACP server, the terminal UI and
+Status: early; 2.2.0 is the latest release. The agent, its ACP server, the terminal UI and
 `codezal exec` work and are tested against scripted providers.
 
 Codezal is not affiliated with the Rust Foundation or the Rust project.
@@ -56,11 +56,19 @@ a determined script.
 
 ### Desktop app
 
-For macOS on Apple Silicon: download `Codezal-<version>-arm64.dmg` from the newest **Codezal Desktop** release on
-the [releases page](https://github.com/esmworks/codezal/releases), open it and drag Codezal into Applications. It is
-signed with a Developer ID and notarized by Apple, and it carries its own codezal, so nothing else needs installing.
-From 2.1.0 on it updates itself from those releases. Chats and settings live in `~/.codezal`, shared with the
-terminal UI.
+Download the package for your system from the newest release on the
+[releases page](https://github.com/esmworks/codezal/releases):
+
+- macOS on Apple Silicon: `Codezal-<version>-arm64.dmg`. Open it and drag Codezal into Applications. It is signed
+  with a Developer ID and notarized by Apple.
+- Windows x64: `Codezal-<version>-windows-x64.zip`. Unpack it and start `codezal-desktop.exe`.
+- Linux x64: `Codezal-<version>-linux-x86_64.AppImage`, or `Codezal-<version>-linux-x64.tar.gz` where FUSE is
+  missing. The window needs libxkbcommon-x11, which desktop installs usually have.
+
+The Windows and Linux packages are not signed yet, so Windows SmartScreen and some Linux desktops warn on the first
+start. Each package carries its own codezal, so nothing else needs installing. The app looks for updates from those
+releases; on macOS it puts them in place itself, elsewhere it opens the new package in the browser. Chats and settings
+live in `~/.codezal`, shared with the terminal UI.
 
 ### Command line tool
 
@@ -815,9 +823,9 @@ The command line tool and the desktop app share one version, from 2.2.0 on.
 The desktop app looks for a newer release among both `v<version>` tags and the older `desktop-v<version>` tags, and
 offers the package for its own system. A `v*` release without a window package is passed over.
 
-2.2.0 is the transition: the window up to 2.1.0 looks only at `desktop-v*` tags. So 2.2.0 is released twice,
-as `v2.2.0` with the npm notes and as `desktop-v2.2.0` with the desktop packages. From 2.3.0 on there is one release
-per version, tagged `v<version>`, holding the npm notes and every desktop package.
+Every version has one release, holding the npm notes and every desktop package. 2.2.0 is the one exception to the
+tag: the window up to 2.1.0 looks only at `desktop-v*` tags, so 2.2.0 is released as `desktop-v2.2.0` alone. From
+2.3.0 on releases are tagged `v<version>`.
 
 ## License
 
