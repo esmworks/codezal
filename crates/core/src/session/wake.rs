@@ -48,7 +48,9 @@ const ENDED_NOTE: &str = "[Background commands ended: ";
 
 /// Whether a user message of the history is news the agent put in rather than something the person wrote.
 pub(crate) fn is_news(text: &str) -> bool {
-    text.starts_with(ALARM_NOTE) || text.starts_with(ENDED_NOTE)
+    text.starts_with(ALARM_NOTE)
+        || text.starts_with(ENDED_NOTE)
+        || text.starts_with(super::goal::GOAL_NOTE)
 }
 
 /// The `_meta` of a `user_message_chunk` that holds news.

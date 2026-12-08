@@ -21,6 +21,11 @@ pub fn announced() -> Vec<Value> {
             "input": {"hint": "focus (optional)"},
         }),
         json!({
+            "name": "goal",
+            "description": "Keep working toward a goal until it is done: /goal <text>, or pause, resume, stop",
+            "input": {"hint": "goal | pause | resume | stop"},
+        }),
+        json!({
             "name": "review",
             "description": "Review changes without editing files: uncommitted ones, a branch's or a commit's",
             "input": {"hint": "target (optional)"},

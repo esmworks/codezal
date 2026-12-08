@@ -61,6 +61,22 @@ pub enum Record {
     Spent {
         usd: f64,
     },
+    /// The session's standing goal (`/goal`), or `None` once it has ended; the last one counts.
+    Goal {
+        goal: Option<Goal>,
+    },
+}
+
+/// A goal the model keeps working toward over its turns until it says it is done or blocked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Goal {
+    pub text: String,
+    /// Turns the model was sent back to the goal; the first run toward it is 0.
+    pub iter: u32,
+    pub max_iter: u32,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +91,8 @@ pub struct SessionData {
     pub items: Vec<Item>,
     /// What the session has cost so far, in US dollars, as its last `spent` record says.
     pub spent: f64,
+    /// The goal still standing, as the last `goal` record says.
+    pub goal: Option<Goal>,
     pub updated_at: SystemTime,
     /// Lines that could not be read (1-based): cut short by a crash, damaged, or from a newer version.
     pub skipped_lines: Vec<usize>,
@@ -97,6 +115,8 @@ struct Header {
     meta: Option<Record>,
     title: Option<String>,
     spent: Option<f64>,
+    /// The last `goal` record's goal; `None` without one.
+    goal: Option<Option<Goal>>,
     /// The file holds some history: an item, or a non-empty `replace` record.
     has_items: bool,
 }
@@ -326,6 +346,7 @@ impl Store {
             title: None,
             items: vec![],
             spent: 0.0,
+            goal: None,
             updated_at,
             skipped_lines: vec![],
         };
@@ -359,6 +380,7 @@ impl Store {
                 Ok(Record::Title { title }) => data.title = Some(title),
                 Ok(Record::Replace { items }) => data.items = items,
                 Ok(Record::Spent { usd }) => data.spent = usd,
+                Ok(Record::Goal { goal }) => data.goal = goal,
                 // A line cut short by a crash, or a record from a newer version.
                 Err(e) => {
                     tracing::warn!("{}: skipping line {}: {e}", path.display(), n + 1);
@@ -392,6 +414,7 @@ impl Store {
             title: None,
             items: vec![],
             spent: 0.0,
+            goal: None,
             updated_at: SystemTime::now(),
             skipped_lines: vec![],
         })
@@ -450,6 +473,7 @@ impl Store {
             meta: Some(meta),
             title,
             spent,
+            goal,
             ..
         } = header(file)
         else {
@@ -458,6 +482,7 @@ impl Store {
         let records = std::iter::once(meta)
             .chain(title.map(|title| Record::Title { title }))
             .chain(spent.map(|usd| Record::Spent { usd }))
+            .chain(goal.flatten().map(|g| Record::Goal { goal: Some(g) }))
             .chain(items.iter().cloned().map(|item| Record::Item { item }));
         self.write_whole(id, records)
     }
@@ -553,7 +578,7 @@ fn header(file: File) -> Header {
         let Ok(line) = String::from_utf8(line) else {
             continue;
         };
-        if !["meta", "title", "spent", "replace"]
+        if !["meta", "title", "spent", "replace", "goal"]
             .iter()
             .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
         {
@@ -563,6 +588,7 @@ fn header(file: File) -> Header {
             Ok(m @ Record::Meta { .. }) => h.meta = Some(m),
             Ok(Record::Title { title }) => h.title = Some(title),
             Ok(Record::Spent { usd }) => h.spent = Some(usd),
+            Ok(Record::Goal { goal }) => h.goal = Some(goal),
             Ok(Record::Replace { items }) => h.has_items = !items.is_empty(),
             _ => {}
         }

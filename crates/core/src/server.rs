@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codezal_protocol::{
-    method, Alarm, ContentBlock, ForkParams, HistoryParams, Job, JobsResult, LoadSessionRequest,
-    McpServer, Message, NewSessionRequest, PromptRequest, QuestionRequest, QuestionResponse,
-    RenameParams, RequestPermissionRequest, RequestPermissionResponse, RewindParams, RpcError,
-    SessionIdParams, SessionNotification, SessionUpdate, SetConfigOptionRequest, SetModeRequest,
-    SetProviderRequest, SteeringRequest, StopJobParams, StopSubagentParams, PROTOCOL_VERSION,
+    method, Alarm, ContentBlock, ForkParams, GoalParams, HistoryParams, Job, JobsResult,
+    LoadSessionRequest, McpServer, Message, NewSessionRequest, PromptRequest, QuestionRequest,
+    QuestionResponse, RenameParams, RequestPermissionRequest, RequestPermissionResponse,
+    RewindParams, RpcError, SessionIdParams, SessionNotification, SessionUpdate,
+    SetConfigOptionRequest, SetModeRequest, SetProviderRequest, SteeringRequest, StopJobParams,
+    StopSubagentParams, PROTOCOL_VERSION,
 };
 use codezal_providers::{ApiType, ProviderConfig};
 use codezal_tools::mcp::{Connection, ListResources, McpTool, ReadResource};
@@ -576,6 +577,22 @@ async fn handle(
             let s = session(engine, &p.session_id)?;
             Ok(status_meta(engine, &s).await)
         }
+        method::SESSION_GOAL => {
+            let p: GoalParams = parse(params)?;
+            let s = session(engine, &p.session_id)?;
+            let cmd = match p.action.as_str() {
+                "pause" => crate::session::goal::Command::Pause,
+                "resume" => crate::session::goal::Command::Resume,
+                "stop" => crate::session::goal::Command::Stop,
+                other => {
+                    return Err(RpcError::invalid_params(format!(
+                        "unknown goal action {other}: pause, resume or stop"
+                    )))
+                }
+            };
+            s.goal_action(engine, &client, cmd).await?;
+            Ok(json!({}))
+        }
         method::SESSION_RENAME => {
             let p: RenameParams = parse(params)?;
             let s = session(engine, &p.session_id)?;
@@ -755,6 +772,12 @@ async fn replay_history(client: &Arc<dyn Client>, s: &Session) {
             update,
         });
     }
+    if let Some(update) = s.goal_update().await {
+        client.notify(SessionNotification {
+            session_id: s.id.clone(),
+            update,
+        });
+    }
 }
 
 /// Opens a stored session for `session/load` or `session/resume`, with the lines of its file that could not be
@@ -783,6 +806,7 @@ async fn open_session(
         .ok_or_else(|| RpcError::resource_not_found(format!("no session {}", req.session_id)))?;
     let skipped = data.skipped_lines;
     let spent = data.spent;
+    let goal = data.goal.clone();
     let parent = data.parent.clone();
     // A subagent's session opened on its own keeps its agent's instructions and tools.
     let agent = data.agent.as_deref().and_then(|name| {
@@ -811,6 +835,7 @@ async fn open_session(
     s.agent = agent;
     s.instructions = instructions;
     s.state.get_mut().spent = spent;
+    s.state.get_mut().goal = goal;
     let project_problems = apply_project(engine, &mut s);
     let s = Arc::new(s);
     // Subagents do not start subagents, even when opened on their own.

@@ -126,7 +126,7 @@ thinking, context, tokens, cache and cost, background commands, the instruction 
 MCP server came up (connected with its tool count, or why it failed), asked of the agent anew so an `AGENTS.md`
 written since, by `/init` for one, is listed. `/diff` shows the working tree's changes against HEAD, untracked files included, coloured as a diff
 (`/diff <path>` keeps to one path); git runs without a shell and only reads, the first 2000 lines are shown, and
-none of it goes to the model. Both work while a turn runs. `/init` and `/review` come from the agent, so other ACP
+none of it goes to the model. Both work while a turn runs. `/init`, `/review` and `/goal` come from the agent, so other ACP
 clients offer them too (see Behaviour worth knowing below). Answers are drawn as
 Markdown. A tool call is one line, with the last lines of a command's output or a failure's message under it (a
 command that only looks shows how many lines it got, as a read does); blank lines are left out of that glimpse and
@@ -383,6 +383,11 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   (`/review HEAD~1`), and other words say what to focus on (`/review main the error paths`). For that turn alone,
   and its subagents, `write` and `edit` are refused and commands are treated as in plan mode: one that only reads
   runs, any other is asked about, also in full access. The session's mode does not change.
+- **`/goal <text>`** sets a goal the model keeps working toward: when it ends an answer without saying the goal
+  is reached (`[GOAL_DONE]` on a line of its own) or that it cannot go on without you (a line starting with
+  `[GOAL_BLOCKED]`), the turn goes on with a short note sending it back, up to 30 times. `/goal pause`, `/goal
+  resume` and `/goal stop` hold, take up and drop it; stopping the turn drops it too. The goal is kept with the
+  session, so it stands when the session is opened again.
 - **Rewind.** Before each of your messages and when its turn ends, the files of the project are recorded, so
   `/rewind` (or Esc twice on an empty input) can take you back to an earlier message: choose "Conversation and
   files" to put back what the turns since then changed, or "Conversation only" to keep the files. What you or
@@ -622,7 +627,10 @@ put back); the last two replay the history as `session/update`s before they answ
 (`{sessionId, index}` → `{sessionId, text}`) starts a branch with the conversation before that message, for the
 client to open with `session/load`; `session/list` names the session a branch came from in
 `_meta.codezal.branchOf`. `_codezal/session/rename` (`{sessionId, title}`) gives a session a title in place of
-the one taken from its first message, and says so in a `session_info_update`. A `subagent` tool call carries
+the one taken from its first message, and says so in a `session_info_update`. `_codezal/session/goal` (`{sessionId, action}`, action
+`pause`, `resume` or `stop`) changes the goal without a turn; `session_info_update`'s `_meta.codezal.goal`
+(`{text, iter, maxIter, paused}`, or null with `goalEnded`: `done`, `blocked`, `maxIter` or `stopped`) tells each
+change, and the goal again when a session is opened. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one

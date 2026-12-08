@@ -41,6 +41,10 @@ pub mod method {
     /// Naming a session, Codezal's own: `{sessionId, title}` gives it that title in place of the one taken from
     /// its first message, said to the client as a `session_info_update`.
     pub const SESSION_RENAME: &str = "_codezal/session/rename";
+    /// A session's goal (`/goal`), Codezal's own: `{sessionId, action}` with `action` pause, resume or stop holds,
+    /// lifts or drops it without a turn; `session_info_update` tells the change. Resuming lifts the pause only:
+    /// the next turn that ends goes back to the goal.
+    pub const SESSION_GOAL: &str = "_codezal/session/goal";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.
@@ -331,6 +335,10 @@ pub enum SessionUpdate {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_at: Option<String>,
+        /// `codezal.goal`: the session's standing goal (`{text, iter, maxIter, paused}`), or null once it ended,
+        /// with `codezal.goalEnded` saying how (`done`, `blocked`, `maxIter`, `stopped`).
+        #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     /// A place in the session a method can act at (ACP's session cursors, still unstable): `anchor` says
     /// where, `{type, messageId | toolCallId, position: "before" | "after"}`, and `capabilities` what can be done
@@ -528,6 +536,14 @@ pub struct ForkParams {
 pub struct RenameParams {
     pub session_id: String,
     pub title: String,
+}
+
+/// Parameters of [`method::SESSION_GOAL`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalParams {
+    pub session_id: String,
+    pub action: String,
 }
 
 /// Parameters of [`method::SESSION_ARCHIVE`].

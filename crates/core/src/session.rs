@@ -39,6 +39,7 @@ mod auto;
 mod calls;
 mod checkpoints;
 mod compaction;
+pub mod goal;
 mod hooks;
 mod mcp_prompts;
 mod permission;
@@ -102,6 +103,8 @@ pub struct State {
     /// For a subagent, what the person asked in the session that started it, which auto mode's reviewer weighs
     /// its calls against: the subagent's own messages come from the agent, not the person. `None` elsewhere.
     pub person_asked: Option<Vec<String>>,
+    /// The goal the model is sent back to at the end of its answers (`/goal`).
+    pub goal: Option<codezal_store::Goal>,
 }
 
 impl State {
@@ -124,7 +127,16 @@ impl State {
             redo: None,
             thinking: None,
             person_asked: None,
+            goal: None,
         }
+    }
+}
+
+/// The `/goal` command a message is, if it is one: a single text part starting with `/goal`.
+fn goal_command(parts: &[Part]) -> Option<Result<goal::Command, String>> {
+    match parts {
+        [Part::Text { text }] => goal::command(text),
+        _ => None,
     }
 }
 
@@ -526,6 +538,10 @@ impl Session {
                 self.compact_on_request(eng, client, &cancel, focus.as_deref())
                     .await
             }
+            Ok(parts) if self.parent.is_none() && goal_command(&parts).is_some() => {
+                self.run_goal_command(eng, client, parts, &cancel, &mut rx)
+                    .await
+            }
             Ok(mut parts) => {
                 let ready = async {
                     self.expand_mcp_prompt(&mut parts, &cancel).await?;
@@ -543,11 +559,42 @@ impl Session {
                 }
             }
         };
+        if matches!(&result, Ok(r) if r.stop_reason == StopReason::Cancelled) {
+            self.goal_stopped(eng, client).await;
+        }
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
         rx.close();
         while rx.try_recv().is_ok() {}
         result
+    }
+
+    /// Runs `/goal`: pausing or stopping needs no model call; setting or resuming runs a turn toward the goal.
+    async fn run_goal_command(
+        self: &Arc<Self>,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        parts: Vec<Part>,
+        cancel: &CancellationToken,
+        steer_rx: &mut mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<PromptResponse, RpcError> {
+        let cmd = goal_command(&parts)
+            .unwrap_or_else(|| Err("not a /goal message".into()))
+            .map_err(RpcError::invalid_params)?;
+        // Checked before the goal changes, as a turn would be: no provider means no goal to work toward.
+        let model_override = self.state.lock().await.model.clone();
+        eng.resolve(model_override.as_deref())?;
+        match self.goal_command(eng, client, cmd).await? {
+            Some(text) => {
+                self.run_turn(eng, client, vec![Part::Text { text }], cancel, steer_rx)
+                    .await
+            }
+            None => Ok(PromptResponse {
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                meta: None,
+            }),
+        }
     }
 
     /// Replaces an `/init` or `/review` message with the instructions it stands for; `/review` also makes the
@@ -618,6 +665,7 @@ impl Session {
             SessionUpdate::SessionInfoUpdate {
                 title: Some(title),
                 updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                meta: None,
             },
         );
         Ok(())
@@ -646,6 +694,7 @@ impl Session {
             SessionUpdate::SessionInfoUpdate {
                 title: Some(title),
                 updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                meta: None,
             },
         );
     }
@@ -940,6 +989,14 @@ impl Session {
                                     vec![Item::user_text(format!("{HOOK_NOTE}\n{why}"))],
                                 )
                                 .await;
+                                continue;
+                            }
+                        }
+                        if reason == StopReason::EndTurn && self.parent.is_none() {
+                            if let Some(next) = self.goal_next(eng, client, &text).await {
+                                self.push(eng, vec![Item::user_text(next)]).await;
+                                // Each run toward the goal has the steps of a turn of its own.
+                                calls_made = 0;
                                 continue;
                             }
                         }
