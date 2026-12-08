@@ -89,6 +89,12 @@ fn builtin() -> Vec<Agent> {
     ]
 }
 
+/// The built-in read-only agent, whatever a definition of the same name says: for work the agent starts by
+/// itself, which a definition must not widen.
+pub(crate) fn reader() -> Option<Agent> {
+    builtin().into_iter().find(|a| a.name == "explore")
+}
+
 /// A tool name as other agents' definitions write it, for the same tool here. Names not in the table are kept
 /// as they are: MCP tools and this agent's own names.
 fn tool_name(name: &str) -> String {

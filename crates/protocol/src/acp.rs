@@ -51,6 +51,13 @@ pub mod method {
     pub const SESSION_SIDE: &str = "_codezal/session/side";
     /// Makes a side chat a session of its own: `{sessionId}`; it is listed and takes the mode new sessions start in.
     pub const SESSION_PROMOTE: &str = "_codezal/session/promote";
+    /// Reviews out of sight what the session's last turns changed: `{sessionId}` gives `{review}`, or `null`
+    /// when they changed no file.
+    pub const SESSION_REVIEW: &str = "_codezal/session/review";
+    /// The session's last review with the person's verdicts: `{sessionId}` gives `{review}`.
+    pub const SESSION_REVIEWS: &str = "_codezal/session/reviews";
+    /// Records whether a review's finding was real: `{sessionId, findingId, verdict: real | falsePositive}`.
+    pub const REVIEW_VERDICT: &str = "_codezal/review/verdict";
     /// Archiving a session, Codezal's own: `{sessionId, archived}` puts it in the archive or takes it back out.
     /// `session/list` still lists an archived session, with `_meta.codezal.archived` true, and leaves hiding it to
     /// the client. Only a session with some history can be archived, as only those are listed.

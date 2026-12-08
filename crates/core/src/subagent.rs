@@ -239,6 +239,20 @@ impl Client for ChildClient {
     }
 }
 
+/// The client of a subagent run out of sight: it is told nothing and refuses whatever would be asked.
+struct Unseen;
+
+#[async_trait::async_trait]
+impl Client for Unseen {
+    fn notify(&self, _n: SessionNotification) {}
+    async fn request_permission(
+        &self,
+        _req: RequestPermissionRequest,
+    ) -> Result<RequestPermissionResponse, RpcError> {
+        Err(RpcError::invalid_request("nobody is asked here"))
+    }
+}
+
 /// The parent's tools a subagent gets: all of them or those its definition names, never `subagent`, and never
 /// `schedule_wakeup`: a subagent's work ends with its answer, and nothing wakes it after.
 fn child_registry(parent: &Registry, agent: &Agent) -> Registry {
@@ -412,6 +426,58 @@ impl Session {
         // Its own total goes on from what it had, as the parent's does when it is loaded.
         child.state.lock().await.spent = data.spent;
         Ok(child)
+    }
+
+    /// Runs `prompt` in a new subagent session of this one, as the built-in read-only agent and out of the
+    /// client's sight: nothing it does is told and it asks nothing, so it can run beside the session's own turn.
+    /// Gives its last answer. Its session is kept like any subagent's, which leaves it out of the list.
+    pub(crate) async fn run_hidden(
+        &self,
+        eng: &Arc<Engine>,
+        title: &str,
+        prompt: String,
+        steps: u32,
+    ) -> Result<String, String> {
+        let mut agent = agents::reader().ok_or("there is no read-only agent")?;
+        agent.steps = Some(steps);
+        let id = uuid::Uuid::new_v4().to_string();
+        eng.store
+            .create(&id, &self.cwd, Some(&self.id), Some(&agent.name))
+            .map_err(|e| format!("cannot start the session: {e:#}"))?;
+        if let Err(e) = eng.store.append(
+            &id,
+            &[Record::Title {
+                title: title.to_string(),
+            }],
+        ) {
+            tracing::error!("session {id}: cannot write title: {e:#}");
+        }
+        let child = self
+            .make_child(eng, id, vec![], Some(title.to_string()), agent)
+            .await;
+        {
+            let parent = self.state.lock().await;
+            let mut st = child.state.lock().await;
+            st.mode = crate::config::MODE_PLAN.to_string();
+            st.thinking = parent.thinking.clone();
+        }
+        let start = child
+            .begin_turn_with(CancellationToken::new())
+            .map_err(|e| e.message)?;
+        child.set_read_only_turn();
+        let client: Arc<dyn Client> = Arc::new(Unseen);
+        let result = run_child(&child, eng, &client, start, prompt).await;
+        let spent = child.state.lock().await.spent;
+        self.add_spent(eng, spent).await;
+        self.children.lock().await.remove(&child.id);
+        let answer = final_answer(&child.state.lock().await.items);
+        match result {
+            Ok(r) if matches!(r.stop_reason, StopReason::EndTurn | StopReason::MaxTokens) => {
+                Ok(answer)
+            }
+            Ok(r) => Err(format!("it stopped: {:?}", r.stop_reason)),
+            Err(e) => Err(e.message),
+        }
     }
 
     /// Runs a `subagent` call: sets up or finds the subagent, runs its turn and returns its last answer.

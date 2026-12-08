@@ -634,7 +634,13 @@ change, and the goal again when a session is opened. `_codezal/session/side` (`{
 new session holding the conversation as it is now, a running turn's included, to ask about it without touching it.
 It runs in plan mode and is not listed; a session keeps one, so starting another deletes the one before, and
 deleting the session deletes it. `_codezal/session/promote` (`{sessionId}`) makes it a session of its own, listed
-and in the mode new sessions start in. A `subagent` tool call carries
+and in the mode new sessions start in. `_codezal/session/review` (`{sessionId}` → `{review}`) has the files
+the last five turns wrote or edited, ten at most, reviewed by the built-in read-only agent in a subagent session
+the client is not told of; `review` is `{id, at, files, findings}`, each finding `{id, class: bug | risk | nit,
+title, description, file, line, evidence}`, or null when those turns changed no file. Reviews are kept in
+`reviews.jsonl` in the Codezal home: `_codezal/session/reviews` (`{sessionId}` → `{review}`) gives a session's
+last one again, and `_codezal/review/verdict` (`{sessionId, findingId, verdict: real | falsePositive}`) records
+what the person said of a finding, which it then carries as `verdict`. A `subagent` tool call carries
 `_meta.codezal.subagent: true`, and `subagentSessionId` once its session is known; `_codezal/session/history`
 (`{sessionId, subagentId}` → `{updates}`) returns that subagent's history as the updates that replay it, while it
 runs and after. `_codezal/session/stop_subagent` (`{sessionId, toolCallId}` → `{}`) stops the subagent of one
