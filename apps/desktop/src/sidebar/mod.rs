@@ -110,9 +110,13 @@ pub const BAR_H: f32 = 44.0;
 /// edge.
 pub const LIGHTS: (f32, f32) = (16.0, (BAR_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
 /// Where the button that brings the column back starts from the window's left edge while the column is away: past
-/// the window's own buttons.
-pub const TOGGLE_LEFT: f32 =
-    LIGHTS.0 + 2.0 * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT + 8.0;
+/// the window's own buttons on macOS, which draws them inside the window. Windows and Linux keep their own frame
+/// above the window's content, so nothing is in the way there.
+pub const TOGGLE_LEFT: f32 = if cfg!(target_os = "macos") {
+    LIGHTS.0 + 2.0 * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT + 8.0
+} else {
+    LIGHTS.0
+};
 /// The top of a 28 point button centred in the band.
 pub const BUTTON_TOP: f32 = (BAR_H - 28.0) / 2.0;
 
