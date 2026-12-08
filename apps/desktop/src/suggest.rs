@@ -59,8 +59,9 @@ pub fn announced(s: &mut Host, session: &str, list: &[Value]) {
             Some(Command {
                 name,
                 description: c["description"].as_str().unwrap_or_default().to_owned(),
-                hint: c["input"]["hint"]
-                    .as_str()
+                hint: c
+                    .pointer("/input/hint")
+                    .and_then(Value::as_str)
                     .filter(|h| !h.is_empty())
                     .map(str::to_owned),
             })
@@ -279,7 +280,9 @@ pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => s.suggest.at = (s.suggest.at + 1) % n,
         Key::Up => s.suggest.at = (s.suggest.at + n - 1) % n,
         Key::Enter | Key::Tab if !ev.mods.shift => {
-            let item = &list[s.suggest.at.min(list.len() - 1)];
+            let Some(item) = list.get(s.suggest.at.min(n - 1)) else {
+                return false;
+            };
             // Return on a name typed out in full sends the message rather than only adding a space after it.
             if ev.key == Key::Enter && typed_out(&s.edit.text, item) {
                 return false;
@@ -368,7 +371,7 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
                     tx.instant();
                 })
         });
-    let heading = if list[0].label.starts_with('/') {
+    let heading = if list.first().is_some_and(|c| c.label.starts_with('/')) {
         words::commands()
     } else {
         words::files()

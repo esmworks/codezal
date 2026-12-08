@@ -83,12 +83,15 @@ fn snippet(said: &Said, word: &str) -> String {
     let at = said
         .folded
         .find(word)
-        .map(|b| said.folded[..b].chars().count())
+        .and_then(|b| said.folded.get(..b))
+        .map(|before| before.chars().count())
         .filter(|_| said.folded.chars().count() == chars.len())
         .unwrap_or(0);
     let start = at.saturating_sub(BEFORE);
     let end = (start + LEN).min(chars.len());
-    let mut line: String = chars[start..end]
+    let mut line: String = chars
+        .get(start..end)
+        .unwrap_or_default()
         .iter()
         .map(|c| if c.is_whitespace() { ' ' } else { *c })
         .collect();

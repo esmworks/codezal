@@ -68,7 +68,7 @@ fn read_codex() -> Option<Vec<Window>> {
             let Ok(m) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if m["id"] == 2 {
+            if m.get("id").is_some_and(|id| *id == 2) {
                 let _ = send.send(m);
                 return;
             }
@@ -86,7 +86,7 @@ fn read_codex() -> Option<Vec<Window>> {
     let answer = sent.ok().and_then(|()| got.recv_timeout(WAIT).ok());
     let _ = child.kill();
     let _ = child.wait();
-    codex(&answer?["result"]["rateLimits"])
+    codex(answer?.pointer("/result/rateLimits")?)
 }
 
 /// The windows of Codex's rate limits: its primary and secondary ones, named by how long they are.
@@ -136,7 +136,7 @@ fn read_antigravity() -> Option<Vec<Window>> {
     let answer = got.recv_timeout(WAIT).ok().flatten();
     let _ = child.kill();
     let _ = child.wait();
-    antigravity(&answer?["command"]["data"])
+    antigravity(answer?.pointer("/command/data")?)
 }
 
 /// The windows of `agy usage`: each group's buckets, which tell what is left as a share of one. With more than one

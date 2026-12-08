@@ -334,7 +334,7 @@ impl Connection {
             .cloned()
             .unwrap_or_default()
         {
-            let text = content_text(&m["content"]);
+            let text = content_text(m.get("content").unwrap_or(&Value::Null));
             match m.get("role").and_then(Value::as_str) {
                 Some("assistant") => out.push(format!("[The assistant, in this prompt:]\n{text}")),
                 _ => out.push(text),
@@ -399,16 +399,15 @@ impl Connection {
                         Some("text") => {
                             text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default())
                         }
-                        Some("resource") => {
-                            let res = &c["resource"];
-                            text.push_str(res.get("text").and_then(Value::as_str).unwrap_or_else(
-                                || {
-                                    res.get("uri")
+                        Some("resource") => text.push_str(
+                            c.pointer("/resource/text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_else(|| {
+                                    c.pointer("/resource/uri")
                                         .and_then(Value::as_str)
                                         .unwrap_or("[resource]")
-                                },
-                            ))
-                        }
+                                }),
+                        ),
                         Some(other) => text.push_str(&format!("[{other} content]")),
                         None => {}
                     }

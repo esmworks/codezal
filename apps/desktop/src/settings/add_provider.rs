@@ -69,12 +69,15 @@ pub fn params(api: Api, address: &str, name: &str, key: &str) -> Result<Value, &
     if name.is_empty() {
         return Err(words::address_scheme());
     }
-    let mut params = json!({"name": name, "apiType": api.id(), "baseUrl": address});
+    let mut params = serde_json::Map::new();
+    params.insert("name".to_owned(), json!(name));
+    params.insert("apiType".to_owned(), json!(api.id()));
+    params.insert("baseUrl".to_owned(), json!(address));
     let key = key.trim();
     if !key.is_empty() {
-        params["apiKey"] = json!(key);
+        params.insert("apiKey".to_owned(), json!(key));
     }
-    Ok(params)
+    Ok(Value::Object(params))
 }
 
 fn open(s: &mut Host, tx: &mut Tx) {
@@ -111,7 +114,10 @@ fn submit(s: &mut Host, tx: &mut Tx) {
     f.key = TextEdit::new("");
     f.sending = true;
     f.note = Some(words::asking_models(
-        params["baseUrl"].as_str().unwrap_or_default(),
+        params
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
     ));
     s.settings.connection.notice = None;
     super::call(s, Call::Add { params });
@@ -125,8 +131,8 @@ pub fn added(s: &mut Host, r: Result<Value, String>) {
         Ok(v) => {
             st.other = Form::default();
             st.error = None;
-            let name = v["name"].as_str().unwrap_or_default();
-            st.notice = Some(match v["warning"].as_str() {
+            let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
+            st.notice = Some(match v.get("warning").and_then(Value::as_str) {
                 Some(w) => format!("{name}: {w}"),
                 None => words::added(name),
             });

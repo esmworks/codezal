@@ -57,14 +57,17 @@ impl History {
     pub fn find(&self, query: &str, below: Option<usize>) -> Option<usize> {
         let query = query.to_lowercase();
         let end = below.unwrap_or(self.entries.len());
-        self.entries[..end.min(self.entries.len())]
+        self.entries
+            .get(..end.min(self.entries.len()))
+            .unwrap_or_default()
             .iter()
             .rposition(|e| e.to_lowercase().contains(&query))
     }
 
     /// Whether `input` is an entry ↑ or ↓ put there and left unchanged, so the next ↑ or ↓ goes on through them.
     pub fn browsing(&self, input: &str) -> bool {
-        self.at.is_some_and(|i| self.entries[i] == input)
+        self.at
+            .is_some_and(|i| self.entries.get(i).is_some_and(|e| e.as_str() == input))
     }
 
     /// The message before the one shown (or the newest, when none is), keeping `input` to come back to.
@@ -76,8 +79,9 @@ impl History {
                 self.entries.len().checked_sub(1)?
             }
         };
+        let entry = self.entries.get(to)?.clone();
         self.at = Some(to);
-        Some(self.entries[to].clone())
+        Some(entry)
     }
 
     /// The message after the one shown, or what was typed before the first ↑ after the newest one.
@@ -86,9 +90,10 @@ impl History {
             return None;
         }
         let i = self.at?;
-        if i + 1 < self.entries.len() {
+        if let Some(next) = self.entries.get(i + 1) {
+            let next = next.clone();
             self.at = Some(i + 1);
-            Some(self.entries[i + 1].clone())
+            Some(next)
         } else {
             self.at = None;
             Some(std::mem::take(&mut self.draft))
@@ -120,7 +125,7 @@ fn parse(text: &str) -> Vec<String> {
     let mut entries: Vec<String> = text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter_map(|v| v["text"].as_str().map(str::to_string))
+        .filter_map(|v| v.get("text").and_then(Value::as_str).map(str::to_string))
         .filter(|t| !t.trim().is_empty())
         .collect();
     if entries.len() > LIMIT {

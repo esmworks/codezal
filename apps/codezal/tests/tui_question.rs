@@ -2,6 +2,13 @@
 //! an answer typed in one's own words, the answers on the call, and Ctrl+C closing a waiting question. Python's
 //! pseudo-terminals exist only on Unix.
 #![cfg(unix)]
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 

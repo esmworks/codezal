@@ -87,6 +87,12 @@ impl Form {
             .collect()
     }
 
+    fn toggle(&mut self, i: usize) {
+        if let Some(mark) = self.chosen.get_mut(i) {
+            *mark = !*mark;
+        }
+    }
+
     /// Takes choice `i`: answers a question with one choice, or toggles it in one with several.
     fn pick(&mut self, i: usize) -> Step {
         let Some(label) = self
@@ -98,7 +104,7 @@ impl Form {
         };
         self.selected = i;
         if self.multiple() {
-            self.chosen[i] = !self.chosen[i];
+            self.toggle(i);
             return Step::Stay;
         }
         self.answer(QuestionAnswer {
@@ -153,13 +159,14 @@ impl Form {
                 self.typing = true
             }
             KeyCode::Char(' ') if self.multiple() => {
-                let i = self.selected;
-                self.chosen[i] = !self.chosen[i];
+                self.toggle(self.selected);
             }
             KeyCode::Enter if self.multiple() => {
                 // Nothing marked: the row under the cursor is the answer.
                 if !self.chosen.contains(&true) {
-                    self.chosen[self.selected] = true;
+                    if let Some(mark) = self.chosen.get_mut(self.selected) {
+                        *mark = true;
+                    }
                 }
                 let selected = self.chosen_labels();
                 return self.answer(QuestionAnswer {

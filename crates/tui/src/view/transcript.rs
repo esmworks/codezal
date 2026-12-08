@@ -80,16 +80,21 @@ pub(super) struct Place {
 fn places(entries: &[Entry]) -> Vec<Option<Place>> {
     let mut out = vec![None; entries.len()];
     let mut i = 0;
-    while i < entries.len() {
-        if !entries[i].is_subagent() {
+    while let Some(entry) = entries.get(i) {
+        if !entry.is_subagent() {
             i += 1;
             continue;
         }
-        let end = (i..entries.len())
-            .find(|&j| !entries[j].is_subagent())
-            .unwrap_or(entries.len());
+        let end = entries
+            .iter()
+            .enumerate()
+            .skip(i)
+            .find(|(_, e)| !e.is_subagent())
+            .map_or(entries.len(), |(j, _)| j);
         let count = |want: ToolCallStatus| {
-            entries[i..end]
+            entries
+                .get(i..end)
+                .unwrap_or_default()
                 .iter()
                 .filter(|e| matches!(e, Entry::Tool { status, .. } if *status == want))
                 .count()
@@ -99,12 +104,12 @@ fn places(entries: &[Entry]) -> Vec<Option<Place>> {
             count(ToolCallStatus::Pending),
         );
         for (j, slot) in out.iter_mut().enumerate().take(end).skip(i) {
-            let secs = match &entries[j] {
-                Entry::Tool {
+            let secs = match entries.get(j) {
+                Some(Entry::Tool {
                     status: ToolCallStatus::InProgress,
                     started: Some(t),
                     ..
-                } => Some(t.elapsed().as_secs()),
+                }) => Some(t.elapsed().as_secs()),
                 _ => None,
             };
             *slot = Some(Place {
@@ -159,8 +164,11 @@ impl DrawCache {
         let places = places(entries);
         for (i, item) in items.into_iter().enumerate() {
             let range = item.range();
+            let Some(slice) = entries.get(range.clone()) else {
+                continue;
+            };
             let place = match item {
-                Item::One(j) => places[j].clone(),
+                Item::One(j) => places.get(j).cloned().flatten(),
                 _ => None,
             };
             // Work starts right after the message of its turn.
@@ -174,8 +182,8 @@ impl DrawCache {
             };
             let toggle = groups::key(entries, &item);
             let thought = match (&item, &place) {
-                (Item::One(j), None) => match &entries[*j] {
-                    Entry::Thought(t) => Some((*j, t)),
+                (Item::One(j), None) => match entries.get(*j) {
+                    Some(Entry::Thought(t)) => Some((*j, t)),
                     _ => None,
                 },
                 _ => None,
@@ -193,7 +201,7 @@ impl DrawCache {
                 if d.width == width
                     && d.expanded == expanded
                     && same_shape(&d.item, &item)
-                    && d.entries[..] == entries[range.clone()]
+                    && d.entries.as_slice() == slice
                     && d.place == place
                     && d.took == turn_took
                     && d.whole == whole
@@ -215,20 +223,23 @@ impl DrawCache {
                 (_, _, Some((_, t))) => {
                     (thought_lines(t, whole, live, head.as_deref(), inner), None)
                 }
-                (Item::One(j), Some(p), _) => {
-                    (subagent_row(&entries[*j], p, expanded, inner), None)
+                (Item::One(j), place, _) => {
+                    let Some(entry) = entries.get(*j) else {
+                        continue;
+                    };
+                    match place {
+                        Some(p) => (subagent_row(entry, p, expanded, inner), None),
+                        None => entry_lines(entry, &mut blocks, expanded, inner),
+                    }
                 }
-                (Item::One(j), None, _) => entry_lines(&entries[*j], &mut blocks, expanded, inner),
                 (Item::Explored { open, .. }, _, _) => (
-                    explored_lines(&entries[range.clone()], *open, self.thoughts)
+                    explored_lines(slice, *open, self.thoughts)
                         .into_iter()
                         .flat_map(|l| hang(l, inner as usize))
                         .collect(),
                     None,
                 ),
-                (Item::Steps { open, .. }, _, _) => {
-                    (steps_lines(&entries[range.clone()], *open, turn_took), None)
-                }
+                (Item::Steps { open, .. }, _, _) => (steps_lines(slice, *open, turn_took), None),
             };
             let pad = usize::from(panel.is_some());
             let gap = place.as_ref().map_or(1, |p| usize::from(p.last));
@@ -237,7 +248,7 @@ impl DrawCache {
                 .line_count(inner);
             let d = Drawn {
                 item,
-                entries: entries[range].to_vec(),
+                entries: slice.to_vec(),
                 width,
                 expanded,
                 lines,
@@ -294,9 +305,9 @@ impl DrawCache {
                     return out;
                 }
                 let heading = d.place.as_ref().is_some_and(|p| p.head.is_some()) && r == 0;
-                out.push(match (&d.entries[0], &d.place, &d.toggle) {
+                out.push(match (d.entries.first(), &d.place, &d.toggle) {
                     (_, _, Some(key)) if r < d.content => Some(Target::Toggle(key.clone())),
-                    (Entry::Tool { id, .. }, Some(_), _) if !heading && r < d.content => {
+                    (Some(Entry::Tool { id, .. }), Some(_), _) if !heading && r < d.content => {
                         Some(Target::Subagent(id.clone()))
                     }
                     _ => None,
@@ -313,7 +324,7 @@ impl DrawCache {
             .drawn
             .iter()
             .position(|d| d.toggle.as_deref() == Some(key))?;
-        Some(self.drawn[..i].iter().map(|d| d.rows).sum())
+        Some(self.drawn.get(..i)?.iter().map(|d| d.rows).sum())
     }
 }
 
@@ -379,8 +390,11 @@ pub(super) fn window(rows: &[usize], height: usize, up: usize) -> (usize, usize)
     let top = total.saturating_sub(height).saturating_sub(up);
     let mut first = 0;
     let mut above = 0;
-    while first < rows.len() && above + rows[first] <= top {
-        above += rows[first];
+    while let Some(&item_rows) = rows.get(first) {
+        if above + item_rows > top {
+            break;
+        }
+        above += item_rows;
         first += 1;
     }
     (first, top - above)
@@ -397,7 +411,7 @@ pub(super) fn draw_transcript(
 ) {
     let height = area.height as usize;
     let mut y = 0usize;
-    for (i, d) in drawn[first..].iter().enumerate() {
+    for (i, d) in drawn.get(first..).unwrap_or_default().iter().enumerate() {
         if y >= height {
             break;
         }

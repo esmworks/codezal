@@ -337,7 +337,7 @@ impl Fold {
     }
 
     /// The reply the agent's output goes to, opened at its first output.
-    fn reply(&mut self, now: i64) -> &mut Assistant {
+    fn reply(&mut self, now: i64) -> Option<&mut Assistant> {
         if self.open_reply().is_none() {
             let id = self.id("a");
             let (created, model) = if self.replaying {
@@ -353,7 +353,7 @@ impl Fold {
             }));
             self.open = Some(self.transcript.messages.len() - 1);
         }
-        self.open_reply().expect("just opened")
+        self.open_reply()
     }
 
     pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
@@ -407,15 +407,16 @@ impl Fold {
             } => {
                 self.cursors.saw("agent_message", message_id.as_deref());
                 let text = block_text(content);
-                let a = self.reply(now);
-                finish_reasoning(a, now);
-                if !matches!(a.parts.last(), Some(Part::Text { .. })) {
-                    a.parts.push(Part::Text {
-                        text: String::new(),
-                    });
-                }
-                if let Some(Part::Text { text: t }) = a.parts.last_mut() {
-                    t.push_str(&text);
+                if let Some(a) = self.reply(now) {
+                    finish_reasoning(a, now);
+                    if !matches!(a.parts.last(), Some(Part::Text { .. })) {
+                        a.parts.push(Part::Text {
+                            text: String::new(),
+                        });
+                    }
+                    if let Some(Part::Text { text: t }) = a.parts.last_mut() {
+                        t.push_str(&text);
+                    }
                 }
             }
             SessionUpdate::AgentThoughtChunk {
@@ -424,18 +425,19 @@ impl Fold {
             } => {
                 self.cursors.saw("agent_thought", message_id.as_deref());
                 let text = block_text(content);
-                let a = self.reply(now);
-                match a.parts.last_mut() {
-                    Some(Part::Reasoning {
-                        text: t,
-                        completed: None,
-                        ..
-                    }) => t.push_str(&text),
-                    _ => a.parts.push(Part::Reasoning {
-                        text,
-                        started: now,
-                        completed: None,
-                    }),
+                if let Some(a) = self.reply(now) {
+                    match a.parts.last_mut() {
+                        Some(Part::Reasoning {
+                            text: t,
+                            completed: None,
+                            ..
+                        }) => t.push_str(&text),
+                        _ => a.parts.push(Part::Reasoning {
+                            text,
+                            started: now,
+                            completed: None,
+                        }),
+                    }
                 }
             }
             SessionUpdate::ToolCall(call) => {
@@ -444,17 +446,18 @@ impl Fold {
                     .insert(call.tool_call_id.clone(), (call.kind, call.title.clone()));
                 let raw = call.raw_input.clone().unwrap_or(Value::Null);
                 let (name, input) = crate::tool::shape(call.kind, &call.title, &raw);
-                let a = self.reply(now);
-                finish_reasoning(a, now);
-                a.parts.push(Part::Tool {
-                    id: call.tool_call_id.clone(),
-                    name,
-                    status: status(call.status),
-                    title: call.title.clone(),
-                    input,
-                    files: Vec::new(),
-                    metadata: json!({}),
-                });
+                if let Some(a) = self.reply(now) {
+                    finish_reasoning(a, now);
+                    a.parts.push(Part::Tool {
+                        id: call.tool_call_id.clone(),
+                        name,
+                        status: status(call.status),
+                        title: call.title.clone(),
+                        input,
+                        files: Vec::new(),
+                        metadata: json!({}),
+                    });
+                }
                 let update = ToolCallUpdate {
                     tool_call_id: call.tool_call_id.clone(),
                     content: Some(call.content.clone()),

@@ -1,5 +1,12 @@
 //! Going back to an earlier message over ACP (tests/rewind.py), against a provider the script plays: the files
 //! and the history go back and forward again with redo.
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 

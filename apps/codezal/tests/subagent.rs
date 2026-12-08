@@ -1,5 +1,12 @@
 //! Subagents over ACP (tests/subagent.py), against a provider the script plays: two running together, a
 //! permission question passed to the parent, continuing one, and cancelling one.
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 

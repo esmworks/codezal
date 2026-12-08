@@ -268,7 +268,10 @@ impl AcpClient {
             return Ok(self.options.switched(&sid, &value));
         }
         let params = self.options.outgoing(method, params);
-        let asked = params["sessionId"].as_str().map(str::to_string);
+        let asked = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let mut answer = self.call(method, params).await?;
         self.options.adapt(method, asked.as_deref(), &mut answer);
         Ok(answer)
@@ -315,7 +318,7 @@ impl AcpClient {
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
         let answer = self.ask_initialize(interactive).await?;
         // Another version's updates would not read as this one's, and would be dropped without a word.
-        let version = answer["protocolVersion"].as_u64();
+        let version = answer.get("protocolVersion").and_then(Value::as_u64);
         if version != Some(u64::from(codezal_protocol::PROTOCOL_VERSION)) {
             let spoken = version.map_or("no version".to_string(), |v| format!("version {v}"));
             return Err(RpcError::new(

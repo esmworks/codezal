@@ -57,7 +57,10 @@ use crate::host::Host;
 
 pub(crate) fn arg(flag: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+    args.windows(2).find_map(|w| match w {
+        [f, value] if f == flag => Some(value.clone()),
+        _ => None,
+    })
 }
 
 fn init() -> Host {
@@ -73,7 +76,11 @@ fn init() -> Host {
     let mut s = Host::new(launch::folder(&cwd, &kept, home.as_deref()));
     s.name = first_name();
     if let Some(path) = arg("--replay") {
-        replay(&mut s, &path);
+        // A recording that cannot be read stops the capture with the reason, as it always did.
+        if let Err(why) = replay(&mut s, &path) {
+            eprintln!("codezal-desktop: {why}");
+            std::process::exit(1);
+        }
     }
     s
 }
@@ -87,8 +94,8 @@ fn first_name() -> Option<String> {
 
 /// Recorded updates drawn as one finished turn after the prompt that started them, so a capture does not depend
 /// on an agent or a provider.
-fn replay(s: &mut Host, path: &str) {
-    let lines = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+fn replay(s: &mut Host, path: &str) -> Result<(), String> {
+    let lines = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut fold = fold::Fold::new("replay");
     let mut at = s.now_ms;
     if let Some(p) = arg("--prompt") {
@@ -96,10 +103,10 @@ fn replay(s: &mut Host, path: &str) {
     }
     for line in lines.lines().filter(|l| !l.trim().is_empty()) {
         let v: serde_json::Value =
-            serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+            serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
         // A recording keeps whole notifications; a bare update works too.
         let update = serde_json::from_value(v.get("update").cloned().unwrap_or(v))
-            .unwrap_or_else(|e| panic!("{line}: {e}"));
+            .map_err(|e| format!("{line}: {e}"))?;
         at += 400;
         fold.apply(&update, at);
     }
@@ -108,6 +115,7 @@ fn replay(s: &mut Host, path: &str) {
     s.fold = fold;
     s.status = None;
     s.settled = true;
+    Ok(())
 }
 
 fn setup(s: &mut Host, waker: Waker) {
@@ -399,6 +407,16 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new("Codezal", (1200.0, 820.0), init, view)
     };
+    let settings_item =
+        MenuItem::new(settings::words::settings_menu(), settings::toggle).id("codezal.settings");
+    // A shortcut that does not parse leaves the item without one rather than stopping the app.
+    let settings_item = match "mod+comma".parse() {
+        Ok(shortcut) => settings_item.key_equivalent(shortcut),
+        Err(e) => {
+            eprintln!("codezal-desktop: {e}");
+            settings_item
+        }
+    };
     App::new(spec)
         .gpu_backend(rune::GpuBackend::Metal)
         // The window's own buttons centred in the band the chat's title and the panel's tabs are centred in.
@@ -408,11 +426,7 @@ fn main() {
         })
         .font_smoothing(text_rendering())
         .color_scheme(prefs.theme.scheme())
-        .menu_item(
-            MenuItem::new(settings::words::settings_menu(), settings::toggle)
-                .id("codezal.settings")
-                .key_equivalent("mod+comma".parse().expect("a valid shortcut")),
-        )
+        .menu_item(settings_item)
         // A headless capture with --settle waits for the turn or the session asked for at start, and on the home
         // screen for its session opened ahead, which brings the composer's choices.
         .settle_ready(Duration::from_secs(90), |s: &Host| {

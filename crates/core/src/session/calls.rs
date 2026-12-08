@@ -139,27 +139,31 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Vec<Item> {
         let mut outs: Vec<ToolOutput> = Vec::with_capacity(calls.len());
-        let mut i = 0;
-        while i < calls.len() {
-            let alongside = calls[i..]
+        let mut rest = calls;
+        while !rest.is_empty() {
+            let alongside = rest
                 .iter()
                 .take_while(|c| registry.get(&c.name).is_some_and(|t| t.parallel()))
                 .count();
             if alongside > 1 {
-                let group = &calls[i..i + alongside];
+                let Some((group, tail)) = rest.split_at_checked(alongside) else {
+                    break;
+                };
                 outs.extend(
                     self.run_alongside(eng, client, registry, group, cancel)
                         .await,
                 );
-                i += alongside;
+                rest = tail;
                 continue;
             }
-            let together = calls[i..]
+            let together = rest
                 .iter()
                 .take_while(|c| c.name == crate::subagent::NAME)
                 .count()
                 .max(1);
-            let group = &calls[i..i + together];
+            let Some((group, tail)) = rest.split_at_checked(together) else {
+                break;
+            };
             // Each subagent can be stopped alone, from before it starts: those beyond the first few wait.
             let stops: Vec<CancellationToken> = group
                 .iter()
@@ -174,11 +178,8 @@ impl Session {
                     t
                 })
                 .collect();
-            if together == 1 {
-                outs.push(
-                    self.run_and_finish(eng, client, registry, &group[0], &stops[0])
-                        .await,
-                );
+            if let ([call], [stop]) = (group, stops.as_slice()) {
+                outs.push(self.run_and_finish(eng, client, registry, call, stop).await);
             } else {
                 // Made into a list first: a stream that maps with a closure here trips the compiler's check
                 // that the turn's future can move between threads.
@@ -197,7 +198,7 @@ impl Session {
                     all.remove(&c.call_id);
                 }
             }
-            i += together;
+            rest = tail;
         }
         calls
             .iter()

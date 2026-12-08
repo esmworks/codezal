@@ -167,6 +167,7 @@ pub const ACTIONS: &[Info] = &[
     },
 ];
 
+#[expect(clippy::expect_used, reason = "ACTIONS lists every Action variant")]
 pub fn info(action: Action) -> &'static Info {
     ACTIONS
         .iter()
@@ -308,6 +309,10 @@ pub struct Keymap {
 }
 
 impl Default for Keymap {
+    #[expect(
+        clippy::expect_used,
+        reason = "the default keys are literals that parse"
+    )]
     fn default() -> Self {
         Keymap {
             bindings: ACTIONS

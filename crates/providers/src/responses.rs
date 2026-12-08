@@ -66,17 +66,25 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
         "max_output_tokens": req.max_tokens,
     });
     if let Some(key) = crate::openai_cache_key(req, base_url) {
-        b["prompt_cache_key"] = json!(key);
+        crate::set_field(&mut b, "prompt_cache_key", json!(key));
     }
     if let Some(effort) = &req.effort {
-        b["reasoning"] = json!({"effort": crate::openai_effort(effort), "summary": "auto"});
+        crate::set_field(
+            &mut b,
+            "reasoning",
+            json!({"effort": crate::openai_effort(effort), "summary": "auto"}),
+        );
     }
     if !req.tools.is_empty() {
-        b["tools"] = Value::Array(
-            req.tools
-                .iter()
-                .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}))
-                .collect(),
+        crate::set_field(
+            &mut b,
+            "tools",
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}))
+                    .collect(),
+            ),
         );
     }
     b
@@ -96,7 +104,7 @@ pub fn search_body(model: &str, query: &str, tool: &str) -> Value {
         "max_output_tokens": SEARCH_MAX_TOKENS,
     });
     if tool == "web_search" {
-        b["include"] = json!(["web_search_call.action.sources"]);
+        crate::set_field(&mut b, "include", json!(["web_search_call.action.sources"]));
     }
     b
 }
@@ -217,7 +225,7 @@ impl ResponsesDecoder {
                 }
             }
             "response.output_item.done" => {
-                let item = &v["item"];
+                let item = v.get("item").unwrap_or(&crate::NULL);
                 if item.get("type").and_then(Value::as_str) == Some("function_call") {
                     self.saw_call = true;
                     out.push(ModelEvent::ToolCall {
@@ -240,7 +248,7 @@ impl ResponsesDecoder {
                 }
             }
             "response.completed" | "response.incomplete" => {
-                let resp = &v["response"];
+                let resp = v.get("response").unwrap_or(&crate::NULL);
                 if let Some(u) = resp.get("usage").filter(|u| !u.is_null()) {
                     let n = |p: &str| u.pointer(p).and_then(Value::as_u64).unwrap_or(0);
                     out.push(ModelEvent::Usage {

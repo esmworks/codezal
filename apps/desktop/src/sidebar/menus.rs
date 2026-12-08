@@ -161,18 +161,20 @@ pub fn overlays(s: &Host, p: &Pal) -> Vec<El> {
         return layer;
     };
     let (title, about, act) = match confirm {
-        Confirm::Delete(chats) if chats.len() == 1 => (
-            words::delete_chat().trim_end_matches('…').to_owned(),
-            words::confirm_delete_chat(&chats[0].1),
-            words::delete(),
-        ),
-        Confirm::Delete(chats) => (
-            words::delete_chats(chats.len())
-                .trim_end_matches('…')
-                .to_owned(),
-            words::confirm_delete_chats(chats.len()),
-            words::delete(),
-        ),
+        Confirm::Delete(chats) => match chats.as_slice() {
+            [(_, title)] => (
+                words::delete_chat().trim_end_matches('…').to_owned(),
+                words::confirm_delete_chat(title),
+                words::delete(),
+            ),
+            _ => (
+                words::delete_chats(chats.len())
+                    .trim_end_matches('…')
+                    .to_owned(),
+                words::confirm_delete_chats(chats.len()),
+                words::delete(),
+            ),
+        },
         Confirm::RemoveFolder(path) => (
             words::remove_folder().trim_end_matches('…').to_owned(),
             words::confirm_remove_folder(super::folder_name(path)),

@@ -151,15 +151,22 @@ impl Record {
     /// Lists chat `to`, branched from chat `from` on the same agent, under `from`'s title: in `from`'s place
     /// when it `replaces` it, as going back does. Whether `from` is one of the record's.
     pub fn branch(&mut self, from: &str, to: &str, replaces: bool, now: &str) -> bool {
-        let Some(i) = self.chats.iter().position(|c| c.session_id == from) else {
+        let Some((i, mut c)) = self
+            .chats
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.session_id == from)
+            .map(|(i, c)| (i, c.clone()))
+        else {
             return false;
         };
-        let mut c = self.chats[i].clone();
         c.session_id = to.to_owned();
         c.updated_at = now.to_owned();
         c.archived = false;
         if replaces {
-            self.chats[i] = c;
+            if let Some(slot) = self.chats.get_mut(i) {
+                *slot = c;
+            }
         } else {
             c.named = false;
             self.chats.push(c);

@@ -256,11 +256,14 @@ pub(super) fn tool_lines(e: &Entry, expanded: bool) -> Vec<Line<'static>> {
         if expanded || solid.len() <= TOOL_PREVIEW_LINES {
             (&solid, None)
         } else if tail {
-            let shown = &solid[solid.len() - TOOL_PREVIEW_LINES..];
-            (shown, Some(format!("… {} earlier lines", shown[0].0)))
+            let shown = solid
+                .get(solid.len() - TOOL_PREVIEW_LINES..)
+                .unwrap_or_default();
+            let earlier = shown.first().map_or(0, |(n, _)| *n);
+            (shown, Some(format!("… {earlier} earlier lines")))
         } else {
-            let shown = &solid[..TOOL_PREVIEW_LINES];
-            let more = out.len() - shown[TOOL_PREVIEW_LINES - 1].0 - 1;
+            let shown = solid.get(..TOOL_PREVIEW_LINES).unwrap_or_default();
+            let more = out.len() - shown.last().map_or(0, |(n, _)| *n) - 1;
             (shown, Some(format!("… {more} more lines")))
         };
     // Lines left out are counted where they were: above the end of a command's output, below the start of the rest.
@@ -307,8 +310,10 @@ fn diff_lines(change: &crate::diff::Change, expanded: bool) -> Vec<Line<'static>
     } else {
         total.min(DIFF_PREVIEW_LINES)
     };
-    let mut lines: Vec<Line<'static>> = change.lines[..shown]
+    let mut lines: Vec<Line<'static>> = change
+        .lines
         .iter()
+        .take(shown)
         .enumerate()
         .map(|(i, l)| {
             let lead = Span::styled(if i == 0 { "  └ " } else { "    " }, dim);
@@ -550,7 +555,7 @@ fn subagent_lines(
     if skip > 0 {
         lines.push(Line::styled(format!("  ⎿ … {skip} earlier"), dim));
     }
-    for c in &children[skip..] {
+    for c in children.iter().skip(skip) {
         let mark = match c.status {
             ToolCallStatus::Pending | ToolCallStatus::InProgress => {
                 Span::styled("◐ ", fg(theme().warning))

@@ -340,7 +340,21 @@ pub fn make_provider(cfg: ProviderConfig, http: reqwest::Client) -> Arc<dyn Prov
     }
 }
 
+/// A JSON null to borrow when a field of a streamed event is absent, so reading it finds nothing.
+pub(crate) static NULL: Value = Value::Null;
+
+/// Sets `key` on a request body that was built as a JSON object; a body that is not one is left as it is.
+pub(crate) fn set_field(body: &mut Value, key: &str, value: Value) {
+    if let Some(fields) = body.as_object_mut() {
+        fields.insert(key.to_string(), value);
+    }
+}
+
 /// HTTP client shared by providers. No overall timeout, since streams can run long; connecting is bounded.
+#[expect(
+    clippy::expect_used,
+    reason = "the options are fixed, so the build fails only when the TLS backend cannot start, which no caller can recover from"
+)]
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
@@ -421,8 +435,8 @@ async fn post(
         for (k, v) in &headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        let result: Result<(), (ProviderError, Option<Duration>)> = match req.send().await {
-            Err(e) => Err((ProviderError::Network(e.to_string()), None)),
+        let (err, retry_after): (ProviderError, Option<Duration>) = match req.send().await {
+            Err(e) => (ProviderError::Network(e.to_string()), None),
             Ok(resp) if resp.status().is_success() => return Ok(resp),
             Ok(resp) => {
                 let status = resp.status().as_u16();
@@ -439,10 +453,9 @@ async fn post(
                 } else {
                     ProviderError::Http { status, message }
                 };
-                Err((err, retry_after))
+                (err, retry_after)
             }
         };
-        let (err, retry_after) = result.unwrap_err();
         attempt += 1;
         if !err.retryable() || attempt >= RETRIES {
             return Err(err);

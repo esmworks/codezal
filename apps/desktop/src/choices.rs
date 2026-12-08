@@ -311,8 +311,8 @@ pub fn configured(
                     if let Some(m) = c.get_mut("mode") {
                         m.current = value;
                     }
-                } else {
-                    c.options(&v["configOptions"]);
+                } else if let Some(options) = v.get("configOptions") {
+                    c.options(options);
                 }
             }
             let after =

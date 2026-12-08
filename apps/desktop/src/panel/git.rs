@@ -102,8 +102,11 @@ pub fn marks(cwd: &str) -> HashMap<String, char> {
             continue;
         }
         let (code, path) = entry.split_at(3);
-        let code: Vec<char> = code.chars().collect();
-        let mark = match (code[0], code[1]) {
+        let mut code = code.chars();
+        let (Some(first), Some(second)) = (code.next(), code.next()) else {
+            continue;
+        };
+        let mark = match (first, second) {
             ('?', _) => '?',
             ('R', _) | (_, 'R') => {
                 // A rename names the old path next; it has no row of its own.
@@ -150,7 +153,7 @@ pub fn discard(cwd: &str, paths: &[String]) -> Result<(), String> {
         args.extend(&tracked);
         run(&args)?;
     }
-    let clean: Vec<&str> = if paths[0] == "." {
+    let clean: Vec<&str> = if paths.first().is_some_and(|p| p == ".") {
         vec!["."]
     } else {
         untracked

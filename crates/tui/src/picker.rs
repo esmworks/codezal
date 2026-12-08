@@ -217,7 +217,9 @@ impl Screen {
         self.set_rows(rows);
         if let Some(at) = was.and_then(|id| {
             let shown = self.shown();
-            shown.iter().position(|&i| self.rows[i].id == id)
+            shown
+                .iter()
+                .position(|&i| self.rows.get(i).is_some_and(|r| r.id == id))
         }) {
             self.selected = at;
             self.first.set(first);
@@ -250,7 +252,7 @@ impl Screen {
         let shown = self.shown();
         self.selected = shown
             .iter()
-            .position(|&i| self.rows[i].current)
+            .position(|&i| self.rows.get(i).is_some_and(|r| r.current))
             .unwrap_or(0);
     }
 
@@ -258,8 +260,11 @@ impl Screen {
     pub fn update_rows(&mut self, rows: Vec<Row>) {
         let at = self.selected_row().map(|r| r.id.clone());
         self.set_rows(rows);
-        if let Some(i) = at.and_then(|id| self.shown().iter().position(|&i| self.rows[i].id == id))
-        {
+        if let Some(i) = at.and_then(|id| {
+            self.shown()
+                .iter()
+                .position(|&i| self.rows.get(i).is_some_and(|r| r.id == id))
+        }) {
             self.selected = i;
         }
     }
@@ -292,7 +297,10 @@ impl Screen {
         let mut lines = Vec::new();
         let mut group: Option<&str> = None;
         for &i in shown {
-            let g = self.rows[i].group.as_str();
+            let Some(row) = self.rows.get(i) else {
+                continue;
+            };
+            let g = row.group.as_str();
             if self.query.is_empty() && !g.is_empty() && group != Some(g) {
                 lines.push(Line::Group(i));
             }
@@ -303,7 +311,9 @@ impl Screen {
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
-        self.shown().get(self.selected).map(|&i| &self.rows[i])
+        self.shown()
+            .get(self.selected)
+            .and_then(|&i| self.rows.get(i))
     }
 
     /// Keeps the selected row inside a window of `rows` lines and returns the window's first line.
@@ -318,11 +328,11 @@ impl Screen {
             return 0;
         };
         // A group's name stays on screen with its first row.
-        let top = if at > 0 && matches!(lines[at - 1], Line::Group(_)) {
-            at - 1
-        } else {
-            at
-        };
+        let group_above = at
+            .checked_sub(1)
+            .and_then(|above| lines.get(above))
+            .is_some_and(|l| matches!(l, Line::Group(_)));
+        let top = if group_above { at - 1 } else { at };
         let rows = rows.max(1);
         let mut first = self.first.get().min(lines.len().saturating_sub(rows));
         if top < first {

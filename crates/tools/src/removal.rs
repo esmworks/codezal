@@ -78,8 +78,10 @@ fn command(words: &[String], depth: usize, out: &mut Removals) {
     else {
         return;
     };
-    let name = program_name(&words[start]);
-    let args = &words[start + 1..];
+    let Some((program, args)) = words.get(start..).and_then(<[String]>::split_first) else {
+        return;
+    };
+    let name = program_name(program);
     if name == "cd" {
         let folder = args.iter().find(|a| !(a.len() > 1 && a.starts_with('-')));
         match folder.map(String::as_str) {
@@ -101,7 +103,9 @@ fn command(words: &[String], depth: usize, out: &mut Removals) {
         let fed = FEEDS_ARGUMENTS.contains(&name.as_str());
         for (i, w) in args.iter().enumerate() {
             if program_name(w) == "rm" {
-                rm(&args[i + 1..], fed, out);
+                if let Some((_, tail)) = args.split_at_checked(i + 1) {
+                    rm(tail, fed, out);
+                }
                 return;
             }
             if w.contains(|c: char| c.is_whitespace() || ";&|".contains(c)) {

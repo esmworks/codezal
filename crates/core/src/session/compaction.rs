@@ -63,7 +63,12 @@ pub(super) fn context_estimate(st: &State, overhead: usize) -> u64 {
     } else {
         (st.context_tokens, st.context_len.min(st.items.len()))
     };
-    let added: usize = st.items[from..].iter().map(crate::compact::estimate).sum();
+    let added: usize = st
+        .items
+        .iter()
+        .skip(from)
+        .map(crate::compact::estimate)
+        .sum();
     base + added as u64
 }
 
@@ -203,13 +208,17 @@ impl Session {
         }
         let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref()));
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
-        let Some(split) = crate::compact::split_point(&items, keep)
-            .filter(|&split| crate::compact::anything_to_summarise(&items[..split]))
+        let Some((split, summarised, kept)) = crate::compact::split_point(&items, keep)
+            .and_then(|split| {
+                let (head, tail) = items.split_at_checked(split)?;
+                Some((split, head, tail))
+            })
+            .filter(|(_, head, _)| crate::compact::anything_to_summarise(head))
         else {
             return Compacted::NothingToCut;
         };
         let before: usize = overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
-        let previous = crate::compact::previous_summary(&items[..split]);
+        let previous = crate::compact::previous_summary(summarised);
         let request = crate::compact::request_in_progress(&items, split);
         // The transcript can itself be too long when the configured window is larger than the model's real one;
         // then it is sent again with less room, each time shortened further.
@@ -217,9 +226,12 @@ impl Session {
             .saturating_sub(previous.map_or(0, crate::compact::text_tokens));
         let mut attempt = 0;
         let notes = loop {
-            let budget = room * SUMMARY_ROOM_PERCENT[attempt] / 100;
+            let Some(percent) = SUMMARY_ROOM_PERCENT.get(attempt) else {
+                return Compacted::Failed("the summary request stayed too long".into());
+            };
+            let budget = room * percent / 100;
             attempt += 1;
-            let transcript = crate::compact::transcript(&items[..split], budget);
+            let transcript = crate::compact::transcript(summarised, budget);
             let req = ModelRequest {
                 model: model.into(),
                 system: crate::compact::SUMMARISER_SYSTEM.into(),
@@ -262,9 +274,9 @@ impl Session {
                 }
             }
         };
-        let turn_changes = self.turn_changes(eng, &items[..split]).await;
+        let turn_changes = self.turn_changes(eng, summarised).await;
         let (read_files, changed_files) =
-            crate::compact::files_touched(&items[..split], &turn_changes, &self.cwd);
+            crate::compact::files_touched(summarised, &turn_changes, &self.cwd);
         let mut new_items = vec![Item::Summary {
             text: notes.trim().to_string(),
             request,
@@ -272,7 +284,7 @@ impl Session {
             changed_files,
             turn_checkpoint: crate::compact::turn_checkpoint(&items, split),
         }];
-        new_items.extend(crate::compact::without_reasoning(&items[split..]));
+        new_items.extend(crate::compact::without_reasoning(kept));
         if let Err(e) = eng.store.rewrite(&self.id, &new_items) {
             tracing::error!("session {}: cannot write compaction: {e:#}", self.id);
             return Compacted::Failed(format!("cannot write the session file: {e:#}"));

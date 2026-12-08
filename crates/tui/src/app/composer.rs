@@ -92,10 +92,10 @@ impl Composer {
     fn word_start(&self) -> usize {
         let chars: Vec<char> = self.input.chars().collect();
         let mut at = self.cursor;
-        while at > 0 && chars[at - 1].is_whitespace() {
+        while at > 0 && chars.get(at - 1).is_some_and(|c| c.is_whitespace()) {
             at -= 1;
         }
-        while at > 0 && !chars[at - 1].is_whitespace() {
+        while at > 0 && chars.get(at - 1).is_some_and(|c| !c.is_whitespace()) {
             at -= 1;
         }
         at
@@ -105,10 +105,10 @@ impl Composer {
     fn word_end(&self) -> usize {
         let chars: Vec<char> = self.input.chars().collect();
         let mut at = self.cursor;
-        while at < chars.len() && chars[at].is_whitespace() {
+        while chars.get(at).is_some_and(|c| c.is_whitespace()) {
             at += 1;
         }
-        while at < chars.len() && !chars[at].is_whitespace() {
+        while chars.get(at).is_some_and(|c| !c.is_whitespace()) {
             at += 1;
         }
         at
@@ -140,7 +140,7 @@ impl Composer {
     /// Removes from the cursor to the end of its line; at a line's end, the newline after it.
     pub(super) fn delete_to_line_end(&mut self) {
         let chars: Vec<char> = self.input.chars().collect();
-        let to = match chars[self.cursor..].iter().position(|c| *c == '\n') {
+        let to = match chars.iter().skip(self.cursor).position(|c| *c == '\n') {
             Some(0) => self.cursor + 1,
             Some(n) => self.cursor + n,
             None => chars.len(),
@@ -168,8 +168,9 @@ impl Composer {
 
     pub(super) fn line_end(&mut self) {
         let chars: Vec<char> = self.input.chars().collect();
-        self.cursor = chars[self.cursor..]
+        self.cursor = chars
             .iter()
+            .skip(self.cursor)
             .position(|c| *c == '\n')
             .map_or(chars.len(), |n| self.cursor + n);
     }

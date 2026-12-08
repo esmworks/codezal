@@ -18,23 +18,32 @@ pub(super) fn hang(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
         .iter()
         .take_while(|s| !s.content.chars().any(char::is_alphanumeric))
         .count();
+    let Some((mark_spans, text_spans)) = line.spans.split_at_checked(marks) else {
+        return vec![line];
+    };
     // Marks wider than half the screen would leave the text too little room; it then starts at the edge.
-    let lead: usize = line.spans[..marks].iter().map(Span::width).sum();
+    let lead: usize = mark_spans.iter().map(Span::width).sum();
     let lead = if lead * 2 > width { 0 } else { lead };
-    let cells: Vec<(char, Style)> = line.spans[marks..]
+    let cells: Vec<(char, Style)> = text_spans
         .iter()
         .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
         .collect();
     let mut rows = Vec::new();
-    let mut first = Some(line.spans[..marks].to_vec());
+    let mut first = Some(mark_spans.to_vec());
     let mut at = 0;
     while at < cells.len() {
         let room = (width - lead).max(1);
-        let end = row_end(&cells[at..], room) + at;
+        let Some(rest) = cells.get(at..) else {
+            break;
+        };
+        let end = row_end(rest, room) + at;
+        let Some(chunk) = cells.get(at..end) else {
+            break;
+        };
         let mut spans = first
             .take()
             .unwrap_or_else(|| vec![Span::raw(" ".repeat(lead))]);
-        spans.extend(styled(&cells[at..end]));
+        spans.extend(styled(chunk));
         rows.push(Line::from(spans).style(line.style));
         at = end;
         // The space a row broke at goes with neither row.

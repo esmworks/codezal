@@ -45,7 +45,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
         if let Some((text, calls)) = pending.take() {
             let mut m = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text) }});
             if !calls.is_empty() {
-                m["tool_calls"] = Value::Array(calls);
+                crate::set_field(&mut m, "tool_calls", Value::Array(calls));
             }
             out.push(m);
         }
@@ -167,19 +167,27 @@ pub fn body(req: &ModelRequest, base_url: &str) -> Value {
     } else {
         "max_tokens"
     };
-    b[limit] = json!(req.max_tokens);
+    crate::set_field(&mut b, limit, json!(req.max_tokens));
     if let Some(key) = crate::openai_cache_key(req, base_url) {
-        b["prompt_cache_key"] = json!(key);
+        crate::set_field(&mut b, "prompt_cache_key", json!(key));
     }
     if let Some(effort) = &req.effort {
-        b["reasoning_effort"] = json!(crate::openai_effort(effort));
+        crate::set_field(
+            &mut b,
+            "reasoning_effort",
+            json!(crate::openai_effort(effort)),
+        );
     }
     if !req.tools.is_empty() {
-        b["tools"] = Value::Array(
-            req.tools
-                .iter()
-                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
-                .collect(),
+        crate::set_field(
+            &mut b,
+            "tools",
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+                    .collect(),
+            ),
         );
     }
     b

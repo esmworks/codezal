@@ -33,7 +33,7 @@ fn shell_path() -> String {
 }
 
 fn nonzero(n: u16) -> NonZeroU16 {
-    NonZeroU16::new(n.max(1)).expect("at least one")
+    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
 
 impl Shell {
@@ -78,8 +78,10 @@ impl Shell {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            // A read never reports more than the buffer holds; stop reading if it ever does.
+                            let Some(chunk) = buf.get(..n) else { break };
                             if let Ok(mut s) = screen.lock() {
-                                s.process(&buf[..n]);
+                                s.process(chunk);
                             }
                             // One wake until the window draws, however fast the shell writes.
                             if !dirty.swap(true, Ordering::AcqRel)

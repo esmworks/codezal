@@ -112,14 +112,23 @@ impl Changes {
         }
         files.sort_by(|a, b| a.path().cmp(b.path()));
         // Each file starts as one row; pressing it opens its diff.
-        let open: Vec<String> = (0..self.doc.files().len())
-            .filter(|&i| !self.doc.collapsed(i))
-            .map(|i| self.doc.files()[i].path().to_owned())
+        let open: Vec<String> = self
+            .doc
+            .files()
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !self.doc.collapsed(i))
+            .map(|(_, f)| f.path().to_owned())
             .collect();
         self.doc.set_files(files);
-        for i in 0..self.doc.files().len() {
-            let keep = open.iter().any(|p| p == self.doc.files()[i].path());
-            self.doc.set_collapsed(i, !keep);
+        let collapsed: Vec<bool> = self
+            .doc
+            .files()
+            .iter()
+            .map(|f| !open.iter().any(|p| p == f.path()))
+            .collect();
+        for (i, c) in collapsed.into_iter().enumerate() {
+            self.doc.set_collapsed(i, c);
         }
     }
 
@@ -307,7 +316,10 @@ pub fn view(s: &Host, p: &Pal) -> El {
     )
     .header_actions(move |s: &Host, i| {
         let p = session_view::palette::pal(dark);
-        let path = s.panel.changes.doc.files()[i].path().to_owned();
+        let Some(file) = s.panel.changes.doc.files().get(i) else {
+            return el();
+        };
+        let path = file.path().to_owned();
         discard_button(s, p, format!("discard-{path}"), path, "↺")
     })
     .build(s, p);

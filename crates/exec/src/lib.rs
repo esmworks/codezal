@@ -182,7 +182,8 @@ pub(crate) fn start(
                 match pipe.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
+                        let Some(chunk) = buf.get(..n) else { break };
+                        if tx.send(chunk.to_vec()).is_err() {
                             break;
                         }
                     }

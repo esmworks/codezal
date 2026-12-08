@@ -116,7 +116,10 @@ impl App {
             .await
         {
             Ok(v) => {
-                self.session = v["sessionId"].as_str().map(str::to_string);
+                self.session = v
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 self.title = None;
                 self.context = None;
                 self.cost = None;
@@ -299,7 +302,18 @@ impl App {
                         )
                         .await
                     {
-                        Ok(_) => v["modes"]["currentModeId"] = json!(mode),
+                        Ok(_) => {
+                            // Recorded even when the answer had no modes, so the mode just set shows as current.
+                            if let Some(state) = v.as_object_mut() {
+                                let modes = state.entry("modes").or_insert_with(|| json!({}));
+                                if modes.is_null() {
+                                    *modes = json!({});
+                                }
+                                if let Some(modes) = modes.as_object_mut() {
+                                    modes.insert("currentModeId".into(), json!(mode));
+                                }
+                            }
+                        }
                         Err(e) => mode_error = Some(format!("not {mode}: {}", error_text(&e))),
                     }
                 }
@@ -524,10 +538,13 @@ impl App {
             return;
         }
         let at = self.modes.iter().position(|(id, ..)| *id == self.mode);
-        let next = self.modes[at.map_or(0, |i| (i + 1) % self.modes.len())]
-            .0
-            .clone();
-        self.set_mode(next).await;
+        let next = self
+            .modes
+            .get(at.map_or(0, |i| (i + 1) % self.modes.len()))
+            .map(|mode| mode.0.clone());
+        if let Some(next) = next {
+            self.set_mode(next).await;
+        }
     }
 
     /// Whether the turn that just ended gave a plan in plan mode: an answer since the last message that holds
@@ -608,7 +625,7 @@ impl App {
     pub(super) fn rewound(&mut self, back: bool, r: Result<Value, RpcError>) {
         match r {
             Ok(v) => {
-                let files = v["paths"].as_array().map_or(0, Vec::len);
+                let files = v.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
                 let files = match files {
                     0 => "no file changed".to_string(),
                     1 => "1 file changed".to_string(),
@@ -616,7 +633,7 @@ impl App {
                 };
                 if back {
                     // What was typed while waiting stays; the message gone back to goes in only an empty input.
-                    let text = v["text"].as_str().unwrap_or_default();
+                    let text = v.get("text").and_then(Value::as_str).unwrap_or_default();
                     let put_back = self.composer.input.trim().is_empty() && !text.is_empty();
                     if put_back {
                         self.set_input(text.to_string());
@@ -676,11 +693,11 @@ impl App {
                 return;
             }
         };
-        let Some(id) = v["sessionId"].as_str() else {
+        let Some(id) = v.get("sessionId").and_then(Value::as_str) else {
             self.error("cannot branch: the agent named no session");
             return;
         };
-        let text = v["text"].as_str().unwrap_or_default();
+        let text = v.get("text").and_then(Value::as_str).unwrap_or_default();
         let put_back = self.composer.input.trim().is_empty() && !text.is_empty();
         if put_back {
             self.set_input(text.to_string());

@@ -27,3 +27,6 @@ encoding_rs = "0.8"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -18,7 +18,8 @@ pub fn line_for(fold: &Fold, message: &str) -> Option<String> {
     let at = messages
         .iter()
         .position(|m| matches!(m, Message::Assistant(a) if a.id == message))?;
-    let (from, said) = messages[..at]
+    let (from, said) = messages
+        .get(..at)?
         .iter()
         .enumerate()
         .rev()
@@ -26,11 +27,12 @@ pub fn line_for(fold: &Fold, message: &str) -> Option<String> {
             Message::User { id, .. } => Some((i, id.as_str())),
             _ => None,
         })?;
-    let end = messages[at..]
+    let end = messages
+        .get(at..)?
         .iter()
         .position(|m| matches!(m, Message::User { .. }))
         .map_or(messages.len(), |n| at + n);
-    let turn = &messages[from + 1..end];
+    let turn = messages.get(from + 1..end)?;
     let mut parts = Vec::new();
     let first = turn.iter().find_map(|m| match m {
         Message::Assistant(a) if a.created > 0 => Some(a.created),

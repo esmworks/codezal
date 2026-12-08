@@ -1,4 +1,11 @@
 //! End-to-end checks of `codezal acp` against a scripted provider (tools/acp-record). They need python3.
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 

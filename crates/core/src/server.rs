@@ -403,7 +403,9 @@ async fn handle(
             problems.extend(connect_mcp(engine, &s, &servers).await);
             engine.insert_session(s.clone());
             let mut v = session_state(engine, &s).await;
-            v["sessionId"] = json!(id);
+            if let Some(fields) = v.as_object_mut() {
+                fields.insert("sessionId".to_string(), json!(id));
+            }
             add_problems(&mut v, engine, problems);
             Ok(v)
         }
@@ -879,7 +881,23 @@ fn add_problems(v: &mut Value, engine: &Engine, connect: Vec<String>) {
         .chain(connect)
         .collect();
     if !problems.is_empty() {
-        v["_meta"]["codezal"]["mcpProblems"] = json!(problems);
+        // `_meta.codezal` is made where the state has none.
+        let mut level = v;
+        for key in ["_meta", "codezal"] {
+            if level.is_null() {
+                *level = json!({});
+            }
+            let Some(fields) = level.as_object_mut() else {
+                return;
+            };
+            level = fields.entry(key).or_insert_with(|| json!({}));
+        }
+        if level.is_null() {
+            *level = json!({});
+        }
+        if let Some(fields) = level.as_object_mut() {
+            fields.insert("mcpProblems".to_string(), json!(problems));
+        }
     }
 }
 

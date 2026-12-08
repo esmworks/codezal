@@ -93,7 +93,10 @@ impl App {
             return;
         };
         let text = match search.found {
-            Some(i) => self.composer.history.entries()[i].clone(),
+            Some(i) => match self.composer.history.entries().get(i) {
+                Some(entry) => entry.clone(),
+                None => search.before.clone(),
+            },
             None => search.before.clone(),
         };
         self.composer.set(text);

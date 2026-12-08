@@ -1,6 +1,13 @@
 //! Branching a conversation at an earlier message over ACP (tests/branch.py), against a provider the script plays:
 //! the branch starts with the history before that message, is listed with the session it came from, goes on on
 //! its own, and leaves that session and the files as they were.
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 

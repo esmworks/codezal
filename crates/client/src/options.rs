@@ -100,15 +100,20 @@ impl Options {
 
     /// A change of the `thinking` option goes under the agent's own name for it.
     pub fn outgoing(&self, method: &str, mut params: Value) -> Value {
-        if method != SET_CONFIG_OPTION || params["configId"] != THINKING {
+        if method != SET_CONFIG_OPTION
+            || params.get("configId").and_then(Value::as_str) != Some(THINKING)
+        {
             return params;
         }
-        let own = params["sessionId"].as_str().and_then(|sid| {
-            let sessions = self.0.lock().ok()?;
-            sessions.thinking.get(sid).cloned()
-        });
-        if let Some(own) = own {
-            params["configId"] = json!(own);
+        let own = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .and_then(|sid| {
+                let sessions = self.0.lock().ok()?;
+                sessions.thinking.get(sid).cloned()
+            });
+        if let (Some(own), Some(fields)) = (own, params.as_object_mut()) {
+            fields.insert("configId".to_string(), json!(own));
         }
         params
     }
@@ -130,28 +135,43 @@ fn rename_thinking(answer: &mut Value) -> Option<String> {
 
 /// The `model` option for an answer that lists models in `models` and has no option of that category already.
 fn option_from(answer: &Value) -> Option<Value> {
-    let models = answer["models"]["availableModels"].as_array()?;
-    let has_option = answer["configOptions"].as_array().is_some_and(|l| {
-        l.iter()
-            .any(|o| o["id"] == "model" || o["category"] == "model")
-    });
+    let models = answer.pointer("/models/availableModels")?.as_array()?;
+    let has_option = answer
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .is_some_and(|l| {
+            l.iter().any(|o| {
+                o.get("id").and_then(Value::as_str) == Some("model")
+                    || o.get("category").and_then(Value::as_str) == Some("model")
+            })
+        });
     if has_option || models.is_empty() {
         return None;
     }
     let options: Vec<Value> = models
         .iter()
         .filter_map(|m| {
-            let id = m["modelId"].as_str()?;
-            let mut o = json!({"value": id, "name": m["name"].as_str().unwrap_or(id)});
-            if let Some(d) = m["description"].as_str() {
-                o["description"] = json!(d);
+            let id = m.get("modelId")?.as_str()?;
+            let name = m.get("name").and_then(Value::as_str).unwrap_or(id);
+            let mut o = json!({"value": id, "name": name});
+            if let (Some(d), Some(fields)) = (
+                m.get("description").and_then(Value::as_str),
+                o.as_object_mut(),
+            ) {
+                fields.insert("description".to_string(), json!(d));
             }
             Some(o)
         })
         .collect();
-    let current = answer["models"]["currentModelId"]
-        .as_str()
-        .or_else(|| options.first().and_then(|o| o["value"].as_str()))?
+    let current = answer
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            options
+                .first()
+                .and_then(|o| o.get("value"))
+                .and_then(Value::as_str)
+        })?
         .to_string();
     Some(json!({
         "id": "model",

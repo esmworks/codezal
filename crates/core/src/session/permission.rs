@@ -96,9 +96,10 @@ impl Remember {
         }
         match &req.tool {
             Some(Approval::Tool) => Some(R::Tool(tool.to_string())),
-            Some(Approval::Commands(commands)) if commands.len() == 1 => {
-                command::rule(&commands[0]).map(R::Command)
-            }
+            Some(Approval::Commands(commands)) => match commands.as_slice() {
+                [only] => command::rule(only).map(R::Command),
+                _ => None,
+            },
             Some(Approval::Site(site)) => Some(R::Site(site.clone())),
             _ => None,
         }

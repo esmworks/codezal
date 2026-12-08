@@ -56,7 +56,7 @@ pub(super) fn plan_lines(
     } else {
         plan.len()
     };
-    for p in &plan[..shown] {
+    for p in plan.iter().take(shown) {
         let (mark, style) = match p.status.as_str() {
             "completed" => ("[x]", dim),
             "in_progress" => ("[>]", Style::default().add_modifier(Modifier::BOLD)),

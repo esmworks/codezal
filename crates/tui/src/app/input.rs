@@ -17,15 +17,17 @@ pub(super) fn line_above(input: &str, cursor: usize) -> Option<usize> {
 pub(super) fn line_below(input: &str, cursor: usize) -> Option<usize> {
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor.min(chars.len());
-    let after: String = chars[cursor..].iter().collect();
+    let after: String = chars.iter().skip(cursor).collect();
     let line_end = after.find('\n')?;
-    let before: String = chars[..cursor].iter().collect();
+    let before: String = chars.iter().take(cursor).collect();
     let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
-    let next_len = after[line_end + 1..]
+    let next_len = after
+        .get(line_end + 1..)
+        .unwrap_or_default()
         .split('\n')
         .next()
         .map_or(0, |l| l.chars().count());
-    Some(cursor + after[..line_end].chars().count() + 1 + col.min(next_len))
+    Some(cursor + after.get(..line_end).unwrap_or_default().chars().count() + 1 + col.min(next_len))
 }
 
 /// Lines the wheel moves per event. Local macOS terminals send one event per line, already sped up by the
@@ -330,14 +332,17 @@ impl App {
     /// they are the keys of every such list.
     pub(super) fn on_menu_key(&mut self, key: &KeyEvent) -> MenuKey {
         let items = self.menu();
-        if items.is_empty() {
+        let Some(last) = items.len().checked_sub(1) else {
             return MenuKey::Pass;
-        }
-        let selected = self.composer.menu_selected.min(items.len() - 1);
-        if items[selected].sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
+        };
+        let selected = self.composer.menu_selected.min(last);
+        let Some(item) = items.get(selected) else {
+            return MenuKey::Pass;
+        };
+        if item.sigil == '@' && matches!(key.code, KeyCode::Tab | KeyCode::Enter) {
             // A path already typed out, such as a folder's, leaves the key to do what it does without the list:
             // Enter sends the message.
-            return if self.choose_file(&items[selected].name) {
+            return if self.choose_file(&item.name) {
                 MenuKey::Used
             } else {
                 MenuKey::Pass
@@ -349,11 +354,10 @@ impl App {
                 crate::slash::window(self.composer.menu_first, to, items.len());
         };
         match key.code {
-            KeyCode::Up => moved(selected.checked_sub(1).unwrap_or(items.len() - 1)),
+            KeyCode::Up => moved(selected.checked_sub(1).unwrap_or(last)),
             KeyCode::Down => moved((selected + 1) % items.len()),
-            KeyCode::Tab => self.set_input(format!("/{} ", items[selected].name)),
+            KeyCode::Tab => self.set_input(format!("/{} ", item.name)),
             KeyCode::Enter => {
-                let item = &items[selected];
                 if item.needs_args {
                     self.set_input(format!("/{} ", item.name));
                 } else {

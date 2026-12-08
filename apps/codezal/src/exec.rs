@@ -57,13 +57,14 @@ pub async fn run(o: Options) -> Result<()> {
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e.message))?;
             // An archived session was put away; going on means the newest one still in use.
-            let newest = list["sessions"]
-                .as_array()
+            let newest = list
+                .get("sessions")
+                .and_then(Value::as_array)
                 .and_then(|s| {
                     s.iter()
                         .find(|s| s.pointer("/_meta/codezal/archived") != Some(&json!(true)))
                 })
-                .and_then(|s| s["sessionId"].as_str())
+                .and_then(|s| s.get("sessionId")?.as_str())
                 .map(str::to_string);
             match newest {
                 Some(id) => Some(id),
@@ -86,8 +87,9 @@ pub async fn run(o: Options) -> Result<()> {
         None => client
             .request(method::SESSION_NEW, json!({"cwd": cwd, "mcpServers": []}))
             .await
-            .map_err(|e| anyhow::anyhow!("{}", e.message))?["sessionId"]
-            .as_str()
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?
+            .get("sessionId")
+            .and_then(Value::as_str)
             .context("no session id")?
             .to_string(),
     };
@@ -226,7 +228,11 @@ pub async fn run(o: Options) -> Result<()> {
     }
     match result {
         Ok(v) => {
-            let stop = v["stopReason"].as_str().unwrap_or_default().to_string();
+            let stop = v
+                .get("stopReason")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             out.event(json!({
                 "type": "done", "sessionId": sid, "stopReason": stop, "text": last,
                 "usage": v.get("usage").cloned().unwrap_or(Value::Null),

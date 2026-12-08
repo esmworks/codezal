@@ -159,11 +159,14 @@ pub fn visible<'a, 'b>(
     expanded: bool,
     open: Option<&str>,
 ) -> Vec<&'b Row<'a>> {
-    if expanded || rows.len() <= SHOWN {
+    let Some((newest, older)) = rows.split_at_checked(SHOWN).filter(|_| !expanded) else {
+        return rows.iter().collect();
+    };
+    if older.is_empty() {
         return rows.iter().collect();
     }
-    let mut shown: Vec<_> = rows[..SHOWN].iter().collect();
-    if let Some(r) = rows[SHOWN..].iter().find(|r| Some(r.id) == open) {
+    let mut shown: Vec<_> = newest.iter().collect();
+    if let Some(r) = older.iter().find(|r| Some(r.id) == open) {
         shown.push(r);
     }
     shown
@@ -216,7 +219,7 @@ pub fn pick(
         let at = |x: &str| shown.iter().position(|s| s == x);
         match (at(from), at(id)) {
             (Some(a), Some(b)) => {
-                for x in &shown[a.min(b)..=a.max(b)] {
+                for x in shown.get(a.min(b)..=a.max(b)).unwrap_or_default() {
                     if !out.contains(x) {
                         out.push(x.clone());
                     }

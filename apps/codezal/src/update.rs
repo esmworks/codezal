@@ -31,14 +31,15 @@ pub async fn run(check_only: bool) -> Result<()> {
         println!("Close every codezal, then run: {shown}");
         return Ok(());
     }
+    let Some((program, args)) = command.split_first() else {
+        bail!("there is no command to run");
+    };
     println!("Running: {shown}");
-    let status = std::process::Command::new(&command[0])
-        .args(&command[1..])
-        .status();
+    let status = std::process::Command::new(program).args(args).status();
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => bail!("{shown} ended with {s}; run it yourself to see why"),
-        Err(e) => bail!("cannot run {}: {e}; run {shown} yourself", command[0]),
+        Err(e) => bail!("cannot run {}: {e}; run {shown} yourself", program),
     }
     // The new program is in the same place; it says which version it is.
     let now = update::version_of(&exe).await;

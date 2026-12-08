@@ -32,13 +32,14 @@ impl Rule {
             None => (text, true),
         };
         let mut commands = split(body)?;
-        if commands.len() != 1 || commands[0].is_empty() {
+        if commands.len() != 1 {
             return None;
         }
-        Some(Rule {
-            words: commands.remove(0),
-            exact,
-        })
+        let words = commands.pop()?;
+        if words.is_empty() {
+            return None;
+        }
+        Some(Rule { words, exact })
     }
 
     /// Whether this rule covers a simple command, compared word by word, so `git push` never covers
@@ -234,7 +235,7 @@ pub fn rule(command: &[String]) -> Option<Rule> {
             .get(2)
             .is_some_and(|w| interpreter(&program_name(w)));
     let (len, flags_checked) = if wrapped {
-        (2 + interpreter_words(&command[2..])?, true)
+        (2 + interpreter_words(command.get(2..)?)?, true)
     } else if interpreter(name) {
         (interpreter_words(command)?, true)
     } else if SUBSUBCOMMANDS.contains(&name)
@@ -246,13 +247,13 @@ pub fn rule(command: &[String]) -> Option<Rule> {
     } else {
         (1, false)
     };
-    let words = &command[..len.min(command.len())];
+    let words = command.get(..len).unwrap_or(command);
     let plain =
         |w: &String| !w.is_empty() && !w.contains(['$', '*', '?', '[', '{', '~', '=', '\\']);
     // A flag or toolchain before the subcommand (`git -C dir`, `cargo +nightly`) would make the rule cover
     // every subcommand.
     if !words.iter().all(plain)
-        || (!flags_checked && words[1..].iter().any(|w| w.starts_with(['-', '+'])))
+        || (!flags_checked && words.iter().skip(1).any(|w| w.starts_with(['-', '+'])))
     {
         return None;
     }
@@ -555,12 +556,11 @@ pub fn only_looks(commands: &[Vec<String>]) -> bool {
 /// Whether a simple command, as [`split`] gives it, only reads: a program from a fixed list whose arguments
 /// cannot make it write a file or run another program. Anything else, a build or a test included, is not.
 pub fn read_only(command: &[String]) -> bool {
-    let Some(program) = command.first() else {
+    let Some((program, args)) = command.split_first() else {
         return false;
     };
     // Lowercase, as for the rules: on a case-insensitive disk `LS` runs `ls`.
     let name = program.rsplit('/').next().unwrap_or(program).to_lowercase();
-    let args = &command[1..];
     let has = |flags: &[&str]| {
         args.iter().any(|a| {
             flags
@@ -595,14 +595,13 @@ pub fn read_only(command: &[String]) -> bool {
                     .any(|a| a.starts_with("-i") || a.starts_with("--in-place"))
         }
         "git" => {
-            let Some(sub) = args.first() else {
+            let Some((sub, rest)) = args.split_first() else {
                 return false;
             };
             if GIT_READS.contains(&sub.as_str()) {
                 // `--output` writes a diff or log to a file; an external diff tool runs a program.
                 return !has(&["--output", "--ext-diff"]);
             }
-            let rest = &args[1..];
             match sub.as_str() {
                 // `git branch` alone, or with flags that only list. Asking which branches are merged or hold a
                 // commit lists them too, and the words after such a flag are patterns to match, not branches to
@@ -621,8 +620,9 @@ pub fn read_only(command: &[String]) -> bool {
                 // something.
                 "worktree" => {
                     rest.first().is_some_and(|s| s == "list")
-                        && rest[1..]
+                        && rest
                             .iter()
+                            .skip(1)
                             .all(|a| ["--porcelain", "--verbose", "-v", "-z"].contains(&a.as_str()))
                 }
                 "stash" => {
@@ -644,8 +644,9 @@ pub fn read_only(command: &[String]) -> bool {
                 "remote" => {
                     rest.iter().all(|a| a == "-v" || a == "--verbose")
                         || rest.first().is_some_and(|s| s == "get-url")
-                            && rest[1..]
+                            && rest
                                 .iter()
+                                .skip(1)
                                 .all(|a| !a.starts_with('-') || a == "--all")
                 }
                 _ => false,

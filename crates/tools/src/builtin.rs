@@ -47,7 +47,7 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/jpeg")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
         Some("image/webp")
     } else {
         None
@@ -226,7 +226,12 @@ fn shown_output(out: &codezal_exec::CommandOutput) -> String {
     if !out.truncated && keep == lines.len() {
         return out.output.clone();
     }
-    let mut text = lines[lines.len() - keep..].join("\n");
+    let mut text = lines
+        .iter()
+        .skip(lines.len() - keep)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
     let total = out.total_lines.max(lines.len());
     // Output cut only for its line count is still whole in memory.
     let saved = out
@@ -367,7 +372,7 @@ fn read_text(path: &Path, offset: usize, limit: usize) -> std::io::Result<Read> 
         if n == 0 {
             break;
         }
-        let bytes = &chunk[..n];
+        let Some(bytes) = chunk.get(..n) else { break };
         if first {
             first = false;
             if let Some(mime) = image_type(bytes) {
@@ -379,13 +384,15 @@ fn read_text(path: &Path, offset: usize, limit: usize) -> std::io::Result<Read> 
         }
         let mut rest = bytes;
         loop {
-            let (piece, newline) = match rest.iter().position(|&b| b == b'\n') {
-                Some(i) => (&rest[..i], true),
-                None => (rest, false),
+            let newline_at = rest.iter().position(|&b| b == b'\n');
+            let newline = newline_at.is_some();
+            let Some((piece, tail)) = rest.split_at_checked(newline_at.unwrap_or(rest.len()))
+            else {
+                break;
             };
             if collecting && line_no >= offset && line.len() <= MAX_BYTES {
                 let room = MAX_BYTES + 1 - line.len();
-                line.extend_from_slice(&piece[..piece.len().min(room)]);
+                line.extend(piece.iter().take(room));
             }
             line_len += piece.len();
             if !newline {
@@ -401,7 +408,8 @@ fn read_text(path: &Path, offset: usize, limit: usize) -> std::io::Result<Read> 
             );
             line_no += 1;
             line_len = 0;
-            rest = &rest[piece.len() + 1..];
+            // `tail` starts with the newline, so there is always something to skip.
+            rest = tail.get(1..).unwrap_or_default();
         }
     }
     let total = if line_len > 0 {
@@ -559,7 +567,7 @@ fn apply_edits(
             format!("edits[{i}]")
         }
     };
-    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    let mut found: Vec<(usize, usize, &str, usize)> = Vec::new();
     for (i, e) in edits.iter().enumerate() {
         let mut at = content.match_indices(e.old.as_str()).map(|(p, _)| p);
         let Some(pos) = at.next() else {
@@ -578,13 +586,14 @@ fn apply_edits(
                 path.display()
             ));
         }
-        found.push((pos, i, e.new.as_str()));
+        found.push((pos, i, e.new.as_str(), e.old.len()));
     }
     found.sort();
     for w in found.windows(2) {
-        let (a, ai, _) = w[0];
-        let (b, bi, _) = w[1];
-        if a + edits[ai].old.len() > b {
+        let &[(a, ai, _, a_len), (b, bi, _, _)] = w else {
+            continue;
+        };
+        if a + a_len > b {
             return Err(format!(
                 "edits[{ai}] and edits[{bi}] overlap in {}. Merge them into one edit or target disjoint regions.",
                 path.display()
@@ -593,13 +602,15 @@ fn apply_edits(
     }
     let mut out = String::with_capacity(content.len());
     let mut cursor = 0;
-    for &(pos, i, new) in &found {
-        out.push_str(&content[cursor..pos]);
+    let out_of_range = || format!("the edits do not fit the text of {}", path.display());
+    for &(pos, _, new, old_len) in &found {
+        out.push_str(content.get(cursor..pos).ok_or_else(out_of_range)?);
         out.push_str(new);
-        cursor = pos + edits[i].old.len();
+        cursor = pos + old_len;
     }
-    out.push_str(&content[cursor..]);
-    Ok((out, found[0].0))
+    out.push_str(content.get(cursor..).ok_or_else(out_of_range)?);
+    let first = found.first().ok_or("no edits were given")?.0;
+    Ok((out, first))
 }
 
 /// [`apply_edits`], and in a CRLF file, as models write LF, matched and replaced in its LF form with the CRLFs
@@ -699,8 +710,10 @@ impl Tool for EditTool {
             return ToolOutput::error(format!("cannot write {}: {e}", path.display()));
         }
         let first = first.min(before.len());
-        let line = (before.as_bytes()[..first]
+        let line = (before
+            .as_bytes()
             .iter()
+            .take(first)
             .filter(|&&b| b == b'\n')
             .count()
             + 1) as u32;

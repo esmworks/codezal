@@ -484,7 +484,11 @@ impl Snapshots {
             .map_err(|e| format!("git failed: {e}"))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("git {} failed: {}", args[0], err.trim()));
+            return Err(format!(
+                "git {} failed: {}",
+                args.first().copied().unwrap_or(""),
+                err.trim()
+            ));
         }
         Ok(out.stdout)
     }

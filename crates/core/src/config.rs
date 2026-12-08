@@ -228,11 +228,14 @@ fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()
         .filter(Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     match (value, state.as_object_mut()) {
-        (Some(v), _) => state[key] = Value::String(v.into()),
+        (Some(v), Some(map)) => {
+            map.insert(key.to_string(), Value::String(v.into()));
+        }
         (None, Some(map)) => {
             map.remove(key);
         }
-        (None, None) => {}
+        // `state` was made an object above.
+        (_, None) => {}
     }
     let tmp = home.join(format!(".state.json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, format!("{state:#}\n"))?;

@@ -196,11 +196,12 @@ struct Token {
 }
 
 /// A form body, as OAuth's token and other endpoints take it.
-fn form_body(pairs: &[(&str, String)]) -> String {
-    let mut u = Url::parse("http://form.invalid/").expect("a fixed URL");
+fn form_body(pairs: &[(&str, String)]) -> Result<String> {
+    // The URL parser's query encoding is the form encoding; the address is only a carrier for it.
+    let mut u = Url::parse("http://form.invalid/").context("building a form body")?;
     u.query_pairs_mut()
         .extend_pairs(pairs.iter().map(|(k, v)| (*k, v.as_str())));
-    u.query().unwrap_or_default().to_string()
+    Ok(u.query().unwrap_or_default().to_string())
 }
 
 async fn token(http: &reqwest::Client, endpoint: &str, form: &[(&str, String)]) -> Result<Token> {
@@ -208,7 +209,7 @@ async fn token(http: &reqwest::Client, endpoint: &str, form: &[(&str, String)]) 
         .post(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
-        .body(form_body(form))
+        .body(form_body(form)?)
         .timeout(HTTP_TIME)
         .send()
         .await
@@ -476,7 +477,8 @@ async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<Stri
         let (mut sock, _) = listener.accept().await?;
         let mut buf = vec![0u8; 8192];
         let n = sock.read(&mut buf).await.unwrap_or(0);
-        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        buf.truncate(n);
+        let request = String::from_utf8_lossy(&buf).to_string();
         let target = request.split_whitespace().nth(1).unwrap_or_default();
         let Ok(u) = Url::parse(&format!("http://127.0.0.1{target}")) else {
             continue;
@@ -721,7 +723,7 @@ mod tests {
     #[test]
     fn a_form_is_encoded() {
         assert_eq!(
-            form_body(&[("a", "x y".into()), ("b", "&=".into())]),
+            form_body(&[("a", "x y".into()), ("b", "&=".into())]).unwrap(),
             "a=x+y&b=%26%3D"
         );
     }

@@ -134,13 +134,15 @@ impl App {
                 }
             }
             Event::Question { request, reply } => {
-                if Some(&request.session_id) != self.session.as_ref()
-                    || request.questions.is_empty()
-                {
-                    drop(reply);
-                    return;
-                }
-                let first = request.questions[0].question.clone();
+                let first = match request.questions.first() {
+                    Some(q) if Some(&request.session_id) == self.session.as_ref() => {
+                        q.question.clone()
+                    }
+                    _ => {
+                        drop(reply);
+                        return;
+                    }
+                };
                 let form = crate::question::Form::new(request.questions.clone());
                 self.question = Some(Asked {
                     request,

@@ -38,7 +38,7 @@ fn config() -> Result<Value, String> {
     };
     let config: Value =
         serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    Ok(config["agents"].clone())
+    Ok(config.get("agents").cloned().unwrap_or(Value::Null))
 }
 
 /// Whether the config file has an entry of its own named `name`, which runs in place of the subscription of that

@@ -85,7 +85,7 @@ pub fn listed(s: &mut Host, r: Result<Value, String>) {
     match r {
         Ok(v) => {
             st.list = providers(&v);
-            st.key_file = v["authFile"].as_str().map(str::to_owned);
+            st.key_file = v.get("authFile").and_then(Value::as_str).map(str::to_owned);
             st.error = None;
         }
         Err(e) => st.error = Some(e),
@@ -99,7 +99,10 @@ pub fn logged_in(s: &mut Host, provider: String, r: Result<Value, String>) {
         Ok(v) => {
             st.connecting = None;
             st.error = None;
-            st.notice = v["warning"].as_str().map(|w| format!("{provider}: {w}"));
+            st.notice = v
+                .get("warning")
+                .and_then(Value::as_str)
+                .map(|w| format!("{provider}: {w}"));
             providers_changed(s);
         }
         Err(e) => st.error = Some(e),

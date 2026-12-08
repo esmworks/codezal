@@ -163,11 +163,15 @@ async fn defaults(
             .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
             .await,
     )?;
-    let Some(id) = made["sessionId"].as_str().map(str::to_owned) else {
+    let Some(id) = made
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
         return Err("session/new gave no session id".into());
     };
     let options = match set {
-        None => Ok(made["configOptions"].clone()),
+        None => Ok(made.get("configOptions").cloned().unwrap_or(Value::Null)),
         Some((config, value)) => result(
             client
                 .request(
@@ -176,7 +180,7 @@ async fn defaults(
                 )
                 .await,
         )
-        .map(|v| v["configOptions"].clone()),
+        .map(|v| v.get("configOptions").cloned().unwrap_or(Value::Null)),
     };
     let _ = client
         .request(method::SESSION_CLOSE, json!({ "sessionId": id }))

@@ -64,9 +64,16 @@ pub fn call_meta(name: &str, session: Option<&str>) -> Option<Value> {
     }
     let mut meta = json!({ "codezal": { "subagent": true } });
     if let Some(s) = session {
-        meta["codezal"]["subagentSessionId"] = json!(s);
+        set_codezal(&mut meta, "subagentSessionId", json!(s));
     }
     Some(meta)
+}
+
+/// Sets `key` in the `codezal` object of a `_meta` value built here, which always has one.
+fn set_codezal(meta: &mut Value, key: &str, value: Value) {
+    if let Some(fields) = meta.get_mut("codezal").and_then(Value::as_object_mut) {
+        fields.insert(key.to_string(), value);
+    }
 }
 
 /// The tool as the model sees it. Running it needs the engine and the client, so the session runs it itself
@@ -177,7 +184,7 @@ impl Client for ChildClient {
                     .cloned();
                 let mut meta = self.meta();
                 if let Some(l) = looks {
-                    meta["codezal"]["looksOnly"] = l;
+                    set_codezal(&mut meta, "looksOnly", l);
                 }
                 t.meta = Some(meta);
                 SessionUpdate::ToolCall(t)
@@ -211,7 +218,7 @@ impl Client for ChildClient {
             .cloned();
         let mut meta = self.meta();
         if let Some(r) = reason {
-            meta["codezal"]["askReason"] = r;
+            set_codezal(&mut meta, "askReason", r);
         }
         req.tool_call.meta = Some(meta);
         let _one_at_a_time = self.lock.lock().await;

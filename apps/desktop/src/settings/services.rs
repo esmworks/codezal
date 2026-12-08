@@ -125,19 +125,23 @@ pub fn request(name: &str, target: &str, values: &str) -> Result<Value, &'static
             _ => return Err(words::server_bad_values()),
         }
     }
-    let mut v = json!({ "name": name });
+    let mut v = serde_json::Map::new();
+    v.insert("name".to_owned(), json!(name));
     if target.starts_with("http://") || target.starts_with("https://") {
-        v["url"] = json!(target);
+        v.insert("url".to_owned(), json!(target));
         if !pairs.is_empty() {
-            v["headers"] = Value::Object(pairs);
+            v.insert("headers".to_owned(), Value::Object(pairs));
         }
     } else {
-        v["command"] = json!(target.split_whitespace().collect::<Vec<_>>());
+        v.insert(
+            "command".to_owned(),
+            json!(target.split_whitespace().collect::<Vec<_>>()),
+        );
         if !pairs.is_empty() {
-            v["env"] = Value::Object(pairs);
+            v.insert("env".to_owned(), Value::Object(pairs));
         }
     }
-    Ok(v)
+    Ok(Value::Object(v))
 }
 
 fn add(s: &mut Host, tx: &mut Tx) {

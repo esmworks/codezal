@@ -51,8 +51,10 @@ pub(super) fn draw_menu(
         .clamp(12, widest);
     let p = theme();
     let dim = fg(theme().dim);
-    let mut lines: Vec<Line<'static>> = items[first..first + shown]
+    let mut lines: Vec<Line<'static>> = items
         .iter()
+        .skip(first)
+        .take(shown)
         .enumerate()
         .map(|(row, item)| {
             let on = first + row == selected;
@@ -203,9 +205,14 @@ pub(super) fn draw_picker(
     {
         let row = Rect::new(list.x, list.y + n as u16, list.width, 1);
         let text = match *line {
-            L::Group(i) => Line::styled(format!(" {}", s.rows[i].group), bold.fg(theme().accent)),
+            L::Group(i) => Line::styled(
+                format!(" {}", s.rows.get(i).map_or("", |r| r.group.as_str())),
+                bold.fg(theme().accent),
+            ),
             L::Row(i) => {
-                let r = &s.rows[i];
+                let Some(r) = s.rows.get(i) else {
+                    continue;
+                };
                 if selected == Some(i) {
                     f.buffer_mut().set_style(row, Style::default().bg(p.user));
                 }
@@ -533,27 +540,25 @@ pub(super) fn permission_lines(
 /// for text whose rows must be counted before it is drawn.
 fn wrap_columns(line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
-    let mut rows = vec![String::new()];
+    let mut rows = Vec::new();
+    // The row being filled; it joins `rows` when the next word starts a new one.
+    let mut row = String::new();
     for word in line.split(' ') {
         let mut word: Vec<char> = word.chars().collect();
-        let row = rows.last_mut().expect("rows start with one");
         let used = row.chars().count();
         if used > 0 && used + 1 + word.len() <= width {
             row.push(' ');
         } else if used > 0 {
-            rows.push(String::new());
+            rows.push(std::mem::take(&mut row));
         }
         while word.len() > width {
             let rest = word.split_off(width);
-            rows.last_mut()
-                .expect("rows start with one")
-                .extend(word.iter());
-            rows.push(String::new());
+            row.extend(word.iter());
+            rows.push(std::mem::take(&mut row));
             word = rest;
         }
-        rows.last_mut()
-            .expect("rows start with one")
-            .extend(word.iter());
+        row.extend(word.iter());
     }
+    rows.push(row);
     rows
 }

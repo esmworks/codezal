@@ -627,18 +627,25 @@ pub fn render_cached(text: &str, cache: &mut Blocks) -> Vec<Line<'static>> {
     }
     // Text added later can change the last block (a paragraph turning into a heading, a list growing) and, through
     // the blank lines between them, the one before; everything before those two stays as it is.
-    cache.settled = match starts.len().checked_sub(2).map(|i| starts[i]) {
-        Some((at, n, kind)) if at > base => Settled {
+    let two_back = starts
+        .len()
+        .checked_sub(2)
+        .and_then(|i| starts.get(i))
+        .copied();
+    // Lines that cannot be kept settle nothing: the next call draws from the start.
+    cache.settled = match two_back {
+        Some((at, n, kind)) if at > base => out.get(..n).map(|lines| Settled {
             source: text[..at].to_string(),
-            lines: out[..n].to_vec(),
+            lines: lines.to_vec(),
             last_kind: kind,
-        },
-        _ => Settled {
+        }),
+        _ => out.get(..kept_lines).map(|lines| Settled {
             source: text[..base].to_string(),
-            lines: out[..kept_lines].to_vec(),
+            lines: lines.to_vec(),
             last_kind: kept_kind,
-        },
-    };
+        }),
+    }
+    .unwrap_or_default();
     out
 }
 

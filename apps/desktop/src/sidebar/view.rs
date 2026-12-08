@@ -463,7 +463,9 @@ pub fn view(s: &Host, p: &Pal) -> El {
             if boxes.len() <= i {
                 boxes.resize(i + 1, (String::new(), 0.0, 0.0));
             }
-            boxes[i] = (path.clone(), r[1], r[3]);
+            if let Some(b) = boxes.get_mut(i) {
+                *b = (path.clone(), r[1], r[3]);
+            }
         }));
     }
     if let Some((_, to)) = drag

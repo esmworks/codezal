@@ -122,27 +122,35 @@ fn entry(
             if !env.is_empty() || cwd.is_some() {
                 bail!("--env and --cwd are for a program; an endpoint takes --header");
             }
-            let mut v = json!({ "url": url });
+            let mut v = Map::new();
+            v.insert("url".to_string(), json!(url));
             if !headers.is_empty() {
-                v["headers"] = Value::Object(pairs(headers, ':', "header")?);
+                v.insert(
+                    "headers".to_string(),
+                    Value::Object(pairs(headers, ':', "header")?),
+                );
             }
-            Ok(v)
+            Ok(Value::Object(v))
         }
         (None, Some((program, args))) => {
             if !headers.is_empty() {
                 bail!("--header is for an endpoint; a program takes --env");
             }
-            let mut v = json!({ "command": program });
+            let mut v = Map::new();
+            v.insert("command".to_string(), json!(program));
             if !args.is_empty() {
-                v["args"] = json!(args);
+                v.insert("args".to_string(), json!(args));
             }
             if !env.is_empty() {
-                v["env"] = Value::Object(pairs(env, '=', "variable")?);
+                v.insert(
+                    "env".to_string(),
+                    Value::Object(pairs(env, '=', "variable")?),
+                );
             }
             if let Some(cwd) = cwd {
-                v["cwd"] = json!(cwd);
+                v.insert("cwd".to_string(), json!(cwd));
             }
-            Ok(v)
+            Ok(Value::Object(v))
         }
     }
 }

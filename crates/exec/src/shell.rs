@@ -114,15 +114,17 @@ pub fn native_path(path: &str) -> PathBuf {
 
 /// `/c/x` as `C:/x`; `None` for a path that does not start with a drive written that way.
 fn msys_drive(path: &str) -> Option<String> {
-    let b = path.as_bytes();
-    (b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/'))
-        .then(|| {
-            format!(
-                "{}:/{}",
-                b[1].to_ascii_uppercase() as char,
-                path[2..].trim_start_matches('/')
-            )
-        })
+    let mut chars = path.strip_prefix('/')?.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let tail = chars.as_str();
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return None;
+    }
+    Some(format!(
+        "{}:/{}",
+        drive.to_ascii_uppercase(),
+        tail.trim_start_matches('/')
+    ))
 }
 
 #[cfg(test)]

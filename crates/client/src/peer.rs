@@ -42,9 +42,10 @@ impl Peer {
             .unwrap_or("the agent")
             .to_string();
         // Steering is announced in the capabilities' `_meta` by some agents and in the answer's by others.
-        let steering = [&caps["_meta"], &v["_meta"]]
-            .iter()
-            .any(|m| m["steering"]["supported"].as_bool() == Some(true));
+        let steering = [caps.get("_meta"), v.get("_meta")]
+            .into_iter()
+            .flatten()
+            .any(|m| m.pointer("/steering/supported").and_then(Value::as_bool) == Some(true));
         let auth_methods = v["authMethods"]
             .as_array()
             .into_iter()
@@ -66,11 +67,17 @@ impl Peer {
             .collect();
         Peer {
             title,
-            codezal: caps["_meta"]["codezal"].is_object() || info["name"] == "codezal",
+            codezal: caps.pointer("/_meta/codezal").is_some_and(Value::is_object)
+                || info.get("name").and_then(Value::as_str) == Some("codezal"),
             steering,
-            load_session: caps["loadSession"].as_bool() == Some(true),
-            list_sessions: !caps["sessionCapabilities"]["list"].is_null(),
-            images: caps["promptCapabilities"]["image"].as_bool() == Some(true),
+            load_session: caps.get("loadSession").and_then(Value::as_bool) == Some(true),
+            list_sessions: caps
+                .pointer("/sessionCapabilities/list")
+                .is_some_and(|l| !l.is_null()),
+            images: caps
+                .pointer("/promptCapabilities/image")
+                .and_then(Value::as_bool)
+                == Some(true),
             auth_methods,
         }
     }

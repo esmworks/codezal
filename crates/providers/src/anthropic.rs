@@ -33,14 +33,14 @@ fn image_block(p: &Part) -> Option<Value> {
 pub fn messages(req: &ModelRequest) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut push = |role: &str, block: Value| {
-        if let Some(last) = out.last_mut() {
-            if last["role"] == role {
-                last["content"]
-                    .as_array_mut()
-                    .expect("content array")
-                    .push(block);
-                return;
-            }
+        if let Some(content) = out
+            .last_mut()
+            .filter(|last| last.get("role").and_then(Value::as_str) == Some(role))
+            .and_then(|last| last.get_mut("content"))
+            .and_then(Value::as_array_mut)
+        {
+            content.push(block);
+            return;
         }
         out.push(json!({"role": role, "content": [block]}));
     };
@@ -144,19 +144,31 @@ pub fn body(req: &ModelRequest) -> Value {
         "stream": true,
     });
     if !req.system.is_empty() {
-        b["system"] = json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]);
+        crate::set_field(
+            &mut b,
+            "system",
+            json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]),
+        );
     }
     if let Some(effort) = &req.effort {
         // A summary of the reasoning is shown; without asking, current models send its blocks empty.
-        b["thinking"] = json!({"type": "adaptive", "display": "summarized"});
-        b["output_config"] = json!({ "effort": effort });
+        crate::set_field(
+            &mut b,
+            "thinking",
+            json!({"type": "adaptive", "display": "summarized"}),
+        );
+        crate::set_field(&mut b, "output_config", json!({ "effort": effort }));
     }
     if !req.tools.is_empty() {
-        b["tools"] = Value::Array(
-            req.tools
-                .iter()
-                .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
-                .collect(),
+        crate::set_field(
+            &mut b,
+            "tools",
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
+                    .collect(),
+            ),
         );
     }
     b
@@ -220,7 +232,7 @@ impl AnthropicDecoder {
             }
             "content_block_start" => {
                 let index = v.get("index").and_then(Value::as_u64).unwrap_or(0);
-                let block = &v["content_block"];
+                let block = v.get("content_block").unwrap_or(&crate::NULL);
                 if block.get("type").and_then(Value::as_str) == Some("tool_use") {
                     self.tool_blocks.insert(
                         index,
@@ -272,7 +284,7 @@ impl AnthropicDecoder {
             }
             "content_block_delta" => {
                 let index = v.get("index").and_then(Value::as_u64).unwrap_or(0);
-                let d = &v["delta"];
+                let d = v.get("delta").unwrap_or(&crate::NULL);
                 match d.get("type").and_then(Value::as_str) {
                     Some("text_delta") => {
                         if let Some(t) = d.get("text").and_then(Value::as_str) {

@@ -75,8 +75,8 @@ pub fn estimate(item: &Item) -> usize {
 fn cut_points(items: &[Item]) -> Vec<bool> {
     let mut ok = vec![false; items.len()];
     let mut waiting: HashSet<&str> = HashSet::new();
-    for i in (0..items.len()).rev() {
-        match &items[i] {
+    for (item, slot) in items.iter().zip(ok.iter_mut()).rev() {
+        match item {
             Item::ToolResult { call_id, .. } => {
                 waiting.insert(call_id);
             }
@@ -85,7 +85,7 @@ fn cut_points(items: &[Item]) -> Vec<bool> {
             }
             _ => {}
         }
-        ok[i] = waiting.is_empty();
+        *slot = waiting.is_empty();
     }
     ok
 }
@@ -110,7 +110,10 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
     let mut kept = 0;
     let mut start = items.len();
     while start > 1 {
-        let t = estimate(&items[start - 1]);
+        let Some(item) = items.get(start - 1) else {
+            break;
+        };
+        let t = estimate(item);
         if kept + t > keep_tokens {
             break;
         }
@@ -119,9 +122,11 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
     }
     // Keep less rather than more: a cut that keeps too much may not fix an overflow.
     let ok = cut_points(items);
+    // Every index asked about is below `items.len()`, which is the length of `ok`.
+    let can_cut = |i: &usize| ok.get(*i).copied().unwrap_or(false);
     (start..items.len())
-        .find(|&i| ok[i])
-        .or_else(|| (1..start).rev().find(|&i| ok[i]))
+        .find(can_cut)
+        .or_else(|| (1..start).rev().find(can_cut))
 }
 
 /// The user's text of a message, with pictures named rather than shown.
@@ -261,14 +266,16 @@ fn exchanges(items: &[Item]) -> Vec<&[Item]> {
     let mut size = 0;
     for (i, item) in items.iter().enumerate() {
         if i > start && (matches!(item, Item::User { .. }) || size >= PART_TOKENS) {
-            out.push(&items[start..i]);
+            if let Some(part) = items.get(start..i) {
+                out.push(part);
+            }
             start = i;
             size = 0;
         }
         size += estimate(item);
     }
-    if start < items.len() {
-        out.push(&items[start..]);
+    if let Some(part) = items.get(start..).filter(|p| !p.is_empty()) {
+        out.push(part);
     }
     out
 }
@@ -280,15 +287,18 @@ fn exchanges(items: &[Item]) -> Vec<&[Item]> {
 /// does not fit; the newest part never goes. Summaries and reasoning are not part of it.
 pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
     let groups = exchanges(items);
-    let mut detail = vec![Detail::Full; groups.len()];
-    let mut texts: Vec<String> = groups.iter().map(|g| render(g, Detail::Full)).collect();
-    let mut total: usize = texts.iter().map(|t| text_tokens(t)).sum();
-    let last = groups.len().saturating_sub(1);
-    let asks = |i: usize| matches!(groups[i].first(), Some(Item::User { .. }));
+    // Each part with its detail level and its text at that level.
+    let mut parts: Vec<(&[Item], Detail, String)> = groups
+        .into_iter()
+        .map(|g| (g, Detail::Full, render(g, Detail::Full)))
+        .collect();
+    let mut total: usize = parts.iter().map(|p| text_tokens(&p.2)).sum();
+    let last = parts.len().saturating_sub(1);
     // First requests are spared; only when that is not enough may older ones go too.
     for spare_requests in [true, false] {
-        let cap = |i: usize| {
-            if i == last || (spare_requests && asks(i)) {
+        let cap = |i: usize, group: &[Item]| {
+            let asks = matches!(group.first(), Some(Item::User { .. }));
+            if i == last || (spare_requests && asks) {
                 Detail::Requests
             } else {
                 Detail::Omitted
@@ -296,23 +306,29 @@ pub fn transcript(items: &[Item], budget_tokens: usize) -> String {
         };
         while total > budget_tokens {
             // The oldest part among those with the most detail left.
-            let Some(i) = (0..groups.len())
-                .filter(|&i| detail[i] < cap(i))
-                .min_by_key(|&i| (detail[i], i))
+            let Some(i) = parts
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| p.1 < cap(*i, p.0))
+                .min_by_key(|(i, p)| (p.1, *i))
+                .map(|(i, _)| i)
             else {
                 break;
             };
-            detail[i] = detail[i].next();
-            total -= text_tokens(&texts[i]);
-            texts[i] = render(groups[i], detail[i]);
-            total += text_tokens(&texts[i]);
+            let Some(part) = parts.get_mut(i) else {
+                break;
+            };
+            part.1 = part.1.next();
+            total -= text_tokens(&part.2);
+            part.2 = render(part.0, part.1);
+            total += text_tokens(&part.2);
         }
     }
     // Parts left out are marked where they were, a run of them at a time.
     let mut out = String::new();
     let mut omitted = 0;
-    for (d, t) in detail.iter().zip(texts) {
-        if *d == Detail::Omitted {
+    for (_, d, t) in parts {
+        if d == Detail::Omitted {
             omitted += 1;
             continue;
         }
@@ -355,7 +371,7 @@ pub fn request_in_progress(items: &[Item], split: usize) -> Option<String> {
     {
         return None;
     }
-    items[..split].iter().rev().find_map(|item| match item {
+    items.iter().take(split).rev().find_map(|item| match item {
         Item::User { content, .. } => Some(clip_middle(&user_text(content), 3000, 1000)),
         Item::Summary { request, .. } => request.clone(),
         _ => None,
@@ -371,8 +387,9 @@ pub fn turn_checkpoint(items: &[Item], split: usize) -> Option<String> {
     if kept.iter().any(|i| matches!(i, Item::User { .. })) {
         return None;
     }
-    items[..split.min(items.len())]
+    items
         .iter()
+        .take(split)
         .rev()
         .find_map(|item| match item {
             Item::User { checkpoint, .. } => Some(checkpoint.clone()),

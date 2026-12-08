@@ -45,7 +45,9 @@ pub(super) fn branch_rows(
         if !seen.insert(id) {
             continue;
         }
-        let s = by_id[id];
+        let Some(s) = by_id.get(id) else {
+            continue;
+        };
         let when = s["updatedAt"]
             .as_str()
             .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())

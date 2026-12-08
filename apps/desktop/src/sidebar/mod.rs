@@ -251,7 +251,24 @@ fn is_archived(v: &serde_json::Value) -> bool {
 /// Marks a listed chat as the agent will list it once it has archived it or taken it out, so the list shows it
 /// at once.
 fn mark_archived(v: &mut serde_json::Value, on: bool) {
-    v["_meta"]["codezal"]["archived"] = on.into();
+    // A missing level is made, as writing through an index did.
+    let Some(root) = v.as_object_mut() else {
+        return;
+    };
+    let meta = root.entry("_meta").or_insert(serde_json::Value::Null);
+    if meta.is_null() {
+        *meta = serde_json::json!({});
+    }
+    let Some(meta) = meta.as_object_mut() else {
+        return;
+    };
+    let codezal = meta.entry("codezal").or_insert(serde_json::Value::Null);
+    if codezal.is_null() {
+        *codezal = serde_json::json!({});
+    }
+    if let Some(codezal) = codezal.as_object_mut() {
+        codezal.insert("archived".to_owned(), on.into());
+    }
 }
 
 /// Starts a new chat in a folder.

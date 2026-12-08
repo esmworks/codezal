@@ -251,13 +251,16 @@ async fn install(command: &[String], exe: &Path, version: String, log: &Path) ->
         version: version.clone(),
         why,
     };
+    let Some((program, args)) = command.split_first() else {
+        return failed("there is no command to run".into());
+    };
     let output = match open_log(log) {
         Ok(o) => o,
         Err(e) => return failed(format!("cannot write {}: {e}", log.display())),
     };
-    let mut child = tokio::process::Command::new(&command[0]);
+    let mut child = tokio::process::Command::new(program);
     child
-        .args(&command[1..])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(output.0)
         .stderr(output.1);
@@ -268,7 +271,7 @@ async fn install(command: &[String], exe: &Path, version: String, log: &Path) ->
     let child = child.status();
     match tokio::time::timeout(INSTALL_TIME, child).await {
         Err(_) => return failed(format!("`{shown}` did not finish in 10 minutes")),
-        Ok(Err(e)) => return failed(format!("cannot run {}: {e}", command[0])),
+        Ok(Err(e)) => return failed(format!("cannot run {}: {e}", program)),
         Ok(Ok(s)) if !s.success() => {
             let tail = std::fs::read_to_string(log).unwrap_or_default();
             let last = tail

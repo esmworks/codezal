@@ -798,9 +798,15 @@ impl App {
                 self.flush_pending();
                 self.turn_ended();
                 if let Ok(v) = &r {
-                    self.tokens.0 += v["usage"]["inputTokens"].as_u64().unwrap_or(0);
-                    self.tokens.1 += v["usage"]["outputTokens"].as_u64().unwrap_or(0);
-                    if let Some(r) = v["usage"]["cachedReadTokens"].as_u64() {
+                    self.tokens.0 += v
+                        .pointer("/usage/inputTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    self.tokens.1 += v
+                        .pointer("/usage/outputTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    if let Some(r) = v.pointer("/usage/cachedReadTokens").and_then(Value::as_u64) {
                         *self.cache_read.get_or_insert(0) += r;
                     }
                 }
@@ -812,12 +818,12 @@ impl App {
                 }
                 self.question = None;
                 let stopped = match &r {
-                    Ok(v) => v["stopReason"].as_str() == Some("cancelled"),
+                    Ok(v) => v.get("stopReason").and_then(Value::as_str) == Some("cancelled"),
                     Err(_) => true,
                 };
                 // What to tell a person who is away; nothing when they stopped the turn themselves.
                 let reason = match &r {
-                    Ok(v) => match v["stopReason"].as_str() {
+                    Ok(v) => match v.get("stopReason").and_then(Value::as_str) {
                         Some("end_turn") | None => Some(crate::notify::Reason::TurnFinished),
                         Some("cancelled") => None,
                         Some(other) => Some(crate::notify::Reason::TurnStopped(other.to_string())),
@@ -831,7 +837,7 @@ impl App {
                     }
                 }
                 match r {
-                    Ok(v) => match v["stopReason"].as_str() {
+                    Ok(v) => match v.get("stopReason").and_then(Value::as_str) {
                         Some("end_turn") | None => {}
                         Some("cancelled") => self.info("stopped"),
                         Some(other) => self.info(format!("the turn stopped: {other}")),
@@ -1007,9 +1013,13 @@ impl App {
             }
             Done::Providers(r) => match r {
                 Ok(v) => {
-                    self.providers = v["providers"].as_array().cloned().unwrap_or_default();
+                    self.providers = v
+                        .get("providers")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
                     self.agent.providers = self.providers.clone();
-                    if let Some(f) = v["authFile"].as_str() {
+                    if let Some(f) = v.get("authFile").and_then(Value::as_str) {
                         self.auth_file = Some(f.to_string());
                     }
                     let rows = self.provider_rows();
@@ -1042,7 +1052,10 @@ impl App {
                     let name = self.provider_name(&id);
                     match r {
                         Ok(v) => {
-                            let note = v["warning"].as_str().unwrap_or("key checked and saved");
+                            let note = v
+                                .get("warning")
+                                .and_then(Value::as_str)
+                                .unwrap_or("key checked and saved");
                             self.info(format!("{name}: {note}"));
                         }
                         Err(e) => self.error(format!(
@@ -1058,16 +1071,17 @@ impl App {
                 };
                 match r {
                     Err(e) => {
-                        let s = &mut self.picker[at];
-                        s.loading = false;
-                        s.info = None;
-                        // The agent's own words, without the protocol's name for the error.
-                        s.note = Some(
-                            e.data
-                                .as_ref()
-                                .and_then(|d| d["details"].as_str())
-                                .map_or_else(|| error_text(&e), str::to_string),
-                        );
+                        if let Some(s) = self.picker.get_mut(at) {
+                            s.loading = false;
+                            s.info = None;
+                            // The agent's own words, without the protocol's name for the error.
+                            s.note = Some(
+                                e.data
+                                    .as_ref()
+                                    .and_then(|d| d["details"].as_str())
+                                    .map_or_else(|| error_text(&e), str::to_string),
+                            );
+                        }
                     }
                     Ok(v) => {
                         // The key field goes, and the key with it; its provider's models take its place.
@@ -1080,10 +1094,10 @@ impl App {
                         screen.provider = Some(id.clone());
                         let wrapped = json!({"providers": [{
                             "name": self.provider_name(&id),
-                            "models": v["models"].clone(),
+                            "models": v.get("models").cloned().unwrap_or_default(),
                         }]});
                         screen.set_rows(self.model_rows(&wrapped).0);
-                        screen.info = Some(match v["warning"].as_str() {
+                        screen.info = Some(match v.get("warning").and_then(Value::as_str) {
                             Some(w) => w.to_string(),
                             None => "key checked and saved · choose a model".to_string(),
                         });

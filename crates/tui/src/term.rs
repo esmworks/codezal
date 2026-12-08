@@ -151,7 +151,11 @@ fn ask_terminal() -> (Answers, String) {
             let p = parse_answers(&got);
             return (p.answers, p.typed);
         }
-        got.extend_from_slice(&buf[..n as usize]);
+        let Some(chunk) = buf.get(..n as usize) else {
+            let p = parse_answers(&got);
+            return (p.answers, p.typed);
+        };
+        got.extend_from_slice(chunk);
     }
 }
 
@@ -176,9 +180,9 @@ fn parse_answers(b: &[u8]) -> Parsed {
     let mut p = Parsed::default();
     let mut plain = Vec::new();
     let mut i = 0;
-    while i < b.len() {
-        if b[i] != 0x1b {
-            plain.push(b[i]);
+    while let Some(&byte) = b.get(i) {
+        if byte != 0x1b {
+            plain.push(byte);
             i += 1;
             continue;
         }
@@ -187,7 +191,7 @@ fn parse_answers(b: &[u8]) -> Parsed {
                 // CSI: parameters and intermediates, then a final byte. `?…u` is the keyboard protocol's flags
                 // and `?…c` the device attributes; others are keys, dropped.
                 let mut j = i + 2;
-                while j < b.len() && !(0x40..=0x7e).contains(&b[j]) {
+                while b.get(j).is_some_and(|c| !(0x40..=0x7e).contains(c)) {
                     j += 1;
                 }
                 let question = b.get(i + 2) == Some(&b'?');
@@ -200,12 +204,12 @@ fn parse_answers(b: &[u8]) -> Parsed {
             }
             Some(b']') => {
                 // OSC 11 ; rgb:RRRR/GGGG/BBBB, ended by BEL or ST.
-                let rest = &b[i + 2..];
+                let rest = b.get(i + 2..).unwrap_or_default();
                 let end = rest
                     .iter()
                     .position(|&c| c == 0x07 || c == 0x1b)
                     .unwrap_or(rest.len());
-                if let Some(color) = std::str::from_utf8(&rest[..end])
+                if let Some(color) = std::str::from_utf8(rest.get(..end).unwrap_or_default())
                     .ok()
                     .and_then(|s| s.strip_prefix("11;"))
                     .and_then(parse_rgb)
@@ -278,11 +282,9 @@ fn indexed_rgb(i: u8) -> (u8, u8, u8) {
         return (v, v, v);
     }
     let i = i.saturating_sub(16);
-    (
-        CUBE[(i / 36) as usize],
-        CUBE[(i / 6 % 6) as usize],
-        CUBE[(i % 6) as usize],
-    )
+    // Below 232 the entry is under 216, so each of the three digits is under 6 and the lookup always hits.
+    let level = |digit: u8| CUBE.get(digit as usize).copied().unwrap_or_default();
+    (level(i / 36), level(i / 6 % 6), level(i % 6))
 }
 
 /// The nearest of the palette's cube and greys. The greys are looked at too: the cube's nearest to a dark grey

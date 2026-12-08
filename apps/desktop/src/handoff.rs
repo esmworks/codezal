@@ -198,12 +198,14 @@ pub fn wrapped(kept: &[Kept], text: &str) -> String {
         .collect();
     let mut room = BUDGET;
     let mut from = lines.len();
-    while from > 0 && lines[from - 1].len() < room {
-        room -= lines[from - 1].len();
+    while let Some(l) = from.checked_sub(1).and_then(|i| lines.get(i))
+        && l.len() < room
+    {
+        room -= l.len();
         from -= 1;
     }
     // The last message alone over the budget goes as its end.
-    let mut carried = lines[from..].to_vec();
+    let mut carried = lines.get(from..).unwrap_or_default().to_vec();
     if carried.is_empty()
         && let Some(last) = lines.last()
     {
@@ -358,14 +360,9 @@ pub fn wrap(s: &mut Host, session: &str, text: &str) -> String {
 /// say) leaves that session with nothing of the chat, so the chat is put back as it was, still moving, with the
 /// message in the composer and why above it. Whether it was put back.
 pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
-    if s.handoff
-        .trying
-        .as_ref()
-        .is_none_or(|(id, ..)| id != session)
-    {
+    let Some((_, before, moving)) = s.handoff.trying.take_if(|(id, ..)| id == session) else {
         return false;
-    }
-    let (_, before, moving) = s.handoff.trying.take().expect("just checked");
+    };
     let crate::fold::Ended::Failed(why) = how else {
         // The chat is that session's now: what was kept for the one it left goes.
         if let Some(path) = moving.parts.last().and_then(|p| file(s, &p.session_id)) {
@@ -451,7 +448,9 @@ pub fn reopen(s: &mut Host, id: &str) {
             None => return,
         }
     }
-    let kept = &s.handoff.kept[id];
+    let Some(kept) = s.handoff.kept.get(id) else {
+        return;
+    };
     let f = &mut s.fold;
     f.transcript.messages = shown(kept, id);
     f.earlier = kept.len();

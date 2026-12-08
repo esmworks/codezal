@@ -19,8 +19,10 @@ pub fn shape(kind: Option<ToolKind>, title: &str, raw: &Value) -> (String, Value
         Some(ToolKind::Read) if path.is_some() => {
             let mut input = json!({ "filePath": path });
             for k in ["offset", "limit"] {
-                if let Some(v) = raw.get(k) {
-                    input[k] = v.clone();
+                if let Some(v) = raw.get(k)
+                    && let Some(o) = input.as_object_mut()
+                {
+                    o.insert(k.to_owned(), v.clone());
                 }
             }
             ("read".into(), input)

@@ -105,8 +105,8 @@ fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
                 return invalid("variables are for a program; an endpoint takes headers");
             }
             let mut v = json!({ "url": url });
-            if let Some(h) = pairs("headers") {
-                v["headers"] = Value::Object(h);
+            if let (Some(h), Some(fields)) = (pairs("headers"), v.as_object_mut()) {
+                fields.insert("headers".to_string(), Value::Object(h));
             }
             v
         }
@@ -115,11 +115,13 @@ fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
                 return invalid("headers are for an endpoint; a program takes variables");
             }
             let mut v = json!({ "command": program });
-            if !args.is_empty() {
-                v["args"] = json!(args);
-            }
-            if let Some(e) = pairs("env") {
-                v["env"] = Value::Object(e);
+            if let Some(fields) = v.as_object_mut() {
+                if !args.is_empty() {
+                    fields.insert("args".to_string(), json!(args));
+                }
+                if let Some(e) = pairs("env") {
+                    fields.insert("env".to_string(), Value::Object(e));
+                }
             }
             v
         }

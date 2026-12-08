@@ -47,9 +47,13 @@ fn activity_line(app: &App, width: u16) -> Line<'static> {
         // A question waits for you, not for the model: nothing turns.
         _ if asking => "?",
         Some(t) => {
-            SPINNER[(t.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize % SPINNER.len()]
+            // The index is taken modulo the length, so the lookup always hits.
+            SPINNER
+                .get((t.elapsed().as_millis() / SPIN_EVERY.as_millis()) as usize % SPINNER.len())
+                .copied()
+                .unwrap_or_default()
         }
-        None => SPINNER[0],
+        None => SPINNER.first().copied().unwrap_or_default(),
     };
     let mut details = Vec::new();
     if let Some(t) = since {
@@ -78,7 +82,7 @@ fn doing(entries: &[Entry], asking: bool) -> String {
         .iter()
         .rposition(Entry::starts_turn)
         .map_or(0, |u| u + 1);
-    let turn = &entries[start..];
+    let turn = entries.get(start..).unwrap_or_default();
     let running = |e: &&Entry| {
         matches!(
             e,
@@ -224,7 +228,10 @@ fn input_rows(text: &str, cursor: usize, width: usize) -> (Vec<String>, (usize, 
                 at = Some((row, 0));
             }
         }
-        rows[row].push(c);
+        // `row` is always the last row here.
+        if let Some(last) = rows.last_mut() {
+            last.push(c);
+        }
         col += w;
     }
     let at = at.unwrap_or_else(|| {

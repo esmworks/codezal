@@ -232,7 +232,10 @@ impl Prices {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::warn!("{}: {e}", path.display()),
         }
-        lists.push(embedded());
+        match embedded() {
+            Ok(f) => lists.push(f),
+            Err(e) => tracing::error!("the price list codezal came with does not parse: {e}"),
+        }
         Prices { overrides, lists }
     }
 
@@ -282,8 +285,8 @@ impl Prices {
 }
 
 /// The list codezal came with.
-pub fn embedded() -> PriceFile {
-    serde_json::from_str(EMBEDDED).expect("the embedded price list is valid")
+pub fn embedded() -> Result<PriceFile, serde_json::Error> {
+    serde_json::from_str(EMBEDDED)
 }
 
 /// What `codezal prices update` did.
@@ -487,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_embedded_list_reads_and_prices_the_default_models() {
-        let p = Prices::new(BTreeMap::new(), vec![embedded()]);
+        let p = Prices::new(BTreeMap::new(), vec![embedded().unwrap()]);
         for k in KNOWN {
             if let Some(m) = k.default_model.filter(|m| !m.contains('/')) {
                 assert!(

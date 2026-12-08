@@ -345,7 +345,7 @@ fn textual(mime: &str) -> bool {
 /// otherwise. A byte order mark wins over both, as browsers have it.
 fn decode(body: &[u8], content_type: &str, html: bool) -> String {
     let label = charset(content_type).or_else(|| {
-        html.then(|| meta_charset(&body[..body.len().min(META_PROBE)]))
+        html.then(|| meta_charset(body.get(..META_PROBE).unwrap_or(body)))
             .flatten()
     });
     let encoding = label

@@ -68,14 +68,18 @@ pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     if parts.len() == 1 {
         return pattern == name;
     }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    let (Some(&first), Some(&last)) = (parts.first(), parts.last()) else {
+        return false;
+    };
     if !name.starts_with(first) || !name.ends_with(last) || name.len() < first.len() + last.len() {
         return false;
     }
-    let mut rest = &name[first.len()..name.len() - last.len()];
-    for middle in &parts[1..parts.len() - 1] {
-        match rest.find(middle) {
-            Some(i) => rest = &rest[i + middle.len()..],
+    let Some(mut rest) = name.get(first.len()..name.len() - last.len()) else {
+        return false;
+    };
+    for middle in parts.iter().skip(1).take(parts.len() - 2) {
+        match rest.find(middle).and_then(|i| rest.get(i + middle.len()..)) {
+            Some(after) => rest = after,
             None => return false,
         }
     }

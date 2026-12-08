@@ -283,8 +283,13 @@ impl Session {
                 .snapshots(eng)
                 .ok_or_else(|| RpcError::invalid_params("this folder keeps no file snapshots"))?;
             let ends = s.turn_ends(&self.id).await.map_err(RpcError::internal)?;
+            let from_message = st.items.get(index..).ok_or_else(|| {
+                RpcError::invalid_params(
+                    "there is no message of yours at that place in the history",
+                )
+            })?;
             let scope = turn_spans(
-                &st.items[index..],
+                from_message,
                 &ends,
                 self.snapshots_off.load(Ordering::Relaxed),
             );
@@ -297,7 +302,7 @@ impl Session {
             None
         };
         let before = std::mem::take(&mut st.items);
-        st.items = before[..index].to_vec();
+        st.items = before.iter().take(index).cloned().collect();
         st.redo = Some(Redo {
             items: before,
             files: restored
@@ -333,8 +338,10 @@ impl Session {
             ));
         };
         let text = codezal_providers::history::parts_text(content);
-        let items: Vec<Item> = st.items[..index]
+        let items: Vec<Item> = st
+            .items
             .iter()
+            .take(index)
             .cloned()
             .map(|item| match item {
                 Item::User { content, .. } => Item::User {

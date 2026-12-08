@@ -73,7 +73,7 @@ pub fn percent(used: u64, size: u64) -> Option<f64> {
 /// The arc for `percent`: none below half a step, the full circle at the top.
 fn step(percent: f64) -> Option<&'static Icon> {
     let n = (percent / 100.0 * 12.0).round() as usize;
-    (n > 0).then(|| STEPS[n.min(12) - 1])
+    n.checked_sub(1).and_then(|i| STEPS.get(i.min(11))).copied()
 }
 
 /// Token counts as people read them: 950, 12.4k, 1.2M.

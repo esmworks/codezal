@@ -297,10 +297,13 @@ impl Grep {
         };
         let mut probe = vec![0u8; BINARY_PROBE];
         let n = read_fully(&mut f, &mut probe);
-        if probe[..n].contains(&0) {
+        let Some(head) = probe.get(..n) else {
+            return;
+        };
+        if head.contains(&0) {
             return;
         }
-        let reader = BufReader::new(std::io::Cursor::new(probe[..n].to_vec()).chain(f));
+        let reader = BufReader::new(std::io::Cursor::new(head.to_vec()).chain(f));
         let name = shown(path, &self.cwd);
         let mut before: VecDeque<(usize, String)> = VecDeque::new();
         let mut after = 0usize;
@@ -361,7 +364,8 @@ impl Grep {
 fn read_fully(f: &mut std::fs::File, buf: &mut [u8]) -> usize {
     let mut n = 0;
     while n < buf.len() {
-        match f.read(&mut buf[n..]) {
+        let Some(rest) = buf.get_mut(n..) else { break };
+        match f.read(rest) {
             Ok(0) | Err(_) => break,
             Ok(k) => n += k,
         }

@@ -46,8 +46,11 @@ pub fn items(
         return (0..entries.len()).map(Item::One).collect();
     }
     let mut out = Vec::with_capacity(entries.len());
-    let users: Vec<usize> = (0..entries.len())
-        .filter(|&i| entries[i].starts_turn())
+    let users: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.starts_turn())
+        .map(|(i, _)| i)
         .collect();
     let first = users.first().copied().unwrap_or(entries.len());
     explore(entries, 0..first, open, false, &mut out);
@@ -74,19 +77,20 @@ pub fn items(
         if opened {
             explore(entries, work.clone(), open, false, &mut out);
         } else {
-            let answered = entries[work.end..end]
+            let answered = entries
+                .get(work.end..end)
+                .unwrap_or_default()
                 .iter()
                 .any(|e| matches!(e, Entry::Agent(_)));
             out.extend(kept(entries, work.clone(), answered).map(Item::One));
         }
         explore(entries, work.end..end, open, false, &mut out);
         // Each plan the model sent is the whole list as it stood; a finished turn shows the last one only.
-        let plan = (u + 1..end)
-            .rev()
-            .find(|&i| matches!(entries[i], Entry::Plan(_)));
+        let is_plan = |i: usize| entries.get(i).is_some_and(|e| matches!(e, Entry::Plan(_)));
+        let plan = (u + 1..end).rev().find(|&i| is_plan(i));
         let tail = out.split_off(mark);
         out.extend(tail.into_iter().filter(|item| match item {
-            Item::One(i) => !matches!(entries[*i], Entry::Plan(_)) || Some(*i) == plan,
+            Item::One(i) => !is_plan(*i) || Some(*i) == plan,
             _ => true,
         }));
     }
@@ -104,7 +108,10 @@ fn explore(
 ) {
     let mut i = range.start;
     while i < range.end {
-        let end = exploring_run(&entries[..range.end], i);
+        let Some(upto) = entries.get(..range.end) else {
+            break;
+        };
+        let end = exploring_run(upto, i);
         if end > i {
             let item = Item::Explored {
                 range: i..end,
@@ -117,7 +124,7 @@ fn explore(
             });
             i = end;
         } else {
-            if !plan_call(&entries[i]) {
+            if !entries.get(i).is_some_and(plan_call) {
                 out.push(Item::One(i));
             }
             i += 1;
@@ -148,18 +155,30 @@ fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
             || matches!(e, Entry::Tool { kind, subagent, .. }
                 if *subagent || *kind != Some(ToolKind::Think))
     };
-    let last = turn.clone().rev().find(|&i| step(&entries[i]))?;
+    let last = turn
+        .clone()
+        .rev()
+        .find(|&i| entries.get(i).is_some_and(&step))?;
     let work = turn.start..last + 1;
-    let running = entries[work.clone()].iter().any(|e| {
-        matches!(
-            e,
-            Entry::Tool {
-                status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
-                ..
-            }
-        )
-    });
-    let steps = entries[work.clone()].iter().filter(|e| step(e)).count();
+    let running = entries
+        .get(work.clone())
+        .unwrap_or_default()
+        .iter()
+        .any(|e| {
+            matches!(
+                e,
+                Entry::Tool {
+                    status: ToolCallStatus::Pending | ToolCallStatus::InProgress,
+                    ..
+                }
+            )
+        });
+    let steps = entries
+        .get(work.clone())
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| step(e))
+        .count();
     (steps >= 2 && !running).then_some(work)
 }
 
@@ -168,17 +187,21 @@ fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
 /// was stopped or ended with a call, so the turn never loses what it said last; and so does a plan offered to be
 /// carried out. A subagent stays as well, since its row is what opens its work, which one click should reach.
 fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<Item = usize> + '_ {
-    let last = |want: fn(&Entry) -> bool| work.clone().rev().find(|&i| want(&entries[i]));
+    let last = |want: fn(&Entry) -> bool| {
+        work.clone()
+            .rev()
+            .find(|&i| entries.get(i).is_some_and(want))
+    };
     let plan = last(|e| matches!(e, Entry::Plan(_)));
     let said = last(|e| matches!(e, Entry::Agent(_))).filter(|_| !answered);
-    work.filter(move |&i| match &entries[i] {
-        Entry::Tool {
+    work.filter(move |&i| match entries.get(i) {
+        Some(Entry::Tool {
             status, subagent, ..
-        } => *subagent || *status == ToolCallStatus::Failed,
-        Entry::Thought(_) => false,
-        Entry::Agent(t) => t.contains("<proposed_plan>") || Some(i) == said,
-        Entry::Plan(_) => Some(i) == plan,
-        _ => true,
+        }) => *subagent || *status == ToolCallStatus::Failed,
+        Some(Entry::Thought(_)) | None => false,
+        Some(Entry::Agent(t)) => t.contains("<proposed_plan>") || Some(i) == said,
+        Some(Entry::Plan(_)) => Some(i) == plan,
+        Some(_) => true,
     })
 }
 
@@ -186,17 +209,25 @@ fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<
 /// where it starts. A thought, drawn on one line, opens by its key too.
 pub fn key(entries: &[Entry], item: &Item) -> Option<String> {
     let (name, range) = match item {
-        Item::One(i) if matches!(entries[*i], Entry::Thought(_)) => {
+        Item::One(i)
+            if entries
+                .get(*i)
+                .is_some_and(|e| matches!(e, Entry::Thought(_))) =>
+        {
             return Some(format!("thought:@{i}"))
         }
         Item::One(_) => return None,
         Item::Explored { range, .. } => ("explored", range),
         Item::Steps { range, .. } => ("steps", range),
     };
-    let id = entries[range.clone()].iter().find_map(|e| match e {
-        Entry::Tool { id, .. } => Some(id.clone()),
-        _ => None,
-    });
+    let id = entries
+        .get(range.clone())
+        .unwrap_or_default()
+        .iter()
+        .find_map(|e| match e {
+            Entry::Tool { id, .. } => Some(id.clone()),
+            _ => None,
+        });
     Some(format!(
         "{name}:{}",
         id.unwrap_or_else(|| format!("@{}", range.start))
@@ -223,7 +254,9 @@ pub fn work_counts(entries: &[Entry]) -> String {
             Entry::Thought(_) => 8,
             _ => continue,
         };
-        n[slot] += 1;
+        if let Some(count) = n.get_mut(slot) {
+            *count += 1;
+        }
     }
     let names = [
         ("edit", "edits"),
@@ -269,7 +302,7 @@ pub fn exploring(e: &Entry) -> bool {
 /// after the last call is left out, so one being written shows as it comes; it joins the run as its one line
 /// when the next call does, taking the row it had.
 fn exploring_run(entries: &[Entry], i: usize) -> usize {
-    if !exploring(&entries[i]) {
+    if !entries.get(i).is_some_and(exploring) {
         return i;
     }
     let mut end = i;

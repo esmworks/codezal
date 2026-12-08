@@ -33,3 +33,6 @@ ring = "0.17"
 tempfile.workspace = true
 # Paused time, for alarms tested without waiting for them.
 tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -274,9 +274,9 @@ fn names_keys(w: &str, codezal_home: &Path) -> bool {
     let parts: Vec<&str> = w.trim_end_matches('/').split('/').collect();
     parts.iter().enumerate().skip(1).any(|(i, part)| {
         *part == folder
-            && match &parts[i + 1..] {
-                [] => true,
-                [last] => *last == keys || last.contains(['*', '?', '[']),
+            && match parts.split_at_checked(i + 1).map(|(_, tail)| tail) {
+                Some([]) => true,
+                Some([last]) => *last == keys || last.contains(['*', '?', '[']),
                 _ => false,
             }
     })
@@ -374,11 +374,10 @@ fn place(name: &str, base: &Path, home: Option<&Path>) -> Option<PathBuf> {
 /// Whether a word names a place from the top of the file system rather than from the working folder. On
 /// Windows also `C:\x`, `C:/x`, the drive-relative `C:x` and `\\server\share`, which bash passes on as they are.
 fn from_root(word: &str) -> bool {
-    let b = word.as_bytes();
     word.starts_with('/')
         || cfg!(windows)
             && (word.starts_with('\\')
-                || b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+                || matches!(word.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()))
 }
 
 /// Where a path an `rm` names leads. A pattern may match all of the folder before its first wildcard when the
@@ -415,7 +414,7 @@ fn removal_path(path: &Path) -> Option<PathBuf> {
 fn names_variable(word: &str) -> bool {
     word.as_bytes()
         .windows(2)
-        .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_' || w[1] == b'{'))
+        .any(|w| matches!(w, [b'$', n] if n.is_ascii_alphabetic() || *n == b'_' || *n == b'{'))
 }
 
 /// A path for the user to read: the home folder shown as `~`.

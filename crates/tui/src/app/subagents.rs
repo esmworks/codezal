@@ -17,7 +17,12 @@ pub(super) fn sibling(entries: &[Entry], call: &str, step: isize) -> Option<Stri
         .collect();
     let at = calls.iter().position(|c| *c == call)? as isize;
     let n = calls.len() as isize;
-    (n > 1).then(|| calls[(at + step).rem_euclid(n) as usize].to_string())
+    if n <= 1 {
+        return None;
+    }
+    calls
+        .get((at + step).rem_euclid(n) as usize)
+        .map(|call| (*call).to_string())
 }
 
 pub(super) fn agent_rows(entries: &[Entry]) -> Vec<crate::picker::Row> {
@@ -269,7 +274,13 @@ impl App {
             return;
         }
         v.fetching = false;
-        match r.map(|mut v| serde_json::from_value::<Vec<SessionUpdate>>(v["updates"].take())) {
+        match r.map(|mut v| {
+            serde_json::from_value::<Vec<SessionUpdate>>(
+                v.get_mut("updates")
+                    .map(serde_json::Value::take)
+                    .unwrap_or_default(),
+            )
+        }) {
             Ok(Ok(updates)) => {
                 v.entries = entries_from(updates, &self.cwd);
                 v.note = v.entries.is_empty().then(|| "nothing yet".into());

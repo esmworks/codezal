@@ -1,6 +1,13 @@
 //! What other ACP agents send must read as Codezal's client types, or a front end driving one of them would drop
 //! its updates and refuse its permission questions without a word. The lines come from the recordings under
 //! `fixtures/`, taken from those agents.
+// A test crate: a panic here is a failed test, which is what it should be.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use codezal_protocol::{RequestPermissionRequest, SessionNotification};
 use serde_json::Value;

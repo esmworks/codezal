@@ -110,7 +110,9 @@ impl App {
                 let (address, name) = (typed(Step::Address), typed(Step::Name));
                 let mut params = json!({"name": name, "apiType": api, "baseUrl": address});
                 if !text.is_empty() {
-                    params["apiKey"] = json!(text);
+                    if let Some(map) = params.as_object_mut() {
+                        map.insert("apiKey".to_string(), json!(text));
+                    }
                 }
                 if let Some(top) = self.picker.last_mut() {
                     top.loading = true;
@@ -143,7 +145,9 @@ impl App {
             match r {
                 Ok(v) => self.info(format!(
                     "{} was added",
-                    v["name"].as_str().unwrap_or("the provider")
+                    v.get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("the provider")
                 )),
                 Err(e) => self.error(why(&e)),
             }
@@ -153,15 +157,24 @@ impl App {
         let v = match r {
             Ok(v) => v,
             Err(e) => {
-                let s = &mut self.picker[at];
-                s.loading = false;
-                s.info = None;
-                s.note = Some(why(&e));
+                if let Some(s) = self.picker.get_mut(at) {
+                    s.loading = false;
+                    s.info = None;
+                    s.note = Some(why(&e));
+                }
                 return;
             }
         };
-        let id = v["providerId"].as_str().unwrap_or_default().to_string();
-        let name = v["name"].as_str().unwrap_or(&id).to_string();
+        let id = v
+            .get("providerId")
+            .and_then(|p| p.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let name = v
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or(&id)
+            .to_string();
         // The steps go; the provider's models take their place, over the provider list.
         let first = self
             .picker
@@ -174,9 +187,9 @@ impl App {
         self.list_providers();
         let mut screen = Screen::new(Kind::Model, format!("Models · {name}"));
         screen.provider = Some(id);
-        let wrapped = json!({"providers": [{"name": name, "models": v["models"].clone()}]});
+        let wrapped = json!({"providers": [{"name": name, "models": v.get("models").cloned().unwrap_or_default()}]});
         screen.set_rows(self.model_rows(&wrapped).0);
-        screen.info = Some(match v["warning"].as_str() {
+        screen.info = Some(match v.get("warning").and_then(|w| w.as_str()) {
             Some(w) => w.to_string(),
             None => format!("{name} added · choose a model"),
         });

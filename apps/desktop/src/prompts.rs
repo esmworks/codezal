@@ -88,7 +88,7 @@ pub fn taken(s: &mut Host, session: String, result: Result<Value, String>) {
     }
     let points: Vec<(usize, String)> = result
         .ok()
-        .and_then(|v| v["checkpoints"].as_array().cloned())
+        .and_then(|v| v.get("checkpoints")?.as_array().cloned())
         .unwrap_or_default()
         .iter()
         .filter_map(|c| {
@@ -122,8 +122,10 @@ fn matched(shown: &[(String, String)], points: &[(usize, String)]) -> HashMap<St
     let mut from = 0;
     for (id, text) in shown {
         let text = words(text);
-        if let Some(n) = points[from..].iter().position(|(_, t)| words(t) == text) {
-            places.insert(id.clone(), points[from + n].0);
+        let rest = points.get(from..).unwrap_or_default();
+        if let Some((n, (point, _))) = rest.iter().enumerate().find(|(_, (_, t))| words(t) == text)
+        {
+            places.insert(id.clone(), *point);
             from += n + 1;
         }
     }
@@ -177,8 +179,11 @@ pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
     match result {
         Ok(v) => {
             s.fold.replayed(s.now_ms);
-            let text =
-                crate::handoff::went_back(s, &session, v["text"].as_str().unwrap_or_default());
+            let text = crate::handoff::went_back(
+                s,
+                &session,
+                v.get("text").and_then(Value::as_str).unwrap_or_default(),
+            );
             put_back(s, text);
             changed(s);
             s.ask(Ask::List);
@@ -217,8 +222,12 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
     s.prompts.version += 1;
     let asked = s.prompts.branching.take();
     let opened = result.and_then(|v| {
-        let id = v["sessionId"].as_str().ok_or("no session")?.to_owned();
-        let text = v["text"].as_str().map(str::to_owned);
+        let id = v
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or("no session")?
+            .to_owned();
+        let text = v.get("text").and_then(Value::as_str).map(str::to_owned);
         Ok((
             id,
             text.or_else(|| asked.as_ref().map(|b| b.text.clone()))

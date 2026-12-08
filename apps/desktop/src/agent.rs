@@ -282,22 +282,31 @@ impl Drop for Agent {
 impl Agent {
     /// Starts `exe acp` on a runtime of its own; `wake` is called whenever something lands in the inbox.
     pub fn start(launch: Result<Launch, String>, wake: Waker) -> Agent {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
         let inbox: Inbox = Arc::default();
         let (asks, rx) = mpsc::unbounded_channel();
         let post = Post {
             inbox: inbox.clone(),
             wake,
         };
-        runtime.spawn(run(launch, rx, post));
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => {
+                rt.spawn(run(launch, rx, post));
+                Some(rt)
+            }
+            // Without a runtime the agent cannot run; the window shows it as gone, as for any other failed start.
+            Err(e) => {
+                post.send(Incoming::Gone(format!("no runtime for the agent: {e}")));
+                None
+            }
+        };
         Agent {
             asks,
             inbox,
-            runtime: Some(runtime),
+            runtime,
         }
     }
 
@@ -462,7 +471,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
                 .await
             {
-                Ok(v) => match v["sessionId"].as_str() {
+                Ok(v) => match v.get("sessionId").and_then(Value::as_str) {
                     Some(id) => Incoming::Opened {
                         session: id.to_owned(),
                         cwd,
@@ -478,7 +487,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(method::SESSION_NEW, json!({ "cwd": cwd, "mcpServers": [] }))
                 .await;
             let result = match r {
-                Ok(v) => match v["sessionId"].as_str() {
+                Ok(v) => match v.get("sessionId").and_then(Value::as_str) {
                     Some(id) => Ok((id.to_owned(), v)),
                     None => Err("session/new gave no session id".into()),
                 },
@@ -539,7 +548,12 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
             }
         }
         Ask::List => match client.request(method::SESSION_LIST, json!({})).await {
-            Ok(v) => Incoming::Sessions(v["sessions"].as_array().cloned().unwrap_or_default()),
+            Ok(v) => Incoming::Sessions(
+                v.get("sessions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
             Err(e) => Incoming::Failed(e.message),
         },
         Ask::Prompt {
@@ -725,7 +739,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .await;
             let updates = r
                 .ok()
-                .and_then(|v| serde_json::from_value(v["updates"].clone()).ok())
+                .and_then(|v| serde_json::from_value(v.get("updates")?.clone()).ok())
                 .unwrap_or_default();
             Incoming::History {
                 session,
@@ -745,7 +759,7 @@ fn usage(r: &Result<Value, RpcError>) -> Option<codezal_protocol::Usage> {
 
 fn ended(client: &AcpClient, r: Result<Value, RpcError>) -> Ended {
     match r {
-        Ok(v) if v["stopReason"] == "cancelled" => Ended::Stopped,
+        Ok(v) if v.get("stopReason").is_some_and(|r| r == "cancelled") => Ended::Stopped,
         Ok(_) => Ended::Done,
         Err(e) => Ended::Failed(client.failure_text(&e)),
     }

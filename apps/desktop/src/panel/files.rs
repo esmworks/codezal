@@ -164,12 +164,12 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
 fn read(path: &Path) -> Read {
     match std::fs::read(path) {
         Ok(bytes) => {
-            let head = &bytes[..bytes.len().min(8192)];
+            let head = bytes.get(..8192).unwrap_or(&bytes);
             if head.contains(&0) {
                 return Read::Binary(bytes.len());
             }
             let cut = bytes.len() > MAX_READ;
-            let shown = &bytes[..bytes.len().min(MAX_READ)];
+            let shown = bytes.get(..MAX_READ).unwrap_or(&bytes);
             Read::Text(String::from_utf8_lossy(shown).into_owned(), cut)
         }
         Err(e) => Read::Failed(e.to_string()),

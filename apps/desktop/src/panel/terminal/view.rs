@@ -34,7 +34,11 @@ fn ansi(i: u8, dark: bool) -> Color {
         "#57606a", "#a40e26", "#2da44e", "#bf8700", "#218bff", "#a475f9", "#3192aa", "#8c959f",
     ];
     let table = if dark { DARK } else { LIGHT };
-    rune::color::hex(table[i as usize & 15]).unwrap_or(Color::BLACK)
+    table
+        .get(i as usize & 15)
+        .copied()
+        .and_then(rune::color::hex)
+        .unwrap_or(Color::BLACK)
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
