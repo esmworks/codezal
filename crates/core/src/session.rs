@@ -994,6 +994,15 @@ impl Session {
                         }
                         if reason == StopReason::EndTurn && self.parent.is_none() {
                             if let Some(next) = self.goal_next(eng, client, &text).await {
+                                // Told as it is stored, so a client shows the runs apart as a reopened chat does.
+                                self.notify(
+                                    client,
+                                    SessionUpdate::UserMessageChunk {
+                                        content: ContentBlock::text(next.clone()),
+                                        message_id: None,
+                                        meta: Some(wake::news_meta()),
+                                    },
+                                );
                                 self.push(eng, vec![Item::user_text(next)]).await;
                                 // Each run toward the goal has the steps of a turn of its own.
                                 calls_made = 0;
