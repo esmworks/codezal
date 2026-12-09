@@ -3,9 +3,11 @@
 //! the end of the chat; here it is named with its time, beside what else runs. The card shows only while something
 //! runs.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use codezal_protocol::{SessionUpdate, ToolCallStatus, ToolKind};
+use codezal_protocol::{SessionUpdate, ToolCall, ToolCallStatus, ToolKind};
+use opencode_kit::model::{Message, Part, ToolStatus, Transcript};
 use rune::{El, Icon, Tx, col, icon, row, text};
 use serde_json::Value;
 use session_view::palette::Pal;
@@ -16,78 +18,81 @@ use crate::panel::Tab;
 use crate::panel::background::Open;
 use crate::{icons, words};
 
-/// A command the turn runs and waits on.
-struct Shell {
-    call: String,
-    command: String,
-    /// When it began to run; none while it waits for leave to run.
-    since: Option<Instant>,
+/// What makes a call a command the turn waits on, rather than one it leaves in the background or one a subagent
+/// runs: those two have lines of their own.
+fn waited_on(c: &ToolCall) -> bool {
+    let behind = c
+        .raw_input
+        .as_ref()
+        .and_then(|v| v.get("run_in_background"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let child = c
+        .meta
+        .as_ref()
+        .and_then(|m| m.pointer("/codezal/parentToolCallId"))
+        .is_some();
+    c.kind == Some(ToolKind::Execute) && !behind && !child
 }
 
 #[derive(Default)]
 pub struct Work {
-    session: Option<String>,
-    shells: Vec<Shell>,
+    /// The commands the turn waits on, in every chat, by their call: when each began to run, none while it waits
+    /// for leave. A chat left while one runs and opened again keeps its time.
+    since: HashMap<String, Option<Instant>>,
     /// The clock when the times were last drawn.
     beat: f64,
 }
 
 impl Work {
-    /// Takes in one update of the open session: a command the turn starts, or how one it started stands.
-    pub fn note(&mut self, session: &str, update: &SessionUpdate) {
-        if self.session.as_deref() != Some(session) {
-            *self = Work {
-                session: Some(session.to_owned()),
-                ..Work::default()
-            };
-        }
+    /// Takes in one update of any chat: a command its turn starts, or how one it started stands.
+    pub fn note(&mut self, update: &SessionUpdate) {
         match update {
-            SessionUpdate::ToolCall(c) => {
-                if c.kind != Some(ToolKind::Execute)
-                    || behind(c.raw_input.as_ref())
-                    || c.meta
-                        .as_ref()
-                        .and_then(|m| m.pointer("/codezal/parentToolCallId"))
-                        .is_some()
-                {
-                    return;
-                }
-                self.shells.retain(|x| x.call != c.tool_call_id);
-                self.shells.push(Shell {
-                    call: c.tool_call_id.clone(),
-                    command: c.title.clone(),
-                    since: (c.status == Some(ToolCallStatus::InProgress)).then(Instant::now),
-                });
+            SessionUpdate::ToolCall(c) if waited_on(c) => {
+                let runs = c.status == Some(ToolCallStatus::InProgress);
+                self.since
+                    .insert(c.tool_call_id.clone(), runs.then(Instant::now));
             }
-            SessionUpdate::ToolCallUpdate(u) => {
-                if matches!(
-                    u.status,
-                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-                ) {
-                    self.shells.retain(|x| x.call != u.tool_call_id);
-                    return;
+            SessionUpdate::ToolCallUpdate(u) => match u.status {
+                Some(ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                    self.since.remove(&u.tool_call_id);
                 }
-                let Some(sh) = self.shells.iter_mut().find(|x| x.call == u.tool_call_id) else {
-                    return;
-                };
-                if u.status == Some(ToolCallStatus::InProgress) && sh.since.is_none() {
-                    sh.since = Some(Instant::now());
+                Some(ToolCallStatus::InProgress) => {
+                    if let Some(t @ None) = self.since.get_mut(&u.tool_call_id) {
+                        *t = Some(Instant::now());
+                    }
                 }
-                if let Some(t) = u.title.as_ref().filter(|t| !t.is_empty()) {
-                    sh.command = t.clone();
-                }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
-}
 
-/// Whether a `bash` call asks to run in the background: it is listed as a job once it starts.
-fn behind(input: Option<&Value>) -> bool {
-    input
-        .and_then(|v| v.get("run_in_background"))
-        .and_then(Value::as_bool)
-        == Some(true)
+    /// The commands of the open chat's turn that run now, as its transcript has them: the call, the command and
+    /// when it began.
+    fn shells<'a>(
+        &'a self,
+        t: &'a Transcript,
+    ) -> impl Iterator<Item = (&'a str, &'a str, Instant)> {
+        let replies = t.messages.iter().rev().filter_map(|m| match m {
+            Message::Assistant(a) => Some(a),
+            _ => None,
+        });
+        replies.take(4).flat_map(move |a| {
+            a.parts.iter().filter_map(move |p| match p {
+                Part::Tool {
+                    id,
+                    title,
+                    status: ToolStatus::Running,
+                    ..
+                } => {
+                    let since = (*self.since.get(id)?)?;
+                    Some((id.as_str(), title.as_str(), since))
+                }
+                _ => None,
+            })
+        })
+    }
 }
 
 /// One line of the card.
@@ -102,18 +107,16 @@ struct Line {
 
 fn lines(s: &Host) -> Vec<Line> {
     let mut out = Vec::new();
-    if s.live && s.cards.work.session == s.session {
-        for sh in &s.cards.work.shells {
-            if let Some(since) = sh.since {
-                out.push(Line {
-                    key: format!("work-shell-{}", sh.call),
-                    glyph: &icons::TERMINAL,
-                    said: sh.command.clone(),
-                    mono: true,
-                    meta: words::duration(since.elapsed().as_secs_f64()),
-                    open: None,
-                });
-            }
+    if s.live {
+        for (call, command, since) in s.cards.work.shells(&s.fold.transcript) {
+            out.push(Line {
+                key: format!("work-shell-{call}"),
+                glyph: &icons::TERMINAL,
+                said: command.to_owned(),
+                mono: true,
+                meta: words::duration(since.elapsed().as_secs_f64()),
+                open: None,
+            });
         }
     }
     let b = &s.panel.background;
@@ -147,28 +150,31 @@ fn lines(s: &Host) -> Vec<Line> {
     out
 }
 
-/// Forgets the commands of a turn that ended, and keeps the times moving while something runs. True when the
+/// Forgets the commands once no turn runs, and keeps the times moving while something runs. True when the
 /// card is to be drawn again.
 pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
-    if !s.live || s.cards.work.session != s.session {
-        s.cards.work.shells.clear();
+    // A turn stopped or failed leaves its commands without an end of their own; once no chat runs, none runs.
+    if !s.live && !crate::away::any(s) {
+        s.cards.work.since.clear();
     }
     // The card stands only beside a chat with the side panel closed; elsewhere there are no times to move.
     if s.panel.open || s.on_home() {
         return false;
     }
-    let runs = s.cards.work.shells.iter().any(|x| x.since.is_some())
+    let runs = (s.live && s.cards.work.shells(&s.fold.transcript).next().is_some())
         || s.panel.background.jobs.iter().any(|j| j.ended.is_none());
     if !runs {
         return false;
     }
-    tx.wake_after(Duration::from_secs(1));
     let w = &mut s.cards.work;
-    if s.clock - w.beat >= 1.0 {
+    let due = s.clock - w.beat >= 1.0;
+    if due {
         w.beat = s.clock;
-        return true;
     }
-    false
+    // Wake when the next second is up, not a second from any frame, so no second is skipped.
+    let left = (w.beat + 1.0 - s.clock).max(0.05);
+    tx.wake_after(Duration::from_secs_f64(left));
+    due
 }
 
 pub fn view(s: &Host, p: &Pal) -> Option<El> {
@@ -244,7 +250,7 @@ fn line(p: &Pal, l: Line) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codezal_protocol::{ToolCall, ToolCallUpdate};
+    use codezal_protocol::ToolCallUpdate;
     use serde_json::json;
 
     fn call(id: &str, input: Value, meta: Option<Value>) -> SessionUpdate {
@@ -270,51 +276,60 @@ mod tests {
     }
 
     fn running(w: &Work) -> Vec<&str> {
-        w.shells
+        w.since
             .iter()
-            .filter(|x| x.since.is_some())
-            .map(|x| x.call.as_str())
+            .filter(|x| x.1.is_some())
+            .map(|x| x.0.as_str())
             .collect()
     }
 
     #[test]
     fn a_command_counts_from_when_it_runs_until_it_ends() {
         let mut w = Work::default();
-        w.note("s", &call("a", json!({"command": "cargo test"}), None));
+        w.note(&call("a", json!({"command": "cargo test"}), None));
         assert!(running(&w).is_empty(), "waiting for leave is not running");
-        w.note("s", &status("a", ToolCallStatus::InProgress));
+        w.note(&status("a", ToolCallStatus::InProgress));
         assert_eq!(running(&w), ["a"]);
-        w.note("s", &status("a", ToolCallStatus::Completed));
-        assert!(w.shells.is_empty());
+        w.note(&status("a", ToolCallStatus::Completed));
+        assert!(w.since.is_empty());
     }
 
     #[test]
     fn background_and_subagent_commands_are_left_to_their_own_lines() {
         let mut w = Work::default();
-        w.note(
-            "s",
-            &call(
-                "bg",
-                json!({"command": "x", "run_in_background": true}),
-                None,
-            ),
-        );
-        w.note(
-            "s",
-            &call(
-                "child",
-                json!({"command": "x"}),
-                Some(json!({"codezal": {"parentToolCallId": "sub1"}})),
-            ),
-        );
-        assert!(w.shells.is_empty());
+        w.note(&call(
+            "bg",
+            json!({"command": "x", "run_in_background": true}),
+            None,
+        ));
+        w.note(&call(
+            "child",
+            json!({"command": "x"}),
+            Some(json!({"codezal": {"parentToolCallId": "sub1"}})),
+        ));
+        assert!(w.since.is_empty());
     }
 
     #[test]
-    fn another_session_starts_afresh() {
+    fn a_running_command_is_read_from_the_open_chat() {
+        let mut fold = crate::fold::Fold::new("s");
+        fold.user("run the tests", 0);
         let mut w = Work::default();
-        w.note("s", &call("a", json!({"command": "x"}), None));
-        w.note("t", &status("a", ToolCallStatus::InProgress));
-        assert!(w.shells.is_empty());
+        for u in [
+            call("a", json!({"command": "cargo test"}), None),
+            status("a", ToolCallStatus::InProgress),
+        ] {
+            fold.apply(&u, 1);
+            w.note(&u);
+        }
+        let shells: Vec<_> = w
+            .shells(&fold.transcript)
+            .map(|(id, cmd, _)| (id, cmd))
+            .collect();
+        assert_eq!(shells, [("a", "cargo test")]);
+        let done = status("a", ToolCallStatus::Completed);
+        fold.apply(&done, 2);
+        w.note(&done);
+        assert_eq!(w.shells(&fold.transcript).count(), 0);
     }
 }

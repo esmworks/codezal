@@ -664,6 +664,8 @@ impl Host {
                 {
                     crate::suggest::announced(self, &n.session_id, available_commands);
                 }
+                // Every chat's, so one left while a command runs keeps its time when it is opened again.
+                self.cards.work.note(&n.update);
                 if crate::away::update(self, &n) {
                     return;
                 }
@@ -676,7 +678,6 @@ impl Host {
                         crate::prompts::moved(self);
                     }
                     self.panel.background.note(&n.session_id, &n.update);
-                    self.cards.work.note(&n.session_id, &n.update);
                     // A new chat is kept, and listed, from its first message on, which the list asked for when
                     // it opened may have come too early to hold; its turn's news says it is there by now.
                     let listed = self

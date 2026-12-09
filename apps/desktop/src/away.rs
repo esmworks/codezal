@@ -31,6 +31,11 @@ pub fn running(s: &Host, session: &str) -> bool {
     s.away.chats.contains_key(session)
 }
 
+/// Whether a chat left still runs its turn.
+pub fn any(s: &Host) -> bool {
+    !s.away.chats.is_empty()
+}
+
 /// The agents a chat left still runs a turn on, which stay running for it.
 pub fn busy(s: &Host) -> HashSet<String> {
     s.away
