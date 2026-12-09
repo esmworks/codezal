@@ -3,7 +3,7 @@
 //! seconds while it shows; the subagents are known from the session's own updates.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use codezal_protocol::{Alarm, ContentBlock, Job, JobsResult, SessionUpdate, ToolCallStatus};
 use rune::{El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
@@ -61,6 +61,8 @@ pub struct Background {
     /// The session the lists belong to.
     session: Option<String>,
     pub jobs: Vec<Job>,
+    /// When the agent last listed the commands, which is when their times were counted.
+    pub listed: Option<Instant>,
     pub alarm: Option<Alarm>,
     pub subs: Vec<Sub>,
     pub open: Option<Open>,
@@ -150,6 +152,7 @@ impl Background {
         match r {
             Ok(r) => {
                 self.jobs = r.jobs;
+                self.listed = Some(Instant::now());
                 self.alarm = r.alarm;
                 self.error = None;
             }

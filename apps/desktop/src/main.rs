@@ -213,7 +213,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | update::tick(s);
     choices::tick(s);
     prompts::tick(s);
-    cards::tick(s);
+    let changed = cards::tick(s, tx) | changed;
     if changed {
         tx.instant();
     }

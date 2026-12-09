@@ -676,6 +676,7 @@ impl Host {
                         crate::prompts::moved(self);
                     }
                     self.panel.background.note(&n.session_id, &n.update);
+                    self.cards.work.note(&n.session_id, &n.update);
                     // A new chat is kept, and listed, from its first message on, which the list asked for when
                     // it opened may have come too early to hold; its turn's news says it is there by now.
                     let listed = self

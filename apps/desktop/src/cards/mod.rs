@@ -5,6 +5,7 @@
 mod env;
 mod plans;
 pub mod quota;
+pub mod work;
 
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::Pal;
@@ -22,7 +23,9 @@ const ROOM: f32 = 980.0;
 pub struct State {
     env_shut: bool,
     quota_shut: bool,
+    work_shut: bool,
     pub quota: quota::Quota,
+    pub work: work::Work,
 }
 
 /// Whether the cards stand beside the chat, given the width the chat area has.
@@ -30,14 +33,16 @@ pub fn shown(s: &Host, room: f32) -> bool {
     !s.panel.open && room >= ROOM && !s.cwd.is_empty()
 }
 
-/// Looks at the folder of a chat that was just opened, so its card is not empty until the agent's first turn.
-pub fn tick(s: &mut Host) {
+/// Looks at the folder of a chat that was just opened, so its card is not empty until the agent's first turn, and
+/// keeps the running times moving. True when the cards are to be drawn again.
+pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if !s.on_home() && !s.cwd.is_empty() && s.panel.changes.cwd.as_deref() != Some(s.cwd.as_str()) {
         let wake = s.waker.clone();
         let cwd = s.cwd.clone();
         s.panel.changes.refresh(&cwd, wake.as_ref());
     }
     quota::tick(s);
+    work::tick(s, tx)
 }
 
 pub fn column(s: &Host, p: &Pal) -> El {
@@ -49,6 +54,7 @@ pub fn column(s: &Host, p: &Pal) -> El {
         .pr(18.0)
         .gap(10.0)
         .child(env::view(s, p))
+        .children(work::view(s, p))
         .children(quota::view(s, p))
 }
 
