@@ -558,6 +558,25 @@ mod tests {
     }
 
     #[test]
+    fn a_model_gets_pdfs_where_its_list_says_it_reads_them() {
+        use crate::pictures::Takes;
+        let dir = tempfile::tempdir().unwrap();
+        let go = r#""provider":{"id":"opencode-go","apiType":"openai","baseUrl":"https://opencode.ai/inference/go/openai/v1"}"#;
+        let keys = [("opencode-go", "k")];
+        let plain = engine(dir.path(), &format!("{{{go}}}"), &keys);
+        let pdfs = |e: &Engine, m: &str| Takes::of(e, Some(m)).pdfs;
+        // From the list codezal comes with: OpenCode Go serves models that read PDFs and models that do not.
+        assert!(pdfs(&plain, "opencode-go::glm-5.4"));
+        assert!(!pdfs(&plain, "opencode-go::kimi-k3.1-pro"));
+        // A model no list has: only an API's own endpoint is sent them, and this is not one.
+        assert!(!pdfs(&plain, "opencode-go::not-a-model"));
+        let on = engine(dir.path(), &format!(r#"{{{go},"pdfInput":true}}"#), &keys);
+        assert!(pdfs(&on, "opencode-go::kimi-k3.1-pro"));
+        let off = engine(dir.path(), &format!(r#"{{{go},"pdfInput":false}}"#), &keys);
+        assert!(!pdfs(&off, "opencode-go::glm-5.4"));
+    }
+
+    #[test]
     fn each_model_has_its_own_context_window_unless_the_config_says_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         let provider = r#""provider":{"id":"openai","apiType":"openai","baseUrl":"http://o"}"#;

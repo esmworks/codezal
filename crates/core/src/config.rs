@@ -47,9 +47,10 @@ pub struct Config {
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
     /// every later request fail.
     pub image_input: bool,
-    /// Where the model reads PDFs whole, pages and all. Unset, only on Anthropic's and OpenAI's own endpoints,
-    /// which take them; `true` also on other services, which may refuse them; `false` nowhere. Elsewhere a PDF
-    /// goes to the model as a note that it is not shown.
+    /// Whether models read PDFs whole, pages and all. Unset, each model that the model lists (models.dev's) say
+    /// reads PDFs does, and a model no list has only on Anthropic's and OpenAI's own endpoints; `true` every
+    /// model, which a model that cannot refuses; `false` none. A model that does not gets a note that the PDF is
+    /// not shown.
     pub pdf_input: Option<bool>,
     /// Where the model gets `web_search`, which has the provider search the web itself. Unset, only on
     /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking

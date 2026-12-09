@@ -1,4 +1,5 @@
-//! What models cost, to tell what a session has cost, and how much context each takes, to compact in time.
+//! What models cost, to tell what a session has cost, how much context each takes, to compact in time, and what
+//! each reads besides text, to send it only what it reads.
 //!
 //! Prices come with codezal ([`EMBEDDED`], made from models.dev's list when the release was cut), so a session's
 //! cost is known without asking anything over the network. `codezal prices update` fetches the list anew into
@@ -97,6 +98,9 @@ pub struct PriceFile {
     /// Context windows in tokens, by provider, then by model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub windows: BTreeMap<String, BTreeMap<String, u64>>,
+    /// What each model reads (`text`, `image`, `pdf`, …), as models.dev lists it, by provider, then by model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 impl PriceFile {
@@ -113,6 +117,7 @@ impl PriceFile {
         let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
         let mut out = BTreeMap::new();
         let mut windows = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
         for &(id, base_url) in providers {
             let entry = api
                 .as_object()
@@ -148,12 +153,28 @@ impl PriceFile {
             if !sizes.is_empty() {
                 windows.insert(id.to_string(), sizes);
             }
+            let reads: BTreeMap<String, Vec<String>> = models
+                .iter()
+                .filter_map(|(model, m)| {
+                    let kinds = m.pointer("/modalities/input")?.as_array()?;
+                    let kinds = kinds
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    Some((model.clone(), kinds))
+                })
+                .collect();
+            if !reads.is_empty() {
+                inputs.insert(id.to_string(), reads);
+            }
         }
         PriceFile {
             source: source.into(),
             fetched: fetched.into(),
             providers: out,
             windows,
+            inputs,
         }
     }
 
@@ -276,6 +297,19 @@ impl Prices {
             .iter()
             .find_map(|l| KNOWN.iter().find_map(|k| l.windows.get(k.id)?.get(model)))
             .copied()
+    }
+
+    /// Whether `model` at provider `provider` reads PDFs, when a list says what it reads; found as
+    /// [`Prices::find`] finds a price.
+    pub fn reads_pdf(&self, provider: Option<&str>, model: &str) -> Option<bool> {
+        let kinds = provider
+            .and_then(|p| self.lists.iter().find_map(|l| l.inputs.get(p)?.get(model)))
+            .or_else(|| {
+                self.lists
+                    .iter()
+                    .find_map(|l| KNOWN.iter().find_map(|k| l.inputs.get(k.id)?.get(model)))
+            })?;
+        Some(kinds.iter().any(|k| k == "pdf"))
     }
 
     /// What a call of `model` at `provider` cost, when its price is known.
@@ -448,6 +482,29 @@ mod tests {
         assert_eq!(p.window(Some("my-proxy"), "free"), Some(128_000));
         assert_eq!(p.window(None, "priced"), Some(1_000_000));
         assert_eq!(p.window(Some("anthropic"), "unknown"), None);
+    }
+
+    #[test]
+    fn what_a_model_reads_is_kept_and_found_like_prices() {
+        let api = json!({"opencode-go": {"api": "https://go.example/v1", "models": {
+            "reads-pdf": {"modalities": {"input": ["text", "image", "pdf"], "output": ["text"]}},
+            "text-only": {"modalities": {"input": ["text"], "output": ["text"]}},
+            "unlisted": {"limit": {"context": 1000}}
+        }}});
+        let f = PriceFile::from_models_dev(
+            &api,
+            &[("opencode-go", "https://go.example/v1")],
+            "test",
+            "2026-12-09",
+        );
+        assert_eq!(f.inputs["opencode-go"].len(), 2);
+        // A list fetched before inputs were kept has none; the next list is asked.
+        let p = Prices::new(BTreeMap::new(), vec![PriceFile::default(), f]);
+        assert_eq!(p.reads_pdf(Some("opencode-go"), "reads-pdf"), Some(true));
+        assert_eq!(p.reads_pdf(Some("opencode-go"), "text-only"), Some(false));
+        assert_eq!(p.reads_pdf(Some("opencode-go"), "unlisted"), None);
+        // A provider no list has takes what a known provider lists the model with.
+        assert_eq!(p.reads_pdf(Some("my-proxy"), "reads-pdf"), Some(true));
     }
 
     #[test]

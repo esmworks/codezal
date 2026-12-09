@@ -27,23 +27,34 @@ pub struct Takes {
 }
 
 impl Takes {
-    /// What the model `session_model` resolves to takes, by the config. A model that cannot be resolved is taken
-    /// to read PDFs only if the config says so; its request fails on its own anyway.
+    /// What the model `session_model` resolves to takes. A model that cannot be resolved is taken to read PDFs
+    /// only if the config says so; its request fails on its own anyway.
     pub fn of(eng: &crate::Engine, session_model: Option<&str>) -> Takes {
+        let provider_id = eng.provider_id(session_model);
         Takes {
             images: eng.config.image_input,
             pdfs: match eng.resolve(session_model) {
-                Ok((provider, _)) => pdf_input(eng.config.pdf_input, provider.as_ref()),
+                Ok((provider, model)) => {
+                    pdf_input(eng, provider_id.as_deref(), &model, provider.as_ref())
+                }
                 Err(_) => eng.config.pdf_input == Some(true),
             },
         }
     }
 }
 
-/// Whether a provider is sent PDFs: as the config's `pdfInput` says, or, unset, where its endpoint is known to
-/// take them.
-pub fn pdf_input(choice: Option<bool>, provider: &dyn codezal_providers::Provider) -> bool {
-    choice.unwrap_or_else(|| provider.takes_pdf())
+/// Whether `model` at provider `provider_id` is sent PDFs: as the config's `pdfInput` says; unset, as the model
+/// lists say it reads; for a model no list has, where the endpoint is known to take them (the API's own).
+pub fn pdf_input(
+    eng: &crate::Engine,
+    provider_id: Option<&str>,
+    model: &str,
+    provider: &dyn codezal_providers::Provider,
+) -> bool {
+    eng.config
+        .pdf_input
+        .or_else(|| eng.prices.reads_pdf(provider_id, model))
+        .unwrap_or_else(|| provider.takes_pdf())
 }
 
 /// A message's blocks as history parts, its pictures checked and made small enough to send, its PDFs checked.

@@ -825,7 +825,7 @@ impl Session {
             let mut items = self.state.lock().await.items.clone();
             codezal_providers::documents::fit_documents(
                 &mut items,
-                crate::pictures::pdf_input(eng.config.pdf_input, provider.as_ref()),
+                crate::pictures::pdf_input(eng, provider_id.as_deref(), &model, provider.as_ref()),
             );
             let req = ModelRequest {
                 model: model.clone(),
