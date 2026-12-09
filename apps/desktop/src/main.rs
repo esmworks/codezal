@@ -58,7 +58,7 @@ mod words;
 use std::time::Duration;
 
 use chrono::Timelike;
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, MenuItem, Tx, Waker, col, el, row};
+use rune::{App, AppSpec, Cx, El, Key, KeyEvent, MenuItem, Tx, Waker, col, el, row, text};
 use session_view::TimelineHost;
 use session_view::composer::dock as composer_dock;
 use session_view::palette::{Pal, pal};
@@ -220,6 +220,25 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     changed | session_view::poll(s, now, tx)
 }
 
+/// Over the whole window while a folder is dragged over it: where it goes once let go.
+fn drop_hint(p: &Pal) -> El {
+    el().key("drop-hint")
+        .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
+        .radius(12.0)
+        .border(2.0, p.ring)
+        .fill(p.scrim)
+        .center()
+        .child(
+            text(words::drop_folder().to_owned())
+                .font(settings::view::style(15.0, 500.0))
+                .color(p.text)
+                .px(16.0)
+                .py(10.0)
+                .radius(10.0)
+                .fill(p.layer2),
+        )
+}
+
 fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     theme::register();
@@ -267,7 +286,19 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         };
         window = window.child(panel::view(s, p, width));
     }
+    if s.sidebar.dropping {
+        window = window.child(drop_hint(p));
+    }
     window
+        // A folder dragged in from the file manager becomes a project; a drag of files alone is refused.
+        .on_drop_files(|s: &mut Host, paths, tx: &mut Tx| sidebar::dropped(s, paths, tx))
+        .accepts_drag(|_: &Host, paths| sidebar::has_folder(paths))
+        .on_drop_hover(|s: &mut Host, over, tx: &mut Tx| {
+            if s.sidebar.dropping != over {
+                s.sidebar.dropping = over;
+                tx.instant();
+            }
+        })
         // A paste while a terminal has the keyboard goes to its shell.
         .on_paste(|s: &mut Host, text: &str, tx: &mut Tx| {
             if !s.settings.open

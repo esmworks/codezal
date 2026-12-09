@@ -59,6 +59,8 @@ pub struct Sidebar {
     pub drag: Option<(usize, usize)>,
     /// Each group's top and height as last laid out, by folder, for the drag.
     pub boxes: Vec<(String, f32, f32)>,
+    /// A drag from the file manager carrying a folder is over the window.
+    pub dropping: bool,
 }
 
 impl Sidebar {
@@ -78,6 +80,7 @@ impl Sidebar {
             anchor: None,
             drag: None,
             boxes: Vec::new(),
+            dropping: false,
         }
     }
 
@@ -192,14 +195,44 @@ pub fn pick_folder(tx: &mut Tx) {
         FileDialogOptions::new(),
         |s: &mut Host, picked, tx: &mut Tx| {
             if let Ok(Some(dir)) = picked {
-                let dir = dir.display().to_string();
-                s.sidebar.saved.add_folder(&dir);
-                s.sidebar.saved.set_closed(&dir, false);
+                add_folder(s, &dir.display().to_string());
                 s.sidebar.save();
-                new_chat_in(s, &dir, tx);
+                new_chat_in(s, &dir.display().to_string(), tx);
             }
         },
     );
+}
+
+/// Whether a drag from the file manager carries a folder to add as a project.
+pub fn has_folder(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| p.is_dir())
+}
+
+/// Folders dropped on the window become projects, as one picked with ⌘O does; the first opens a new chat. Files
+/// among them are left alone.
+pub fn dropped(s: &mut Host, paths: &[PathBuf], tx: &mut Tx) {
+    s.sidebar.dropping = false;
+    let dirs: Vec<String> = paths
+        .iter()
+        .filter(|p| p.is_dir())
+        .map(|p| p.display().to_string())
+        .collect();
+    let Some(first) = dirs.first().cloned() else {
+        tx.instant();
+        return;
+    };
+    // Each lands at the top, so the last added is the first dropped and the list keeps the drag's order.
+    for dir in dirs.iter().rev() {
+        add_folder(s, dir);
+    }
+    s.sidebar.save();
+    new_chat_in(s, &first, tx);
+    tx.instant();
+}
+
+fn add_folder(s: &mut Host, dir: &str) {
+    s.sidebar.saved.add_folder(dir);
+    s.sidebar.saved.set_closed(dir, false);
 }
 
 /// The sidebar's side of a new list of chats: take the archive marks the agent lists, hand it the ones kept here

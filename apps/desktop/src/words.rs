@@ -17,6 +17,10 @@ pub fn add_project() -> &'static str {
     pick("Proje ekle", "Add project")
 }
 
+pub fn drop_folder() -> &'static str {
+    pick("Proje olarak eklemek için bırak", "Drop to add as a project")
+}
+
 pub fn show_more(n: usize) -> String {
     if tr() {
         format!("{n} sohbet daha göster")
