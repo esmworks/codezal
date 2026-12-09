@@ -379,8 +379,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   their output.
   Long command output keeps its end, where errors and results are, and the whole output is saved to a temporary
   file readable only by you, whose path the model is given. `"imageInput": false` in the config turns pictures off
-  for models that cannot take them. `read` also gives the model a PDF whole, pages and all, up to 10 MB, as does
-  a PDF attached to a message. That happens on Anthropic's and OpenAI's own APIs; other services speaking their
+  for models that cannot take them. `read` also gives the model a PDF whole, pages and all, up to 10 MB and 100
+  pages, as does a PDF attached to a message; a request carries the newest PDFs that fit in 100 pages. That happens on Anthropic's and OpenAI's own APIs; other services speaking their
   formats get PDFs only with `"pdfInput": true`, and `"pdfInput": false` turns them off everywhere. A model that
   takes none is told the PDF is not shown, even one switched to after the PDF was read.
 - **Prompt caching.** Anthropic requests mark the system prompt and the end of the conversation for the cache, as
