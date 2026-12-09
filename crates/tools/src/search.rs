@@ -576,6 +576,7 @@ mod tests {
             reaper: None,
             env: Vec::new(),
             image_input: false,
+            pdf_input: false,
             jobs: Default::default(),
             model: None,
         }

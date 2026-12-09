@@ -15,15 +15,32 @@ pub struct ResponsesProvider {
     pub(crate) http: reqwest::Client,
 }
 
+/// A picture or document as an input part; `None` for text.
+fn media_part(p: &Part) -> Option<Value> {
+    match p {
+        Part::Image { mime_type, data } => {
+            Some(json!({"type": "input_image", "image_url": crate::data_url(mime_type, data)}))
+        }
+        Part::Document {
+            mime_type,
+            data,
+            name,
+        } => Some(
+            json!({"type": "input_file", "filename": name, "file_data": crate::data_url(mime_type, data)}),
+        ),
+        Part::Text { .. } => None,
+    }
+}
+
 pub fn input(req: &ModelRequest) -> Vec<Value> {
     req.items
         .iter()
         .filter_map(|item| match item {
             Item::User { content, .. } => Some(json!({
                 "role": "user",
-                "content": content.iter().map(|p| match p {
-                    Part::Text { text } => json!({"type": "input_text", "text": text}),
-                    Part::Image { mime_type, data } => json!({"type": "input_image", "image_url": format!("data:{mime_type};base64,{data}")}),
+                "content": content.iter().filter_map(|p| match p {
+                    Part::Text { text } => Some(json!({"type": "input_text", "text": text})),
+                    _ => media_part(p),
                 }).collect::<Vec<_>>(),
             })),
             Item::Assistant { text } if text.is_empty() => None,
@@ -31,18 +48,24 @@ pub fn input(req: &ModelRequest) -> Vec<Value> {
                 "type": "message", "role": "assistant",
                 "content": [{"type": "output_text", "text": text}],
             })),
-            Item::ToolCall { call_id, name, arguments } => Some(json!({
+            Item::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => Some(json!({
                 "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments,
             })),
-            Item::ToolResult { call_id, output, images, .. } => {
+            Item::ToolResult {
+                call_id,
+                output,
+                images,
+                ..
+            } => {
                 let output = if images.is_empty() {
                     json!(output)
                 } else {
                     let mut parts = vec![json!({"type": "input_text", "text": output})];
-                    parts.extend(images.iter().filter_map(|p| match p {
-                        Part::Image { mime_type, data } => Some(json!({"type": "input_image", "image_url": format!("data:{mime_type};base64,{data}")})),
-                        Part::Text { .. } => None,
-                    }));
+                    parts.extend(images.iter().filter_map(media_part));
                     Value::Array(parts)
                 };
                 Some(json!({"type": "function_call_output", "call_id": call_id, "output": output}))
@@ -303,6 +326,10 @@ impl Provider for ResponsesProvider {
         crate::search_support(crate::is_openai(&self.cfg.base_url))
     }
 
+    fn takes_pdf(&self) -> bool {
+        crate::is_openai(&self.cfg.base_url)
+    }
+
     async fn search_web(
         &self,
         model: &str,
@@ -493,6 +520,54 @@ mod tests {
         assert_eq!(out[0]["type"], "input_text");
         assert_eq!(out[1]["type"], "input_image");
         assert_eq!(out[1]["image_url"], "data:image/png;base64,iVBO");
+    }
+
+    fn pdf_request() -> ModelRequest {
+        let pdf = || Part::Document {
+            mime_type: "application/pdf".into(),
+            data: "JVBE".into(),
+            name: "spec.pdf".into(),
+        };
+        ModelRequest {
+            model: "m".into(),
+            system: "s".into(),
+            items: vec![
+                Item::User {
+                    content: vec![
+                        Part::Text {
+                            text: "read".into(),
+                        },
+                        pdf(),
+                    ],
+                    checkpoint: None,
+                },
+                Item::ToolCall {
+                    call_id: "t1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+                Item::ToolResult {
+                    call_id: "t1".into(),
+                    output: "Read PDF file spec.pdf".into(),
+                    is_error: false,
+                    images: vec![pdf()],
+                },
+            ],
+            tools: vec![],
+            max_tokens: 10,
+            cache_key: None,
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn pdfs_go_as_input_files_in_messages_and_call_outputs() {
+        let i = input(&pdf_request());
+        let file = &i[0]["content"][1];
+        assert_eq!(file["type"], "input_file");
+        assert_eq!(file["filename"], "spec.pdf");
+        assert_eq!(file["file_data"], "data:application/pdf;base64,JVBE");
+        assert_eq!(i[2]["output"][1]["type"], "input_file");
     }
 
     #[test]

@@ -6,8 +6,32 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part {
-    Text { text: String },
-    Image { mime_type: String, data: String },
+    Text {
+        text: String,
+    },
+    Image {
+        mime_type: String,
+        data: String,
+    },
+    /// A document the model reads as it is, pages and all: a PDF. `name` is the file's name, which OpenAI's
+    /// APIs require with the data.
+    Document {
+        mime_type: String,
+        data: String,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+impl Part {
+    /// The note a document is sent as to a model that takes none.
+    pub fn document_note(name: &str) -> Part {
+        Part::Text {
+            text: format!(
+                "[The PDF {name} is not shown: this model is not set up to read PDFs (pdfInput in the config).]"
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,7 +58,8 @@ pub enum Item {
         output: String,
         #[serde(default)]
         is_error: bool,
-        /// Images the tool returned (a picture it read), given to the model with the text.
+        /// Pictures and documents the tool returned (a picture or PDF it read), given to the model with the
+        /// text. The name stays `images`, as stored sessions have it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Part>,
     },
@@ -171,13 +196,43 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
     closed
 }
 
-/// Plain text of a user item, images left out.
+/// Replaces every document in `items` with a note saying it is not shown, for a model that takes none. A PDF
+/// read while another model was in use stays in the history, and sent as it is it would make every request
+/// fail.
+pub fn documents_as_notes(items: &mut [Item]) {
+    let swap = |parts: &mut Vec<Part>| {
+        for p in parts.iter_mut() {
+            if let Part::Document { name, .. } = p {
+                *p = Part::document_note(name);
+            }
+        }
+    };
+    for item in items {
+        match item {
+            Item::User { content, .. } => swap(content),
+            Item::ToolResult { output, images, .. } => {
+                for p in images.iter() {
+                    if let Part::Document { name, .. } = p {
+                        if let Part::Text { text } = Part::document_note(name) {
+                            output.push('\n');
+                            output.push_str(&text);
+                        }
+                    }
+                }
+                images.retain(|p| !matches!(p, Part::Document { .. }));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Plain text of a user item, pictures and documents left out.
 pub fn parts_text(parts: &[Part]) -> String {
     parts
         .iter()
         .filter_map(|p| match p {
             Part::Text { text } => Some(text.as_str()),
-            Part::Image { .. } => None,
+            Part::Image { .. } | Part::Document { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -186,6 +241,51 @@ pub fn parts_text(parts: &[Part]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pdf(name: &str) -> Part {
+        Part::Document {
+            mime_type: "application/pdf".into(),
+            data: "JVBERi0=".into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn documents_become_notes_for_a_model_that_takes_none() {
+        let mut items = vec![
+            Item::User {
+                content: vec![
+                    Part::Text {
+                        text: "read it".into(),
+                    },
+                    pdf("spec.pdf"),
+                ],
+                checkpoint: None,
+            },
+            Item::ToolResult {
+                call_id: "c".into(),
+                output: "Read PDF file a.pdf".into(),
+                is_error: false,
+                images: vec![pdf("a.pdf")],
+            },
+        ];
+        documents_as_notes(&mut items);
+        let Item::User { content, .. } = &items[0] else {
+            panic!()
+        };
+        assert!(matches!(&content[1], Part::Text { text } if text.contains("spec.pdf")));
+        let Item::ToolResult { output, images, .. } = &items[1] else {
+            panic!()
+        };
+        assert!(images.is_empty() && output.contains("a.pdf is not shown"));
+    }
+
+    #[test]
+    fn a_document_keeps_its_name_through_storage() {
+        let back: Part =
+            serde_json::from_str(&serde_json::to_string(&pdf("x.pdf")).unwrap()).unwrap();
+        assert_eq!(back, pdf("x.pdf"));
+    }
 
     #[test]
     fn a_summary_lists_its_files_and_reads_from_files_without_them() {

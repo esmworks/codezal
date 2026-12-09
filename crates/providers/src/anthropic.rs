@@ -19,10 +19,16 @@ pub struct AnthropicProvider {
     pub(crate) http: reqwest::Client,
 }
 
-fn image_block(p: &Part) -> Option<Value> {
+/// A picture or document as the API's block; `None` for text.
+fn media_block(p: &Part) -> Option<Value> {
     match p {
         Part::Image { mime_type, data } => Some(
             json!({"type": "image", "source": {"type": "base64", "media_type": mime_type, "data": data}}),
+        ),
+        Part::Document {
+            mime_type, data, ..
+        } => Some(
+            json!({"type": "document", "source": {"type": "base64", "media_type": mime_type, "data": data}}),
         ),
         Part::Text { .. } => None,
     }
@@ -50,10 +56,11 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                 for p in content {
                     match p {
                         Part::Text { text } => push("user", json!({"type": "text", "text": text})),
-                        Part::Image { mime_type, data } => push(
-                            "user",
-                            json!({"type": "image", "source": {"type": "base64", "media_type": mime_type, "data": data}}),
-                        ),
+                        _ => {
+                            if let Some(block) = media_block(p) {
+                                push("user", block);
+                            }
+                        }
                     }
                 }
             }
@@ -105,7 +112,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
                         .then(|| json!({"type": "text", "text": output}))
                         .into_iter()
                         .collect();
-                    blocks.extend(images.iter().filter_map(image_block));
+                    blocks.extend(images.iter().filter_map(media_block));
                     Value::Array(blocks)
                 };
                 push(
@@ -520,6 +527,10 @@ impl Provider for AnthropicProvider {
         crate::search_support(crate::is_anthropic(&self.cfg.base_url))
     }
 
+    fn takes_pdf(&self) -> bool {
+        crate::is_anthropic(&self.cfg.base_url)
+    }
+
     async fn search_web(
         &self,
         model: &str,
@@ -811,6 +822,55 @@ mod tests {
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["source"]["media_type"], "image/png");
         assert_eq!(content[1]["source"]["data"], "iVBO");
+    }
+
+    fn pdf_request() -> ModelRequest {
+        let pdf = || Part::Document {
+            mime_type: "application/pdf".into(),
+            data: "JVBE".into(),
+            name: "spec.pdf".into(),
+        };
+        ModelRequest {
+            model: "m".into(),
+            system: "s".into(),
+            items: vec![
+                Item::User {
+                    content: vec![
+                        Part::Text {
+                            text: "read".into(),
+                        },
+                        pdf(),
+                    ],
+                    checkpoint: None,
+                },
+                Item::ToolCall {
+                    call_id: "t1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+                Item::ToolResult {
+                    call_id: "t1".into(),
+                    output: "Read PDF file spec.pdf".into(),
+                    is_error: false,
+                    images: vec![pdf()],
+                },
+            ],
+            tools: vec![],
+            max_tokens: 10,
+            cache_key: None,
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn pdfs_go_as_document_blocks_in_messages_and_tool_results() {
+        let m = messages(&pdf_request());
+        let doc = &m[0]["content"][1];
+        assert_eq!(doc["type"], "document");
+        assert_eq!(doc["source"]["media_type"], "application/pdf");
+        assert_eq!(doc["source"]["data"], "JVBE");
+        let result = &m[2]["content"][0]["content"];
+        assert_eq!(result[1]["type"], "document");
     }
 
     #[test]

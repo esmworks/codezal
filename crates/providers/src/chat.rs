@@ -16,6 +16,23 @@ pub struct ChatProvider {
     pub(crate) http: reqwest::Client,
 }
 
+/// A picture or document as a content part; `None` for text.
+fn media_part(p: &Part) -> Option<Value> {
+    match p {
+        Part::Image { mime_type, data } => Some(
+            json!({"type": "image_url", "image_url": {"url": crate::data_url(mime_type, data)}}),
+        ),
+        Part::Document {
+            mime_type,
+            data,
+            name,
+        } => Some(
+            json!({"type": "file", "file": {"filename": name, "file_data": crate::data_url(mime_type, data)}}),
+        ),
+        Part::Text { .. } => None,
+    }
+}
+
 fn user_content(parts: &[Part]) -> Value {
     if parts.iter().all(|p| matches!(p, Part::Text { .. })) {
         return Value::String(crate::history::parts_text(parts));
@@ -23,11 +40,9 @@ fn user_content(parts: &[Part]) -> Value {
     Value::Array(
         parts
             .iter()
-            .map(|p| match p {
-                Part::Text { text } => json!({"type": "text", "text": text}),
-                Part::Image { mime_type, data } => {
-                    json!({"type": "image_url", "image_url": {"url": format!("data:{mime_type};base64,{data}")}})
-                }
+            .filter_map(|p| match p {
+                Part::Text { text } => Some(json!({"type": "text", "text": text})),
+                _ => media_part(p),
             })
             .collect(),
     )
@@ -50,12 +65,13 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
             out.push(m);
         }
     };
-    // Tool messages carry text only, so pictures a tool returned follow the run of results in a user message.
+    // Tool messages carry text only, so pictures and documents a tool returned follow the run of results in a
+    // user message.
     let mut images: Vec<Value> = Vec::new();
     let flush_images = |out: &mut Vec<Value>, images: &mut Vec<Value>| {
         if !images.is_empty() {
             let mut content =
-                vec![json!({"type": "text", "text": "Attached image(s) from tool result:"})];
+                vec![json!({"type": "text", "text": "Attached file(s) from tool result:"})];
             content.append(images);
             out.push(json!({"role": "user", "content": content}));
         }
@@ -85,12 +101,7 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
             } => {
                 flush(&mut out, &mut pending_assistant);
                 out.push(json!({"role": "tool", "tool_call_id": call_id, "content": output}));
-                images.extend(pictures.iter().filter_map(|p| match p {
-                    Part::Image { mime_type, data } => Some(
-                        json!({"type": "image_url", "image_url": {"url": format!("data:{mime_type};base64,{data}")}}),
-                    ),
-                    Part::Text { .. } => None,
-                }));
+                images.extend(pictures.iter().filter_map(media_part));
             }
             Item::User { content, .. } => {
                 flush(&mut out, &mut pending_assistant);
@@ -319,6 +330,10 @@ impl ChatDecoder {
 
 #[async_trait::async_trait]
 impl Provider for ChatProvider {
+    fn takes_pdf(&self) -> bool {
+        crate::is_openai(&self.cfg.base_url)
+    }
+
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
         let url = crate::join(&self.cfg.base_url, "chat/completions");
         let resp = post_json(
@@ -510,6 +525,47 @@ mod tests {
             m[5]["content"][1]["image_url"]["url"],
             "data:image/png;base64,iVBO"
         );
+    }
+
+    #[test]
+    fn pdfs_go_as_file_parts_in_messages_and_after_tool_results() {
+        let pdf = || Part::Document {
+            mime_type: "application/pdf".into(),
+            data: "JVBE".into(),
+            name: "spec.pdf".into(),
+        };
+        let r = req(vec![
+            Item::User {
+                content: vec![
+                    Part::Text {
+                        text: "read".into(),
+                    },
+                    pdf(),
+                ],
+                checkpoint: None,
+            },
+            Item::ToolCall {
+                call_id: "t1".into(),
+                name: "read".into(),
+                arguments: "{}".into(),
+            },
+            Item::ToolResult {
+                call_id: "t1".into(),
+                output: "Read PDF file spec.pdf".into(),
+                is_error: false,
+                images: vec![pdf()],
+            },
+        ]);
+        let m = messages(&r);
+        let file = &m[1]["content"][1];
+        assert_eq!(file["type"], "file");
+        assert_eq!(file["file"]["filename"], "spec.pdf");
+        assert_eq!(
+            file["file"]["file_data"],
+            "data:application/pdf;base64,JVBE"
+        );
+        assert_eq!(m[4]["role"], "user");
+        assert_eq!(m[4]["content"][1]["type"], "file");
     }
 
     #[test]

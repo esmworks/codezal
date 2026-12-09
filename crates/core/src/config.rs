@@ -47,6 +47,10 @@ pub struct Config {
     /// Whether the model takes images. Off for models that reject them: an image in the history would make
     /// every later request fail.
     pub image_input: bool,
+    /// Where the model reads PDFs whole, pages and all. Unset, only on Anthropic's and OpenAI's own endpoints,
+    /// which take them; `true` also on other services, which may refuse them; `false` nowhere. Elsewhere a PDF
+    /// goes to the model as a note that it is not shown.
+    pub pdf_input: Option<bool>,
     /// Where the model gets `web_search`, which has the provider search the web itself. Unset, only on
     /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking
     /// those APIs, which may not; `false` nowhere.
@@ -280,6 +284,7 @@ pub(crate) struct FileConfig {
     subagent_max_iterations: Option<u32>,
     default_mode: Option<String>,
     image_input: Option<bool>,
+    pdf_input: Option<bool>,
     web_search: Option<bool>,
     thinking: Option<String>,
     check_for_updates: Option<bool>,
@@ -831,6 +836,7 @@ impl Config {
             subagent_max_iterations: file.subagent_max_iterations,
             default_mode,
             image_input: file.image_input.unwrap_or(true),
+            pdf_input: file.pdf_input,
             web_search: file.web_search,
             check_for_updates: file.check_for_updates.unwrap_or(true),
             auto_update: file.auto_update.unwrap_or(true),

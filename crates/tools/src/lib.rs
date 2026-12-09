@@ -30,6 +30,8 @@ pub struct ToolContext {
     pub env: Vec<(String, String)>,
     /// Whether the model takes images: when it does, reading a picture gives it the picture.
     pub image_input: bool,
+    /// Whether the model takes PDFs: when it does, reading one gives it the document.
+    pub pdf_input: bool,
     /// The session's background commands.
     pub jobs: Arc<codezal_exec::Jobs>,
     /// The provider and model the session's turn uses, for tools that ask the provider themselves.
@@ -74,7 +76,7 @@ pub struct ToolOutput {
     pub locations: Vec<ToolCallLocation>,
     /// Set by the plan tool: the new plan to show the client.
     pub plan: Option<Vec<PlanEntry>>,
-    /// Images for the model (`Part::Image`), sent with `text`.
+    /// Pictures and documents for the model (`Part::Image`, `Part::Document`), sent with `text`.
     pub images: Vec<codezal_providers::Part>,
 }
 

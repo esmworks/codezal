@@ -156,7 +156,7 @@ fn from_person(items: &[Item]) -> Vec<String> {
                     .iter()
                     .filter_map(|p| match p {
                         Part::Text { text } => Some(text.as_str()),
-                        Part::Image { .. } => None,
+                        Part::Image { .. } | Part::Document { .. } => None,
                     })
                     .collect::<Vec<_>>()
                     .join("\n");

@@ -414,6 +414,7 @@ impl Session {
         );
         // The model the turn asks, resolved as the turn resolved it.
         let model_override = self.state.lock().await.model.clone();
+        let pdf_input = crate::pictures::Takes::of(eng, model_override.as_deref()).pdfs;
         let model = eng
             .resolve(model_override.as_deref())
             .ok()
@@ -428,6 +429,7 @@ impl Session {
             reaper: eng.reaper.clone(),
             env: eng.env.clone(),
             image_input: eng.config.image_input,
+            pdf_input,
             jobs: self.jobs.clone(),
             model,
         };

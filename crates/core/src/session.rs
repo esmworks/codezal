@@ -364,9 +364,16 @@ impl Session {
         }
     }
 
+    /// What the session's model takes besides text, for a message sent to it.
+    async fn takes(&self, eng: &Engine) -> crate::pictures::Takes {
+        let model = self.state.lock().await.model.clone();
+        crate::pictures::Takes::of(eng, model.as_deref())
+    }
+
     /// Queues a steering message for the running turn and waits until it is in the history.
     pub async fn steer(&self, eng: &Engine, blocks: Vec<ContentBlock>) -> Result<(), RpcError> {
-        let mut parts = crate::pictures::prompt_parts(&blocks, eng.config.image_input)?;
+        let takes = self.takes(eng).await;
+        let mut parts = crate::pictures::prompt_parts(&blocks, takes)?;
         if parts.is_empty() {
             return Err(RpcError::invalid_params("the steering prompt is empty"));
         }
@@ -540,7 +547,8 @@ impl Session {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
         self.wake.person_wrote();
-        let result = match crate::pictures::prompt_parts(&blocks, eng.config.image_input) {
+        let takes = self.takes(eng).await;
+        let result = match crate::pictures::prompt_parts(&blocks, takes) {
             Err(e) => Err(e),
             Ok(parts) if self.compact_command(&parts).is_some() => {
                 let focus = self.compact_command(&parts).flatten();
@@ -818,10 +826,14 @@ impl Session {
                 .clone()
                 .or_else(|| eng.config.thinking.clone());
             let planning = self.state.lock().await.mode == MODE_PLAN;
+            let mut items = self.state.lock().await.items.clone();
+            if !crate::pictures::pdf_input(eng.config.pdf_input, provider.as_ref()) {
+                codezal_providers::history::documents_as_notes(&mut items);
+            }
             let req = ModelRequest {
                 model: model.clone(),
                 system: self.system_prompt(eng, planning, client.wakes()),
-                items: self.state.lock().await.items.clone(),
+                items,
                 tools: offered(&registry, provider.as_ref(), eng.config.web_search),
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
@@ -1262,7 +1274,7 @@ mod tests {
         let text = |t: &str| vec![Part::Text { text: t.into() }];
         let first = |parts: &[Part]| match &parts[0] {
             Part::Text { text } => text.clone(),
-            Part::Image { .. } => unreachable!(),
+            Part::Image { .. } | Part::Document { .. } => unreachable!(),
         };
         let _start = s.begin_turn().unwrap();
         let mut parts = text("/init the release steps");

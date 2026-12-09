@@ -19,6 +19,9 @@ use codezal_providers::{Item, Part};
 /// Tokens counted for a picture; providers charge roughly this for a typical screenshot.
 const IMAGE_TOKENS: usize = 1500;
 
+/// Tokens counted for a page of a PDF: providers give the model each page's text and a picture of it.
+const PDF_PAGE_TOKENS: usize = 3000;
+
 pub fn text_tokens(s: &str) -> usize {
     s.len().div_ceil(4)
 }
@@ -29,8 +32,41 @@ fn parts_tokens(parts: &[Part]) -> usize {
         .map(|p| match p {
             Part::Text { text } => text_tokens(text),
             Part::Image { .. } => IMAGE_TOKENS,
+            Part::Document { data, .. } => pdf_pages(data) * PDF_PAGE_TOKENS,
         })
         .sum()
+}
+
+/// A PDF's pages, counted by their page objects. A PDF that keeps them in compressed streams shows none, and is
+/// taken to have a page for each 50 KB.
+fn pdf_pages(data: &str) -> usize {
+    use base64::Engine;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim()) else {
+        return 1;
+    };
+    let pages = [b"/Type /Page".as_slice(), b"/Type/Page".as_slice()]
+        .iter()
+        .map(|mark| {
+            bytes
+                .windows(mark.len() + 1)
+                .filter(|w| w.starts_with(mark) && w.last() != Some(&b's'))
+                .count()
+        })
+        .sum::<usize>();
+    if pages > 0 {
+        pages
+    } else {
+        bytes.len() / 50_000 + 1
+    }
+}
+
+/// A picture or document as a transcript names it.
+fn media_name(p: &Part) -> Option<String> {
+    match p {
+        Part::Text { .. } => None,
+        Part::Image { .. } => Some("[picture]".into()),
+        Part::Document { name, .. } => Some(format!("[PDF {name}]")),
+    }
 }
 
 /// A rough token count of one item.
@@ -129,13 +165,13 @@ pub fn split_point(items: &[Item], keep_tokens: usize) -> Option<usize> {
         .or_else(|| (1..start).rev().find(can_cut))
 }
 
-/// The user's text of a message, with pictures named rather than shown.
+/// The user's text of a message, with pictures and documents named rather than shown.
 fn user_text(content: &[Part]) -> String {
     content
         .iter()
         .map(|p| match p {
-            Part::Text { text } => text.as_str(),
-            Part::Image { .. } => "[picture]",
+            Part::Text { text } => text.clone(),
+            _ => media_name(p).unwrap_or_default(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -236,7 +272,11 @@ fn render(items: &[Item], detail: Detail) -> String {
                         format!("[{label} left out]")
                     }
                 } else {
-                    let pictures = if images.is_empty() { "" } else { "\n[picture]" };
+                    let pictures: String = images
+                        .iter()
+                        .filter_map(media_name)
+                        .map(|n| format!("\n{n}"))
+                        .collect();
                     format!(
                         "[{label}]\n{}{pictures}",
                         clip_middle(output, output_room, output_room)
@@ -590,6 +630,22 @@ wins.\n\n",
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_counts_by_its_pages() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let three =
+            b"%PDF-1.4 <</Type /Pages /Count 3>> <</Type /Page>> <</Type/Page>> <</Type /Page >>";
+        assert_eq!(pdf_pages(&b64(three)), 3);
+        assert_eq!(pdf_pages(&b64(&[b'x'; 120_000])), 3);
+        let doc = Part::Document {
+            mime_type: "application/pdf".into(),
+            data: b64(three),
+            name: "a.pdf".into(),
+        };
+        assert_eq!(parts_tokens(&[doc]), 3 * PDF_PAGE_TOKENS);
+    }
 
     fn user(t: &str) -> Item {
         Item::user_text(t)

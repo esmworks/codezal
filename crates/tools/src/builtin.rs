@@ -89,6 +89,49 @@ async fn read_image(path: &Path, mime: &str, size: u64, ctx: &ToolContext) -> To
     }
 }
 
+/// Largest PDF read sends. Providers take more, but every page goes to the model as text and as a picture, and
+/// the PDF is sent again with every later request until compaction drops it.
+pub const MAX_PDF_BYTES: u64 = 10 * 1024 * 1024;
+
+/// A PDF for the model, which reads it pages and all; a note when the model takes none.
+async fn read_pdf(path: &Path, size: u64, ctx: &ToolContext) -> ToolOutput {
+    use base64::Engine;
+    let kb = size / 1024;
+    if !ctx.pdf_input {
+        return ToolOutput::ok(format!(
+            "{} is a PDF ({kb} KB). It is not shown because this model is not set up to read PDFs (pdfInput in \
+             the config). Get its text with a command instead, such as pdftotext where it is installed.",
+            path.display()
+        ));
+    }
+    if size > MAX_PDF_BYTES {
+        return ToolOutput::error(format!(
+            "{} is a PDF of {kb} KB, more than the {} KB that can be sent. Get the pages needed into a smaller \
+             PDF with a command, or their text (pdftotext -f <first> -l <last>), and read that.",
+            path.display(),
+            MAX_PDF_BYTES / 1024
+        ));
+    }
+    let bytes = match tokio::fs::read(path).await {
+        Ok(b) => b,
+        Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document.pdf".into());
+    ToolOutput {
+        text: format!("Read PDF file {} ({kb} KB)", path.display()),
+        images: vec![codezal_providers::Part::Document {
+            mime_type: "application/pdf".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            name,
+        }],
+        locations: vec![location(path, None)],
+        ..Default::default()
+    }
+}
+
 /// What a read or a command's output shows at most, whichever limit comes first.
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = codezal_exec::DEFAULT_MAX_OUTPUT;
@@ -257,8 +300,8 @@ impl Tool for ReadTool {
         ToolSpec {
             name: "read".into(),
             description: format!(
-                "Read the contents of a file. Supports text files and images (png, jpg, gif, webp). Images are sent \
-                 as attachments. For text files, output is truncated to {MAX_LINES} lines or {}KB \
+                "Read the contents of a file. Supports text files, images (png, jpg, gif, webp) and PDFs. Images \
+                 and PDFs are sent as attachments, a PDF whole: offset and limit do not apply to it. For text files, output is truncated to {MAX_LINES} lines or {}KB \
                  (whichever is hit first). Use offset/limit for large files. When you need the full file, continue \
                  with offset until complete.",
                 MAX_BYTES / 1024
@@ -307,6 +350,7 @@ impl Tool for ReadTool {
         let out = match read {
             Ok(Ok(Read::Text(t))) => t,
             Ok(Ok(Read::Image(mime, size))) => return read_image(&path, mime, size, ctx).await,
+            Ok(Ok(Read::Pdf(size))) => return read_pdf(&path, size, ctx).await,
             Ok(Ok(Read::Binary)) => {
                 return ToolOutput::error(format!("{} looks like a binary file", path.display()))
             }
@@ -325,6 +369,7 @@ impl Tool for ReadTool {
 enum Read {
     Text(String),
     Image(&'static str, u64),
+    Pdf(u64),
     Binary,
 }
 
@@ -377,6 +422,9 @@ fn read_text(path: &Path, offset: usize, limit: usize) -> std::io::Result<Read> 
             first = false;
             if let Some(mime) = image_type(bytes) {
                 return Ok(Read::Image(mime, file.metadata()?.len()));
+            }
+            if bytes.starts_with(b"%PDF-") {
+                return Ok(Read::Pdf(file.metadata()?.len()));
             }
             if bytes.iter().take(8192).any(|&b| b == 0) {
                 return Ok(Read::Binary);
@@ -831,6 +879,7 @@ mod tests {
             reaper: None,
             env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
             image_input: true,
+            pdf_input: true,
             jobs: Default::default(),
             model: None,
         }
@@ -1055,6 +1104,29 @@ mod tests {
         c.image_input = false;
         let out = ReadTool.run(json!({"path": "p.png"}), &c).await;
         assert!(out.images.is_empty() && out.text.contains("imageInput"));
+    }
+
+    #[tokio::test]
+    async fn pdfs_are_attached_unless_the_model_takes_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spec.pdf"),
+            b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n",
+        )
+        .unwrap();
+        let mut c = ctx(tmp.path());
+        let out = ReadTool
+            .run(json!({"path": "spec.pdf", "offset": 3}), &c)
+            .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(matches!(
+            &out.images[..],
+            [codezal_providers::Part::Document { mime_type, name, .. }]
+                if mime_type == "application/pdf" && name == "spec.pdf"
+        ));
+        c.pdf_input = false;
+        let out = ReadTool.run(json!({"path": "spec.pdf"}), &c).await;
+        assert!(!out.is_error && out.images.is_empty() && out.text.contains("pdfInput"));
     }
 
     #[tokio::test]

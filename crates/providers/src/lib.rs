@@ -319,6 +319,12 @@ pub trait Provider: Send + Sync {
         SearchSupport::None
     }
 
+    /// Whether the endpoint is known to take PDFs: the API's own endpoint. Other services speaking the same API
+    /// often refuse them, and a PDF they refuse makes every later request fail too.
+    fn takes_pdf(&self) -> bool {
+        false
+    }
+
     /// Has `model` search the web for `query` with the provider's own search and answer from it, in a request
     /// of its own outside the conversation; `session` names the conversation as [`ModelRequest::cache_key`] does.
     async fn search_web(
@@ -499,6 +505,11 @@ pub(crate) fn search_support(own: bool) -> SearchSupport {
 /// tool or that version of it. Other refusals (an unknown model, a wrong address) are not about the search.
 pub(crate) fn refuses_search_tool(e: &ProviderError) -> bool {
     matches!(e, ProviderError::Http { status: 400 | 404 | 422, message } if message.contains("web_search"))
+}
+
+/// A document as a data URL, the form OpenAI's APIs take its bytes in.
+pub(crate) fn data_url(mime_type: &str, data: &str) -> String {
+    format!("data:{mime_type};base64,{data}")
 }
 
 /// OpenAI's own API, as opposed to the many servers that speak its formats.

@@ -19,7 +19,18 @@ pub(crate) fn looking_meta(tool: Option<&dyn Tool>, args: &Value) -> Option<Valu
     }
 }
 
-/// Prompt blocks as history parts. Resources are inlined as text, since every provider takes text.
+const PDF: &str = "application/pdf";
+
+/// The last part of a resource's address, which OpenAI's APIs are given as the file's name.
+fn file_name(uri: &str) -> String {
+    uri.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("document.pdf")
+        .to_string()
+}
+
+/// Prompt blocks as history parts. Resources are inlined as text, since every provider takes text; a PDF goes as
+/// the document it is.
 pub fn blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
     let mut out = Vec::new();
     for b in blocks {
@@ -34,11 +45,18 @@ pub fn blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
             ContentBlock::ResourceLink { uri, name, .. } => out.push(Part::Text {
                 text: format!("[Attached resource {name}: {uri}]"),
             }),
-            ContentBlock::Resource { resource } => match &resource.text {
-                Some(t) => out.push(Part::Text {
+            ContentBlock::Resource { resource } => match (&resource.text, &resource.blob) {
+                (Some(t), _) => out.push(Part::Text {
                     text: format!("<resource uri=\"{}\">\n{t}\n</resource>", resource.uri),
                 }),
-                None => out.push(Part::Text {
+                (None, Some(blob)) if resource.mime_type.as_deref() == Some(PDF) => {
+                    out.push(Part::Document {
+                        mime_type: PDF.into(),
+                        data: blob.clone(),
+                        name: file_name(&resource.uri),
+                    })
+                }
+                (None, _) => out.push(Part::Text {
                     text: format!("[Attached binary resource: {}]", resource.uri),
                 }),
             },
@@ -55,6 +73,18 @@ pub fn part_to_block(p: &Part) -> ContentBlock {
             data: data.clone(),
             mime_type: mime_type.clone(),
             uri: None,
+        },
+        Part::Document {
+            mime_type,
+            data,
+            name,
+        } => ContentBlock::Resource {
+            resource: codezal_protocol::acp::EmbeddedResource {
+                uri: name.clone(),
+                text: None,
+                blob: Some(data.clone()),
+                mime_type: Some(mime_type.clone()),
+            },
         },
     }
 }

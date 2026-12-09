@@ -157,6 +157,7 @@ mod tests {
             reaper: None,
             env: Vec::new(),
             image_input: true,
+            pdf_input: true,
             jobs: Default::default(),
             model: provider.map(|p| SessionModel {
                 provider: p,

@@ -1,7 +1,7 @@
-//! Pictures in a message from the client. A model set up without image input gets none: the message is refused
-//! rather than sent, since a picture in the history would make every later request fail. A picture larger than
-//! providers take, in pixels or in bytes, is sent as a smaller copy, so a screenshot from a large screen can be
-//! pasted as it is.
+//! Pictures and PDFs in a message from the client. A model set up without image input gets no picture, and one
+//! that takes no PDFs gets no PDF: the message is refused rather than sent, since either in the history would make
+//! every later request fail. A picture larger than providers take, in pixels or in bytes, is sent as a smaller
+//! copy, so a screenshot from a large screen can be pasted as it is; a PDF larger than read sends is refused.
 
 use std::io::Cursor;
 
@@ -19,9 +19,38 @@ pub const MOST_BYTES: usize = 3_750_000;
 /// The formats every provider takes.
 const TAKEN: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// A message's blocks as history parts, its pictures checked and made small enough to send.
-pub fn prompt_parts(blocks: &[ContentBlock], image_input: bool) -> Result<Vec<Part>, RpcError> {
+/// What the model of a message takes besides text.
+#[derive(Debug, Clone, Copy)]
+pub struct Takes {
+    pub images: bool,
+    pub pdfs: bool,
+}
+
+impl Takes {
+    /// What the model `session_model` resolves to takes, by the config. A model that cannot be resolved is taken
+    /// to read PDFs only if the config says so; its request fails on its own anyway.
+    pub fn of(eng: &crate::Engine, session_model: Option<&str>) -> Takes {
+        Takes {
+            images: eng.config.image_input,
+            pdfs: match eng.resolve(session_model) {
+                Ok((provider, _)) => pdf_input(eng.config.pdf_input, provider.as_ref()),
+                Err(_) => eng.config.pdf_input == Some(true),
+            },
+        }
+    }
+}
+
+/// Whether a provider is sent PDFs: as the config's `pdfInput` says, or, unset, where its endpoint is known to
+/// take them.
+pub fn pdf_input(choice: Option<bool>, provider: &dyn codezal_providers::Provider) -> bool {
+    choice.unwrap_or_else(|| provider.takes_pdf())
+}
+
+/// A message's blocks as history parts, its pictures checked and made small enough to send, its PDFs checked.
+pub fn prompt_parts(blocks: &[ContentBlock], takes: Takes) -> Result<Vec<Part>, RpcError> {
+    let image_input = takes.images;
     let mut parts = blocks_to_parts(blocks);
+    check_pdfs(&parts, takes.pdfs)?;
     let pictures = parts
         .iter()
         .filter(|p| matches!(p, Part::Image { .. }))
@@ -47,6 +76,40 @@ pub fn prompt_parts(blocks: &[ContentBlock], image_input: bool) -> Result<Vec<Pa
         }
     }
     Ok(parts)
+}
+
+/// Refuses a message whose PDFs the model takes none of, or one that is not a PDF or larger than can be sent.
+fn check_pdfs(parts: &[Part], pdf_input: bool) -> Result<(), RpcError> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let max = codezal_tools::builtin::MAX_PDF_BYTES;
+    let documents = parts.iter().filter_map(|p| match p {
+        Part::Document { data, name, .. } => Some((name, data)),
+        _ => None,
+    });
+    for (name, data) in documents {
+        if !pdf_input {
+            return Err(RpcError::invalid_params(
+                "this model is not set up to read PDFs (pdfInput in the config); send the message without the \
+                 PDF, or its path for the model to read another way",
+            ));
+        }
+        let bytes = b64.decode(data.trim()).map_err(|e| {
+            RpcError::invalid_params(format!("{name} cannot be sent: it is not base64 ({e})"))
+        })?;
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(RpcError::invalid_params(format!(
+                "{name} cannot be sent: it is not a PDF"
+            )));
+        }
+        if bytes.len() as u64 > max {
+            return Err(RpcError::invalid_params(format!(
+                "{name} cannot be sent: it is {} KB, more than the {} KB a PDF may be",
+                bytes.len() / 1024,
+                max / 1024
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A copy of a picture that providers take, or `None` when it can go as it is.
@@ -111,6 +174,36 @@ fn encode(picture: &DynamicImage) -> Result<(&'static str, Vec<u8>), String> {
 mod tests {
     use super::*;
 
+    const BOTH: Takes = Takes {
+        images: true,
+        pdfs: true,
+    };
+    const NONE: Takes = Takes {
+        images: false,
+        pdfs: false,
+    };
+
+    fn pdf(bytes: &[u8]) -> ContentBlock {
+        ContentBlock::Resource {
+            resource: codezal_protocol::acp::EmbeddedResource {
+                uri: "file:///tmp/spec.pdf".into(),
+                text: None,
+                blob: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                mime_type: Some("application/pdf".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn an_attached_pdf_goes_as_a_document_where_the_model_reads_pdfs() {
+        let parts = prompt_parts(&[pdf(b"%PDF-1.7\n")], BOTH).unwrap();
+        assert!(matches!(&parts[0], Part::Document { name, .. } if name == "spec.pdf"));
+        let e = prompt_parts(&[pdf(b"%PDF-1.7\n")], NONE).unwrap_err();
+        assert!(details(&e).contains("pdfInput"), "{e:?}");
+        let e = prompt_parts(&[pdf(b"not a pdf")], BOTH).unwrap_err();
+        assert!(details(&e).contains("not a PDF"), "{e:?}");
+    }
+
     fn png(w: u32, h: u32) -> String {
         let picture = DynamicImage::new_rgb8(w, h);
         let mut out = Vec::new();
@@ -159,7 +252,7 @@ mod tests {
                 image("image/png", small.clone()),
                 image("image/png", png(4000, 1000)),
             ],
-            true,
+            BOTH,
         )
         .unwrap();
         assert!(matches!(&parts[1], Part::Image { data, .. } if *data == small));
@@ -168,21 +261,21 @@ mod tests {
 
     #[test]
     fn a_picture_is_sent_as_the_type_it_is() {
-        let parts = prompt_parts(&[image("image/jpeg", png(10, 10))], true).unwrap();
+        let parts = prompt_parts(&[image("image/jpeg", png(10, 10))], BOTH).unwrap();
         assert_eq!(size(&parts[0]), ("image/png".into(), 10, 10));
     }
 
     #[test]
     fn a_model_without_image_input_refuses_the_message() {
-        let e = prompt_parts(&[image("image/png", png(10, 10))], false).unwrap_err();
+        let e = prompt_parts(&[image("image/png", png(10, 10))], NONE).unwrap_err();
         assert!(details(&e).contains("imageInput"), "{e:?}");
         // Text alone still goes.
-        assert!(prompt_parts(&[ContentBlock::text("hi")], false).is_ok());
+        assert!(prompt_parts(&[ContentBlock::text("hi")], NONE).is_ok());
     }
 
     #[test]
     fn what_is_not_a_picture_is_refused() {
-        let e = prompt_parts(&[image("image/png", "bm90IGFuIGltYWdl".into())], true).unwrap_err();
+        let e = prompt_parts(&[image("image/png", "bm90IGFuIGltYWdl".into())], BOTH).unwrap_err();
         assert!(details(&e).contains("image 1 cannot be sent"), "{e:?}");
     }
 }
