@@ -364,15 +364,10 @@ impl Session {
         }
     }
 
-    /// What the session's model takes besides text, for a message sent to it.
-    async fn takes(&self, eng: &Engine) -> crate::pictures::Takes {
-        let model = self.state.lock().await.model.clone();
-        crate::pictures::Takes::of(eng, model.as_deref())
-    }
-
     /// Queues a steering message for the running turn and waits until it is in the history.
     pub async fn steer(&self, eng: &Engine, blocks: Vec<ContentBlock>) -> Result<(), RpcError> {
-        let takes = self.takes(eng).await;
+        let model = self.state.lock().await.model.clone();
+        let takes = crate::pictures::Takes::of(eng, model.as_deref());
         let mut parts = crate::pictures::prompt_parts(&blocks, takes)?;
         if parts.is_empty() {
             return Err(RpcError::invalid_params("the steering prompt is empty"));
@@ -547,7 +542,8 @@ impl Session {
         let TurnStart { cancel, mut rx } = start;
         let turn = EndTurn(self);
         self.wake.person_wrote();
-        let takes = self.takes(eng).await;
+        let model = self.state.lock().await.model.clone();
+        let takes = crate::pictures::Takes::of(eng, model.as_deref());
         let result = match crate::pictures::prompt_parts(&blocks, takes) {
             Err(e) => Err(e),
             Ok(parts) if self.compact_command(&parts).is_some() => {
@@ -827,9 +823,10 @@ impl Session {
                 .or_else(|| eng.config.thinking.clone());
             let planning = self.state.lock().await.mode == MODE_PLAN;
             let mut items = self.state.lock().await.items.clone();
-            if !crate::pictures::pdf_input(eng.config.pdf_input, provider.as_ref()) {
-                codezal_providers::history::documents_as_notes(&mut items);
-            }
+            codezal_providers::documents::fit_documents(
+                &mut items,
+                crate::pictures::pdf_input(eng.config.pdf_input, provider.as_ref()),
+            );
             let req = ModelRequest {
                 model: model.clone(),
                 system: self.system_prompt(eng, planning, client.wakes()),

@@ -89,13 +89,10 @@ async fn read_image(path: &Path, mime: &str, size: u64, ctx: &ToolContext) -> To
     }
 }
 
-/// Largest PDF read sends. Providers take more, but every page goes to the model as text and as a picture, and
-/// the PDF is sent again with every later request until compaction drops it.
-pub const MAX_PDF_BYTES: u64 = 10 * 1024 * 1024;
-
 /// A PDF for the model, which reads it pages and all; a note when the model takes none.
 async fn read_pdf(path: &Path, size: u64, ctx: &ToolContext) -> ToolOutput {
     use base64::Engine;
+    use codezal_providers::documents::{pdf_pages, MAX_PDF_BYTES, MAX_PDF_PAGES, PDF_MIME};
     let kb = size / 1024;
     if !ctx.pdf_input {
         return ToolOutput::ok(format!(
@@ -116,16 +113,25 @@ async fn read_pdf(path: &Path, size: u64, ctx: &ToolContext) -> ToolOutput {
         Ok(b) => b,
         Err(e) => return ToolOutput::error(format!("cannot read {}: {e}", path.display())),
     };
+    let pages = pdf_pages(&bytes);
+    if pages > MAX_PDF_PAGES {
+        return ToolOutput::error(format!(
+            "{} is a PDF of {pages} pages, more than the {MAX_PDF_PAGES} that can be sent. Get the pages needed \
+             into a smaller PDF with a command, or their text (pdftotext -f <first> -l <last>), and read that.",
+            path.display()
+        ));
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document.pdf".into());
     ToolOutput {
-        text: format!("Read PDF file {} ({kb} KB)", path.display()),
+        text: format!("Read PDF file {} ({pages} pages, {kb} KB)", path.display()),
         images: vec![codezal_providers::Part::Document {
-            mime_type: "application/pdf".into(),
+            mime_type: PDF_MIME.into(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
             name,
+            pages,
         }],
         locations: vec![location(path, None)],
         ..Default::default()

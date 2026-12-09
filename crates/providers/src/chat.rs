@@ -26,6 +26,7 @@ fn media_part(p: &Part) -> Option<Value> {
             mime_type,
             data,
             name,
+            ..
         } => Some(
             json!({"type": "file", "file": {"filename": name, "file_data": crate::data_url(mime_type, data)}}),
         ),
@@ -533,6 +534,7 @@ mod tests {
             mime_type: "application/pdf".into(),
             data: "JVBE".into(),
             name: "spec.pdf".into(),
+            pages: 1,
         };
         let r = req(vec![
             Item::User {

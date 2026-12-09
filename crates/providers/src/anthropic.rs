@@ -829,6 +829,7 @@ mod tests {
             mime_type: "application/pdf".into(),
             data: "JVBE".into(),
             name: "spec.pdf".into(),
+            pages: 1,
         };
         ModelRequest {
             model: "m".into(),

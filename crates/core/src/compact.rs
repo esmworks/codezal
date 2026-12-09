@@ -32,32 +32,9 @@ fn parts_tokens(parts: &[Part]) -> usize {
         .map(|p| match p {
             Part::Text { text } => text_tokens(text),
             Part::Image { .. } => IMAGE_TOKENS,
-            Part::Document { data, .. } => pdf_pages(data) * PDF_PAGE_TOKENS,
+            Part::Document { pages, .. } => (*pages).max(1) * PDF_PAGE_TOKENS,
         })
         .sum()
-}
-
-/// A PDF's pages, counted by their page objects. A PDF that keeps them in compressed streams shows none, and is
-/// taken to have a page for each 50 KB.
-fn pdf_pages(data: &str) -> usize {
-    use base64::Engine;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim()) else {
-        return 1;
-    };
-    let pages = [b"/Type /Page".as_slice(), b"/Type/Page".as_slice()]
-        .iter()
-        .map(|mark| {
-            bytes
-                .windows(mark.len() + 1)
-                .filter(|w| w.starts_with(mark) && w.last() != Some(&b's'))
-                .count()
-        })
-        .sum::<usize>();
-    if pages > 0 {
-        pages
-    } else {
-        bytes.len() / 50_000 + 1
-    }
 }
 
 /// A picture or document as a transcript names it.
@@ -633,16 +610,11 @@ mod tests {
 
     #[test]
     fn a_pdf_counts_by_its_pages() {
-        use base64::Engine;
-        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-        let three =
-            b"%PDF-1.4 <</Type /Pages /Count 3>> <</Type /Page>> <</Type/Page>> <</Type /Page >>";
-        assert_eq!(pdf_pages(&b64(three)), 3);
-        assert_eq!(pdf_pages(&b64(&[b'x'; 120_000])), 3);
         let doc = Part::Document {
             mime_type: "application/pdf".into(),
-            data: b64(three),
+            data: "JVBE".into(),
             name: "a.pdf".into(),
+            pages: 3,
         };
         assert_eq!(parts_tokens(&[doc]), 3 * PDF_PAGE_TOKENS);
     }

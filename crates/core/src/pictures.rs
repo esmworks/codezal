@@ -50,7 +50,7 @@ pub fn pdf_input(choice: Option<bool>, provider: &dyn codezal_providers::Provide
 pub fn prompt_parts(blocks: &[ContentBlock], takes: Takes) -> Result<Vec<Part>, RpcError> {
     let image_input = takes.images;
     let mut parts = blocks_to_parts(blocks);
-    check_pdfs(&parts, takes.pdfs)?;
+    check_pdfs(&mut parts, takes.pdfs)?;
     let pictures = parts
         .iter()
         .filter(|p| matches!(p, Part::Image { .. }))
@@ -78,36 +78,46 @@ pub fn prompt_parts(blocks: &[ContentBlock], takes: Takes) -> Result<Vec<Part>, 
     Ok(parts)
 }
 
-/// Refuses a message whose PDFs the model takes none of, or one that is not a PDF or larger than can be sent.
-fn check_pdfs(parts: &[Part], pdf_input: bool) -> Result<(), RpcError> {
+/// Refuses a message whose PDFs the model takes none of, or one that is not a PDF or larger than can be sent, and
+/// counts the pages of the rest.
+fn check_pdfs(parts: &mut [Part], pdf_input: bool) -> Result<(), RpcError> {
+    use codezal_providers::documents::{pdf_pages, MAX_PDF_BYTES, MAX_PDF_PAGES};
     let b64 = base64::engine::general_purpose::STANDARD;
-    let max = codezal_tools::builtin::MAX_PDF_BYTES;
-    let documents = parts.iter().filter_map(|p| match p {
-        Part::Document { data, name, .. } => Some((name, data)),
+    let documents = parts.iter_mut().filter_map(|p| match p {
+        Part::Document {
+            data, name, pages, ..
+        } => Some((name, data, pages)),
         _ => None,
     });
-    for (name, data) in documents {
+    for (name, data, pages) in documents {
         if !pdf_input {
             return Err(RpcError::invalid_params(
                 "this model is not set up to read PDFs (pdfInput in the config); send the message without the \
                  PDF, or its path for the model to read another way",
             ));
         }
-        let bytes = b64.decode(data.trim()).map_err(|e| {
-            RpcError::invalid_params(format!("{name} cannot be sent: it is not base64 ({e})"))
-        })?;
+        let cannot =
+            |why: String| RpcError::invalid_params(format!("{name} cannot be sent: {why}"));
+        let bytes = b64
+            .decode(data.trim())
+            .map_err(|e| cannot(format!("it is not base64 ({e})")))?;
         if !bytes.starts_with(b"%PDF-") {
-            return Err(RpcError::invalid_params(format!(
-                "{name} cannot be sent: it is not a PDF"
-            )));
+            return Err(cannot("it is not a PDF".into()));
         }
-        if bytes.len() as u64 > max {
-            return Err(RpcError::invalid_params(format!(
-                "{name} cannot be sent: it is {} KB, more than the {} KB a PDF may be",
+        if bytes.len() as u64 > MAX_PDF_BYTES {
+            return Err(cannot(format!(
+                "it is {} KB, more than the {} KB a PDF may be",
                 bytes.len() / 1024,
-                max / 1024
+                MAX_PDF_BYTES / 1024
             )));
         }
+        let n = pdf_pages(&bytes);
+        if n > MAX_PDF_PAGES {
+            return Err(cannot(format!(
+                "it has {n} pages, more than the {MAX_PDF_PAGES} a request may carry"
+            )));
+        }
+        *pages = n;
     }
     Ok(())
 }
@@ -197,7 +207,9 @@ mod tests {
     #[test]
     fn an_attached_pdf_goes_as_a_document_where_the_model_reads_pdfs() {
         let parts = prompt_parts(&[pdf(b"%PDF-1.7\n")], BOTH).unwrap();
-        assert!(matches!(&parts[0], Part::Document { name, .. } if name == "spec.pdf"));
+        assert!(
+            matches!(&parts[0], Part::Document { name, pages, .. } if name == "spec.pdf" && *pages == 1)
+        );
         let e = prompt_parts(&[pdf(b"%PDF-1.7\n")], NONE).unwrap_err();
         assert!(details(&e).contains("pdfInput"), "{e:?}");
         let e = prompt_parts(&[pdf(b"not a pdf")], BOTH).unwrap_err();

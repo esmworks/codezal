@@ -19,7 +19,7 @@ pub(crate) fn looking_meta(tool: Option<&dyn Tool>, args: &Value) -> Option<Valu
     }
 }
 
-const PDF: &str = "application/pdf";
+use codezal_providers::documents::PDF_MIME;
 
 /// The last part of a resource's address, which OpenAI's APIs are given as the file's name.
 fn file_name(uri: &str) -> String {
@@ -49,11 +49,13 @@ pub fn blocks_to_parts(blocks: &[ContentBlock]) -> Vec<Part> {
                 (Some(t), _) => out.push(Part::Text {
                     text: format!("<resource uri=\"{}\">\n{t}\n</resource>", resource.uri),
                 }),
-                (None, Some(blob)) if resource.mime_type.as_deref() == Some(PDF) => {
+                (None, Some(blob)) if resource.mime_type.as_deref() == Some(PDF_MIME) => {
                     out.push(Part::Document {
-                        mime_type: PDF.into(),
+                        mime_type: PDF_MIME.into(),
                         data: blob.clone(),
                         name: file_name(&resource.uri),
+                        // Counted once the PDF is checked ([`crate::pictures::prompt_parts`]).
+                        pages: 0,
                     })
                 }
                 (None, _) => out.push(Part::Text {
@@ -74,17 +76,14 @@ pub fn part_to_block(p: &Part) -> ContentBlock {
             mime_type: mime_type.clone(),
             uri: None,
         },
+        // Named, not sent back: the client shows a PDF by its name, and its bytes would make a stored session slow
+        // to open.
         Part::Document {
-            mime_type,
-            data,
-            name,
-        } => ContentBlock::Resource {
-            resource: codezal_protocol::acp::EmbeddedResource {
-                uri: name.clone(),
-                text: None,
-                blob: Some(data.clone()),
-                mime_type: Some(mime_type.clone()),
-            },
+            mime_type, name, ..
+        } => ContentBlock::ResourceLink {
+            uri: name.clone(),
+            name: name.clone(),
+            mime_type: Some(mime_type.clone()),
         },
     }
 }
