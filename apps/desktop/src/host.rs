@@ -1040,12 +1040,16 @@ impl ComposerHost for Host {
         }
         let labels = crate::attach::take(self);
         let text = crate::attach::joined(&typed, labels);
-        // During a turn the message is added to it, or held for its end.
-        if self.live && !self.opening {
-            crate::steer::send(self, text);
-        } else if self.live {
+        if self.live && self.opening {
             crate::attach::give_back(self);
             return;
+        }
+        // What the line under the composer said was about the message before this one; sending says anew what
+        // goes wrong with this one.
+        self.choices.error = None;
+        // During a turn the message is added to it, or held for its end.
+        if self.live {
+            crate::steer::send(self, text);
         } else {
             self.send(text);
         }

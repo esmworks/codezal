@@ -642,7 +642,9 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 session,
                 held: crate::steer::Held { text, images },
                 shown,
-                result: r.map(|_| ()).map_err(|e| client.failure_text(&e)),
+                result: r.map(|_| ()).map_err(|e| {
+                    crate::steer::refusal(&e).unwrap_or_else(|| client.failure_text(&e))
+                }),
             }
         }
         Ask::Cancel { session } => {

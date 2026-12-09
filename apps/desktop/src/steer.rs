@@ -3,7 +3,7 @@
 //! a turn that ends well sends what is held as the next message, one stopped or failed gives it back to the
 //! composer, as the terminal UI does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::Attachment;
 use rune::{El, el, text};
@@ -12,7 +12,12 @@ use session_view::palette::Pal;
 use crate::agent::Ask;
 use crate::fold::Ended;
 use crate::host::Host;
-use crate::words;
+
+mod words;
+
+/// How long a message sent into the turn may wait before the composer says what it waits for. The agent takes one
+/// sent while the model writes at once, so only one held up by a running command or a question is told.
+const ON_THE_WAY_AFTER_MS: i64 = 1500;
 
 /// A message waiting for its chat's turn to end.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -27,6 +32,25 @@ pub struct State {
     held: HashMap<String, Vec<Held>>,
     /// What a turn that failed or stopped while its chat was away gave back, for the composer when it opens again.
     back: HashMap<String, Held>,
+    /// When each message sent into a chat's turn went, until the agent answers for it.
+    flying: HashMap<String, Vec<i64>>,
+    /// Chats whose composer says a refused message goes when the turn ends, so a turn that ends otherwise says
+    /// where it went instead.
+    refused: HashSet<String>,
+    /// How many waiting messages the open chat's composer line last counted, so the line is drawn again when the
+    /// count changes with time alone.
+    told: usize,
+}
+
+/// Whether the open chat's line about messages waiting on a running step has to be drawn again at this frame.
+pub fn tick(s: &mut Host) -> bool {
+    let late = s
+        .session
+        .as_deref()
+        .map_or(0, |session| waiting_long(s, session, s.now_ms));
+    let changed = late != s.steer.told;
+    s.steer.told = late;
+    changed
 }
 
 /// Sends `text` (with the pictures going out) into the open chat's running turn, or holds it for its end.
@@ -38,6 +62,7 @@ pub fn send(s: &mut Host, text: String) {
     if s.peer().is_some_and(|p| p.steering) {
         let now = s.now_ms;
         let shown = s.fold.user_with(&text, &images, now);
+        s.steer.flying.entry(session.clone()).or_default().push(now);
         s.ask(Ask::Steer {
             session,
             text,
@@ -61,6 +86,11 @@ pub fn held(s: &Host, session: &str) -> usize {
 /// The agent's answer to a message sent into a turn. One it refused is taken off the timeline; it is held while
 /// the turn still runs, and given back to the composer when the turn is already over.
 pub fn answered(s: &mut Host, session: &str, h: Held, shown: &str, result: Result<(), String>) {
+    if let Some(list) = s.steer.flying.get_mut(session)
+        && !list.is_empty()
+    {
+        list.remove(0);
+    }
     let Err(why) = result else {
         return;
     };
@@ -74,10 +104,12 @@ pub fn answered(s: &mut Host, session: &str, h: Held, shown: &str, result: Resul
         hold(s, session, h);
         if current {
             s.choices.error = Some(words::steer_held(&why));
+            s.steer.refused.insert(session.to_owned());
         }
     } else if current {
+        // The turn is over, which is all the agent's refusal says; its wording would only puzzle.
         give_back(s, h);
-        s.choices.error = Some(words::steer_returned(&why));
+        s.choices.error = Some(words::turn_ended_first().to_owned());
     } else {
         s.steer.back.insert(session.to_owned(), h);
     }
@@ -86,12 +118,20 @@ pub fn answered(s: &mut Host, session: &str, h: Held, shown: &str, result: Resul
 /// What chat `session` held, as its turn ends `how`: the next message to send when the turn ended well. Otherwise
 /// it goes back to the composer (`current`), or waits for the chat to be opened again.
 pub fn after(s: &mut Host, session: &str, how: &Ended, current: bool) -> Option<Held> {
+    s.steer.flying.remove(session);
+    let refused = s.steer.refused.remove(session);
     let joined = join(s.steer.held.remove(session)?)?;
     if *how == Ended::Done {
+        if refused && current {
+            s.choices.error = None;
+        }
         return Some(joined);
     }
     if current {
         give_back(s, joined);
+        if refused {
+            s.choices.error = Some(words::turn_ended_first().to_owned());
+        }
     } else {
         s.steer.back.insert(session.to_owned(), joined);
     }
@@ -109,6 +149,28 @@ pub fn restore(s: &mut Host, session: &str) {
 pub fn forget(s: &mut Host, session: &str) {
     s.steer.held.remove(session);
     s.steer.back.remove(session);
+    s.steer.flying.remove(session);
+    s.steer.refused.remove(session);
+}
+
+/// The reason an agent gave for refusing a message: JSON-RPC's own message ("Invalid request") says only the kind,
+/// and the agent's words are in its data.
+pub fn refusal(e: &codezal_protocol::RpcError) -> Option<String> {
+    e.data
+        .as_ref()?
+        .get("details")?
+        .as_str()
+        .filter(|d| !d.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// How many messages sent into chat `session`'s turn have waited long enough to be told about at `now`.
+fn waiting_long(s: &Host, session: &str, now: i64) -> usize {
+    s.steer.flying.get(session).map_or(0, |list| {
+        list.iter()
+            .filter(|at| now - **at >= ON_THE_WAY_AFTER_MS)
+            .count()
+    })
 }
 
 fn join(list: Vec<Held>) -> Option<Held> {
@@ -139,18 +201,29 @@ fn give_back(s: &mut Host, h: Held) {
     }
 }
 
-/// The line under the composer while the open chat holds messages.
+/// The line under the composer while the open chat holds messages, or has sent some into its turn that wait for
+/// a running step to end.
 pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
-    let n = held(s, s.session.as_deref()?);
-    (n > 0).then(|| {
+    let session = s.session.as_deref()?;
+    let n = held(s, session);
+    let words = if n > 0 {
+        words::held_messages(n)
+    } else {
+        let late = waiting_long(s, session, s.now_ms);
+        if late == 0 || !s.live {
+            return None;
+        }
+        words::on_the_way(late)
+    };
+    Some(
         el().key("composer-held").px(14.0).pb(8.0).child(
-            text(words::held_messages(n))
+            text(words)
                 .font(crate::settings::view::style(12.0, 400.0))
                 .color(p.muted)
                 .wrap()
                 .w_full(),
-        )
-    })
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -207,6 +280,90 @@ mod tests {
         let shown = s.fold.user("late", 0);
         answered(&mut s, "a", h, &shown, Err("no turn".into()));
         assert_eq!(s.edit.text, "late", "the turn was over");
+    }
+
+    #[test]
+    fn a_message_the_turn_ended_before_taking_comes_back_saying_so_in_the_window_s_words() {
+        let mut s = chat(false);
+        let shown = s.fold.user("late", 0);
+        let h = Held {
+            text: "late".into(),
+            images: Vec::new(),
+        };
+        answered(
+            &mut s,
+            "a",
+            h,
+            &shown,
+            Err("the turn ended before the message could be added".into()),
+        );
+        assert_eq!(s.edit.text, "late");
+        assert_eq!(
+            s.choices.error.as_deref(),
+            Some(words::turn_ended_first()),
+            "the agent's wording is not shown"
+        );
+    }
+
+    #[test]
+    fn a_refused_message_held_for_a_turn_that_is_then_stopped_says_it_came_back() {
+        let mut s = chat(true);
+        let shown = s.fold.user("late", 0);
+        let h = Held {
+            text: "late".into(),
+            images: Vec::new(),
+        };
+        answered(&mut s, "a", h, &shown, Err("a hook said no".into()));
+        assert!(
+            s.choices
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("a hook said no")
+        );
+        assert!(after(&mut s, "a", &Ended::Stopped, true).is_none());
+        assert_eq!(s.edit.text, "late");
+        assert_eq!(s.choices.error.as_deref(), Some(words::turn_ended_first()));
+    }
+
+    #[test]
+    fn a_message_waiting_on_a_running_step_is_told_only_after_a_moment_and_until_it_is_taken() {
+        let mut s = chat(true);
+        s.steer.flying.entry("a".into()).or_default().push(1_000);
+        assert_eq!(waiting_long(&s, "a", 1_000 + ON_THE_WAY_AFTER_MS - 1), 0);
+        assert_eq!(waiting_long(&s, "a", 1_000 + ON_THE_WAY_AFTER_MS), 1);
+        let shown = s.fold.user("now", 0);
+        let h = Held {
+            text: "now".into(),
+            images: Vec::new(),
+        };
+        answered(&mut s, "a", h, &shown, Ok(()));
+        assert_eq!(waiting_long(&s, "a", i64::MAX / 2), 0);
+        s.steer.flying.entry("a".into()).or_default().push(0);
+        after(&mut s, "a", &Ended::Stopped, true);
+        assert_eq!(
+            waiting_long(&s, "a", i64::MAX / 2),
+            0,
+            "a turn's end forgets it"
+        );
+    }
+
+    #[test]
+    fn the_line_is_drawn_again_when_a_message_has_waited_long_enough() {
+        let mut s = chat(true);
+        s.now_ms = 0;
+        s.steer.flying.entry("a".into()).or_default().push(0);
+        assert!(!tick(&mut s));
+        s.now_ms = ON_THE_WAY_AFTER_MS;
+        assert!(tick(&mut s));
+        assert!(!tick(&mut s), "once");
+    }
+
+    #[test]
+    fn the_agent_s_reason_is_read_from_the_error_s_data() {
+        let e = codezal_protocol::RpcError::invalid_request("the turn has ended");
+        assert_eq!(refusal(&e).as_deref(), Some("the turn has ended"));
+        assert_eq!(refusal(&codezal_protocol::RpcError::new(-1, "x")), None);
     }
 
     #[test]

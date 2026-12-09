@@ -18,7 +18,10 @@ pub fn add_project() -> &'static str {
 }
 
 pub fn drop_folder() -> &'static str {
-    pick("Proje olarak eklemek için bırak", "Drop to add as a project")
+    pick(
+        "Proje olarak eklemek için bırak",
+        "Drop to add as a project",
+    )
 }
 
 pub fn show_more(n: usize) -> String {
@@ -896,32 +899,6 @@ pub fn context_used(used: &str, size: &str, percent: u64) -> String {
         format!("Bağlam: {used} / {size} token (%{percent})")
     } else {
         format!("Context: {used} / {size} tokens ({percent}%)")
-    }
-}
-
-pub fn held_messages(n: usize) -> String {
-    if tr() {
-        format!("{n} mesaj sırada: tur bitince gönderilecek.")
-    } else if n == 1 {
-        "1 message waiting: it goes when the turn ends.".to_owned()
-    } else {
-        format!("{n} messages waiting: they go when the turn ends.")
-    }
-}
-
-pub fn steer_held(why: &str) -> String {
-    if tr() {
-        format!("Mesaj tura eklenemedi ({why}); tur bitince gönderilecek.")
-    } else {
-        format!("The message was not added to the turn ({why}); it goes when the turn ends.")
-    }
-}
-
-pub fn steer_returned(why: &str) -> String {
-    if tr() {
-        format!("Mesaj tura eklenemedi ({why}); yazma alanına geri kondu.")
-    } else {
-        format!("The message was not added to the turn ({why}); it is back in the composer.")
     }
 }
 
