@@ -211,7 +211,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | open_in::tick(s)
         | notify::tick(s, tx)
         | update::tick(s)
-        | steer::tick(s);
+        | steer::tick(s, tx);
     choices::tick(s);
     prompts::tick(s);
     let changed = cards::tick(s, tx) | changed;

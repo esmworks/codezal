@@ -6,13 +6,14 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::Attachment;
-use rune::{El, el, text};
+use rune::{El, Tx, col, text};
 use session_view::palette::Pal;
 
 use crate::agent::Ask;
 use crate::fold::Ended;
 use crate::host::Host;
 
+mod clock;
 mod words;
 
 /// How long a message sent into the turn may wait before the composer says what it waits for. The agent takes one
@@ -37,20 +38,58 @@ pub struct State {
     /// Chats whose composer says a refused message goes when the turn ends, so a turn that ends otherwise says
     /// where it went instead.
     refused: HashSet<String>,
-    /// How many waiting messages the open chat's composer line last counted, so the line is drawn again when the
-    /// count changes with time alone.
-    told: usize,
+    /// What the open chat's line under the composer last said, so it is drawn again when time alone changes it.
+    told: Option<String>,
+    clock: clock::Clock,
 }
 
-/// Whether the open chat's line about messages waiting on a running step has to be drawn again at this frame.
-pub fn tick(s: &mut Host) -> bool {
-    let late = s
-        .session
-        .as_deref()
-        .map_or(0, |session| waiting_long(s, session, s.now_ms));
-    let changed = late != s.steer.told;
-    s.steer.told = late;
+/// Whether the open chat's line under the composer has to be drawn again at this frame. Time alone changes it (a
+/// sent message waits long enough to be told, a step runs another minute), and nothing else wakes the window
+/// meanwhile, so it asks to be woken for the next change.
+pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
+    clock::see(s);
+    let now = s.now_ms;
+    let line = line(s, now);
+    let changed = line != s.steer.told;
+    s.steer.told = line;
+    let session = s.session.as_deref().unwrap_or_default();
+    let message = s
+        .steer
+        .flying
+        .get(session)
+        .and_then(|list| {
+            list.iter()
+                .map(|at| at + ON_THE_WAY_AFTER_MS - now)
+                .filter(|left| *left > 0)
+                .min()
+        })
+        .filter(|_| s.live);
+    let next = [message, clock::next_change(s, now)]
+        .into_iter()
+        .flatten()
+        .min();
+    if let Some(after) = next {
+        tx.wake_after(std::time::Duration::from_millis(after.max(1) as u64));
+    }
     changed
+}
+
+/// What the line under the open chat's composer says at `now`: how long its running step has taken, then what
+/// became of the messages sent while it ran.
+fn line(s: &Host, now: i64) -> Option<String> {
+    let session = s.session.as_deref()?;
+    let step = clock::told(s, now);
+    let n = held(s, session);
+    let messages = if n > 0 {
+        Some(words::held_messages(n))
+    } else {
+        let late = waiting_long(s, session, now);
+        (late > 0 && s.live).then(|| words::on_the_way(late))
+    };
+    match (step, messages) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Sends `text` (with the pictures going out) into the open chat's running turn, or holds it for its end.
@@ -201,29 +240,27 @@ fn give_back(s: &mut Host, h: Held) {
     }
 }
 
-/// The line under the composer while the open chat holds messages, or has sent some into its turn that wait for
-/// a running step to end.
+/// The line under the composer while the open chat's step runs long, it holds messages, or it has sent some into
+/// its turn that wait for a running step to end.
 pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
-    let session = s.session.as_deref()?;
-    let n = held(s, session);
-    let words = if n > 0 {
-        words::held_messages(n)
-    } else {
-        let late = waiting_long(s, session, s.now_ms);
-        if late == 0 || !s.live {
-            return None;
-        }
-        words::on_the_way(late)
-    };
-    Some(
-        el().key("composer-held").px(14.0).pb(8.0).child(
-            text(words)
+    let words = line(s, s.now_ms)?;
+    let mut column = col()
+        .key("composer-held")
+        .px(14.0)
+        .pb(8.0)
+        .gap(2.0)
+        .w_full();
+    for (i, said) in words.lines().enumerate() {
+        column = column.child(
+            text(said.to_owned())
+                .key(format!("line-{i}"))
                 .font(crate::settings::view::style(12.0, 400.0))
                 .color(p.muted)
                 .wrap()
                 .w_full(),
-        ),
-    )
+        );
+    }
+    Some(column)
 }
 
 #[cfg(test)]
@@ -349,14 +386,58 @@ mod tests {
     }
 
     #[test]
-    fn the_line_is_drawn_again_when_a_message_has_waited_long_enough() {
+    fn a_sent_message_is_told_once_it_has_waited_a_moment() {
         let mut s = chat(true);
         s.now_ms = 0;
         s.steer.flying.entry("a".into()).or_default().push(0);
-        assert!(!tick(&mut s));
+        assert_eq!(line(&s, 0), None);
         s.now_ms = ON_THE_WAY_AFTER_MS;
-        assert!(tick(&mut s));
-        assert!(!tick(&mut s), "once");
+        assert!(line(&s, s.now_ms).is_some());
+    }
+
+    fn running_call(s: &mut Host, status: opencode_kit::model::ToolStatus) {
+        use opencode_kit::model::{Assistant, Message, Part};
+        s.fold.transcript.messages = vec![Message::Assistant(Assistant {
+            parts: vec![Part::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                status,
+                title: "cargo test -p server --test tasks".into(),
+                input: serde_json::Value::Null,
+                files: Vec::new(),
+                metadata: serde_json::Value::Null,
+            }],
+            ..Default::default()
+        })];
+    }
+
+    #[test]
+    fn a_command_that_runs_long_says_how_long_and_which() {
+        use opencode_kit::model::ToolStatus;
+        let mut s = chat(true);
+        running_call(&mut s, ToolStatus::Running);
+        s.now_ms = 1_000;
+        clock::see(&mut s);
+        assert_eq!(
+            line(&s, 1_000 + clock::TOLD_AFTER_MS - 1),
+            None,
+            "a short step is not told"
+        );
+        let said = line(&s, 1_000 + 9 * 60_000 + 5_000).unwrap();
+        assert!(said.contains("cargo test -p server"), "{said}");
+        assert!(
+            said.contains("9 dakikadır") || said.contains("9 min"),
+            "{said}"
+        );
+        // A message sent meanwhile is told under it.
+        s.steer.flying.entry("a".into()).or_default().push(1_000);
+        let said = line(&s, 1_000 + 9 * 60_000).unwrap();
+        assert_eq!(said.lines().count(), 2, "{said}");
+        // The call ends: the time goes with it.
+        running_call(&mut s, ToolStatus::Completed);
+        s.now_ms = 1_000 + 10 * 60_000;
+        clock::see(&mut s);
+        assert_eq!(line(&s, s.now_ms).map(|l| l.lines().count()), Some(1));
     }
 
     #[test]

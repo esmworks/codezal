@@ -53,3 +53,32 @@ pub fn turn_ended_first() -> &'static str {
         "The turn ended before the message went in; it is back in the composer.",
     )
 }
+
+/// How long something has run, in the unit the line reads it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Span {
+    Seconds(i64),
+    Minutes(i64),
+    Hours(i64, i64),
+}
+
+/// The running step has taken `span` so far; `title` says which one.
+pub fn step_took(span: &Span, title: &str) -> String {
+    if tr() {
+        let span = match span {
+            Span::Seconds(s) => format!("{s} saniyedir"),
+            Span::Minutes(m) => format!("{m} dakikadır"),
+            Span::Hours(h, 0) => format!("{h} saattir"),
+            Span::Hours(h, m) => format!("{h} saat {m} dakikadır"),
+        };
+        format!("Çalışan adım {span} sürüyor: {title}")
+    } else {
+        let span = match span {
+            Span::Seconds(s) => format!("{s} s"),
+            Span::Minutes(m) => format!("{m} min"),
+            Span::Hours(h, 0) => format!("{h} h"),
+            Span::Hours(h, m) => format!("{h} h {m} min"),
+        };
+        format!("The running step has taken {span} so far: {title}")
+    }
+}
