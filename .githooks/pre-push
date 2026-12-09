@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs CI's lint before a push, so what it would reject is found here in a minute or two rather than in CI after the
 # push: formatting, clippy with the Rust that rust-toolchain.toml pins, and clippy for Windows on the crates that
-# build for it here, since code used only on Unix fails there as unused. The tests stay in CI. Turn it on once per
-# clone with `git config core.hooksPath .githooks`; `git push --no-verify` skips it.
+# build for it here, since code used only on Unix fails there as unused. The tests stay in CI for Linux; on macOS
+# they are run by hand before a release, as hosted macOS minutes cost too much to spend on every push. Turn it on once
+# per clone with `git config core.hooksPath .githooks`; `git push --no-verify` skips it.
 set -euo pipefail
 
 # Only a push that updates a branch is checked; tags and deletions carry no new code.
