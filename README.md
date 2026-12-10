@@ -615,6 +615,15 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   servers offer resources, the model gets `list_mcp_resources` and `read_mcp_resource`, asked about as MCP tools are;
   binary contents are named, not given, and a read gives at most 100,000 characters.
 
+  Every tool's definition goes with every request, and a few servers can bring hundreds of tools that would fill
+  much of the context before the conversation starts. So once the servers' tools would take more than a tenth of
+  the context window, they are held back: the model gets `tool_search`, whose description names each held tool by
+  server, and a search loads the tools it finds, declared from the next step on and called by their own names, with
+  the usual permission questions. A loaded tool stays for the rest of the session, and a session opened again
+  declares the tools its history called. `"toolSearch": true` holds them back always, `false` never. An ACP client
+  can name tools that are always declared in `_meta.codezal.directTools` of `session/new` and `session/resume`
+  (full names, `*` for any text).
+
   `codezal mcp add <name> -- <command> [args]` (with `--env NAME=VALUE` and `--cwd`) or `codezal mcp add <name>
   --url <url>` (with `--header "Name: value"`) adds a server to every session; `--force` replaces one added before.
   These are kept in `~/.codezal/mcp.json`, owner-only, so `config.json` stays as you wrote it, and a name there wins

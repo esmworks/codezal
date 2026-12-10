@@ -72,14 +72,22 @@ pub(super) fn context_estimate(st: &State, overhead: usize) -> u64 {
     base + added as u64
 }
 
-/// Whether the context is full enough to compact on its own.
-fn compaction_due(
+/// Whether the context is full enough to compact on its own. When a compaction left the context near the line,
+/// what every request carries besides the history (a long system prompt, many tool definitions) fills most of
+/// it, and compacting again at the next step frees almost nothing at the price of a summary each time; so another
+/// waits until the history has grown by as much as a compaction keeps, which it can then summarise.
+pub(super) fn compaction_due(
     st: &State,
     c: &crate::config::Compaction,
     context_window: u64,
     overhead: usize,
 ) -> bool {
-    c.auto && !st.compacted && context_estimate(st, overhead) >= c.threshold(context_window)
+    let estimate = context_estimate(st, overhead);
+    let keep = (context_window / 5).min(c.keep_recent_tokens);
+    c.auto
+        && !st.compacted
+        && estimate >= c.threshold(context_window)
+        && estimate.saturating_sub(st.compacted_to) >= keep
 }
 
 /// The text of a model call's answer, why it ended, and the tokens it took.
@@ -195,7 +203,7 @@ impl Session {
         let model_override = self.state.lock().await.model.clone();
         let window = eng.context_window(model_override.as_deref());
         let overhead =
-            (unmeasured || why != Why::Full).then(|| self.overhead(eng, provider.as_ref()));
+            (unmeasured || why != Why::Full).then(|| self.overhead(eng, provider.as_ref(), window));
         let (items, due) = {
             let st = self.state.lock().await;
             (
@@ -206,7 +214,7 @@ impl Session {
         if why == Why::Full && !due {
             return Compacted::NotNeeded;
         }
-        let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref()));
+        let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref(), window));
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some((split, summarised, kept)) = crate::compact::split_point(&items, keep)
             .and_then(|split| {
@@ -303,6 +311,7 @@ impl Session {
         st.context_tokens = 0;
         st.context_len = 0;
         st.compacted = true;
+        st.compacted_to = after as u64;
         drop(st);
         // The client's context meter would otherwise show the old size until the next call.
         self.notify(
@@ -329,10 +338,15 @@ impl Session {
         Compacted::Done { before, after }
     }
 
-    /// About how many tokens a request carries besides the history: the system prompt and tool definitions.
-    pub(super) fn overhead(&self, eng: &Engine, provider: &dyn Provider) -> usize {
+    /// About how many tokens a request carries besides the history: the system prompt and the tool definitions it
+    /// declares, for a context window of `window`.
+    pub(super) fn overhead(&self, eng: &Engine, provider: &dyn Provider, window: u64) -> usize {
         // Counted with the longest words it may have: plan mode's and those about waiting.
-        let tools = offered(&self.registry(), provider, eng.config.web_search);
+        let tools = self.declared_tools(
+            eng,
+            offered(&self.registry(), provider, eng.config.web_search),
+            window,
+        );
         crate::compact::overhead_tokens(&self.system_prompt(eng, true, true), &tools)
     }
 
@@ -428,5 +442,13 @@ mod tests {
         st.compacted = false;
         let off = crate::config::Compaction { auto: false, ..c };
         assert!(!compaction_due(&st, &off, 1000, 0));
+
+        // A compaction that left the context near the line (800 of 1000, the line at 800) is not followed by
+        // another until the history has grown by what a compaction keeps (100): until then there is little to
+        // summarise.
+        st.compacted_to = 750;
+        assert!(!compaction_due(&st, &c, 1000, 0));
+        st.context_tokens = 850;
+        assert!(compaction_due(&st, &c, 1000, 0));
     }
 }

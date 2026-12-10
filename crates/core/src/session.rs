@@ -42,6 +42,7 @@ mod compaction;
 pub mod goal;
 mod hooks;
 mod mcp_prompts;
+pub(crate) mod on_demand;
 mod permission;
 pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
@@ -93,6 +94,9 @@ pub struct State {
     /// Set by a compaction and cleared by the next answer: until a call has measured the new history, the
     /// estimate alone does not start another one.
     pub compacted: bool,
+    /// About how many tokens the context held right after the last compaction, 0 when there was none since the
+    /// history was opened or replaced; see [`compaction::compaction_due`].
+    pub compacted_to: u64,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
     /// What the last rewind took away, until the next message: [`Session::redo`] puts it back.
@@ -122,6 +126,7 @@ impl State {
             context_tokens: 0,
             context_len: 0,
             compacted: false,
+            compacted_to: 0,
             spent: 0.0,
             nested_instructions: HashSet::new(),
             redo: None,
@@ -170,6 +175,12 @@ pub struct Session {
     /// system prompt. Not stored: a client that wants them sends them each time it opens the session, so changed
     /// instructions apply from then on. Subagents do not get them; they answer this session, not the client.
     pub(crate) instructions: Option<String>,
+    /// MCP tools always declared, as the client named them in `_meta.codezal.directTools` (patterns, `*` for any
+    /// text); the others may be held back until the model loads them ([`on_demand`]).
+    pub(crate) direct_tools: Vec<String>,
+    /// The held-back MCP tools the model loaded, in the order it did; they stay declared for the rest of the
+    /// session.
+    pub(crate) loaded_tools: StdMutex<Vec<String>>,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
@@ -251,6 +262,8 @@ impl Session {
             parent: None,
             agent: None,
             instructions: None,
+            direct_tools: Vec::new(),
+            loaded_tools: StdMutex::new(Vec::new()),
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             subagent_stops: StdMutex::new(HashMap::new()),
@@ -468,14 +481,15 @@ impl Session {
     /// context is estimated, as no call has measured it yet.
     pub async fn usage(&self, eng: &Engine) -> SessionUpdate {
         let model = self.state.lock().await.model.clone();
+        let window = eng.context_window(model.as_deref());
         let overhead = eng
             .resolve(model.as_deref())
-            .map(|(p, _)| self.overhead(eng, p.as_ref()))
+            .map(|(p, _)| self.overhead(eng, p.as_ref(), window))
             .unwrap_or(0);
         let used = context_estimate(&*self.state.lock().await, overhead);
         SessionUpdate::UsageUpdate {
             used,
-            size: eng.context_window(model.as_deref()),
+            size: window,
             cost: self.cost().await,
             meta: None,
         }
@@ -823,6 +837,13 @@ impl Session {
                 .or_else(|| eng.config.thinking.clone());
             let planning = self.state.lock().await.mode == MODE_PLAN;
             let mut items = self.state.lock().await.items.clone();
+            // A tool called in the history is declared, though its call may come from before it was held back.
+            self.load_called(&items);
+            let tools = self.declared_tools(
+                eng,
+                offered(&registry, provider.as_ref(), eng.config.web_search),
+                eng.context_window(model_override.as_deref()),
+            );
             codezal_providers::documents::fit_documents(
                 &mut items,
                 crate::pictures::pdf_input(eng, provider_id.as_deref(), &model, provider.as_ref()),
@@ -831,7 +852,7 @@ impl Session {
                 model: model.clone(),
                 system: self.system_prompt(eng, planning, client.wakes()),
                 items,
-                tools: offered(&registry, provider.as_ref(), eng.config.web_search),
+                tools,
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
                 effort,

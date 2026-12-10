@@ -387,6 +387,7 @@ async fn handle(
             let req: NewSessionRequest = parse(params)?;
             let cwd = absolute_cwd(&req.cwd)?;
             let instructions = client_instructions(req.meta.as_ref())?;
+            let direct_tools = client_direct_tools(req.meta.as_ref())?;
             let id = uuid::Uuid::new_v4().to_string();
             engine
                 .store
@@ -400,6 +401,7 @@ async fn handle(
                 engine.config.default_mode.clone(),
             );
             s.instructions = instructions;
+            s.direct_tools = direct_tools;
             let project_problems = apply_project(engine, &mut s);
             let s = Arc::new(s);
             s.add_tool(Arc::new(SubagentTool::new(&s.cwd, engine.home())));
@@ -745,7 +747,7 @@ fn initialize() -> Value {
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
             "providers": {},
-            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true, "question": true, "wake": true}}
+            "_meta": {"steering": {"supported": true}, "codezal": {"instructions": true, "question": true, "wake": true, "directTools": true}}
         },
         "agentInfo": {"name": "codezal", "title": "Codezal", "version": env!("CARGO_PKG_VERSION")},
         "authMethods": []
@@ -813,6 +815,7 @@ async fn open_session(
     // Checked first, as `session/new` does, so a malformed request leaves an open session as it was.
     let cwd = absolute_cwd(&req.cwd)?;
     let instructions = client_instructions(req.meta.as_ref())?;
+    let direct_tools = client_direct_tools(req.meta.as_ref())?;
     if let Some(s) = engine.session(&req.session_id) {
         if s.is_running() {
             return Err(RpcError::invalid_request(
@@ -858,6 +861,7 @@ async fn open_session(
     s.parent = parent;
     s.agent = agent;
     s.instructions = instructions;
+    s.direct_tools = direct_tools;
     s.state.get_mut().spent = spent;
     s.state.get_mut().goal = goal;
     // A side chat only reads, whatever mode new sessions start in.
@@ -892,6 +896,25 @@ fn client_instructions(meta: Option<&Value>) -> Result<Option<String>, RpcError>
         Some(_) => Err(RpcError::invalid_params(
             "_meta.codezal.instructions must be a string",
         )),
+    }
+}
+
+/// The MCP tools a client wants declared in every request, in `_meta.codezal.directTools`: names or patterns (`*`
+/// for any text) of full tool names, `mcp__<server>__<tool>`. The others may be held back until the model loads
+/// them ([`crate::session::on_demand`]); a client knows which of its tools nearly every turn uses.
+fn client_direct_tools(meta: Option<&Value>) -> Result<Vec<String>, RpcError> {
+    let invalid =
+        || RpcError::invalid_params("_meta.codezal.directTools must be a list of strings");
+    match meta
+        .and_then(|m| m.get("codezal"))
+        .and_then(|c| c.get("directTools"))
+    {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(invalid))
+            .collect(),
+        Some(_) => Err(invalid()),
     }
 }
 
@@ -1139,6 +1162,10 @@ async fn connect_mcp(
             with_resources.push(conn.clone());
         }
         s.mcp.lock().await.push(conn);
+    }
+    // The search stands for the servers' tools when they are many; see `on_demand`.
+    if states.iter().any(|st| st.tools > 0) {
+        s.add_tool(Arc::new(crate::session::on_demand::ToolSearchTool));
     }
     if let Ok(mut all) = s.mcp_servers.lock() {
         *all = states;

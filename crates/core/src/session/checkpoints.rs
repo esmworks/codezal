@@ -394,6 +394,7 @@ impl Session {
         st.context_tokens = 0;
         st.context_len = 0;
         st.compacted = false;
+        st.compacted_to = 0;
         if let Err(e) = eng.store.rewrite(&self.id, &st.items) {
             tracing::error!("session {}: cannot write history: {e:#}", self.id);
         }

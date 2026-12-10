@@ -56,6 +56,9 @@ pub struct Config {
     /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking
     /// those APIs, which may not; `false` nowhere.
     pub web_search: Option<bool>,
+    /// Whether MCP servers' tools are held back until the model loads them with `tool_search`. Unset, they are
+    /// once they would take more than a tenth of the context window; `true` always; `false` never.
+    pub tool_search: Option<bool>,
     /// How hard models think (`low`, `medium`, `high`, `xhigh`, `max`); `None` leaves it to each model's
     /// default.
     pub thinking: Option<String>,
@@ -287,6 +290,7 @@ pub(crate) struct FileConfig {
     image_input: Option<bool>,
     pdf_input: Option<bool>,
     web_search: Option<bool>,
+    tool_search: Option<bool>,
     thinking: Option<String>,
     check_for_updates: Option<bool>,
     auto_update: Option<bool>,
@@ -839,6 +843,7 @@ impl Config {
             image_input: file.image_input.unwrap_or(true),
             pdf_input: file.pdf_input,
             web_search: file.web_search,
+            tool_search: file.tool_search,
             check_for_updates: file.check_for_updates.unwrap_or(true),
             auto_update: file.auto_update.unwrap_or(true),
             memory: file.memory.unwrap_or(true),

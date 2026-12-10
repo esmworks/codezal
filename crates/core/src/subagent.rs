@@ -368,6 +368,7 @@ impl Session {
         s.parent = Some(self.id.clone());
         s.jobs = self.jobs.clone();
         s.registry = StdMutex::new(child_registry(&self.registry(), &agent));
+        s.direct_tools = self.direct_tools.clone();
         s.agent = Some(agent);
         let s = Arc::new(s);
         self.children.lock().await.insert(id, s.clone());
