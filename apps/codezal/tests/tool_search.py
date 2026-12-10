@@ -4,8 +4,8 @@ Usage: tool_search.py <codezal binary> <scratch dir>. Exits non-zero with a mess
 
 The server has many tools with long descriptions, more than a tenth of the context window together, so the first
 request declares `tool_search` in their place, and the one tool the client names in `_meta.codezal.directTools`.
-The model searches, and the next request declares what it found, which it then calls. A session opened again in a
-new process declares the tool its history called.
+The model searches twice at once, once by words and once by a name, and the next request declares what it found,
+which it then calls. A session opened again in a new process declares the tool its history called.
 """
 
 import json
@@ -17,8 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXE, SCRATCH = sys.argv[1], sys.argv[2]
 REQUESTS = []  # the tool names of each model request
+SIZES = []  # how long the tool definitions of each model request are, in characters
+# Each step is the calls of one response: two searches at once, then a call of what they found.
 STEPS = {
-    "bill": [("tool_search", {"query": "send an invoice to a customer"}), ("mcp__shop__send_invoice", {"to": "a"})],
+    "bill": [[("tool_search", {"query": "send an invoice to a customer"}), ("tool_search", {"query": "op_3"})],
+             [("mcp__shop__send_invoice", {"to": "a"})]],
     "again": [],
 }
 SERVER = r'''
@@ -61,14 +64,19 @@ class Http(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         REQUESTS.append([t["function"]["name"] for t in body.get("tools", [])])
+        SIZES.append(len(json.dumps(body.get("tools", []))))
         turn = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
         steps = STEPS.get(text_of(body["messages"][turn]).split()[0], [])
         done = sum(1 for m in body["messages"][turn:] if m["role"] == "tool")
-        if done >= len(steps):
+        step = 0
+        while step < len(steps) and done > 0:
+            done -= len(steps[step])
+            step += 1
+        if step >= len(steps):
             return self.stream([{"content": "Done."}], "stop")
-        name, args = steps[done]
-        deltas = [{"tool_calls": [{"index": 0, "id": f"c{done}", "type": "function",
-                                   "function": {"name": name, "arguments": json.dumps(args)}}]}]
+        deltas = [{"tool_calls": [{"index": i, "id": f"c{step}_{i}", "type": "function",
+                                   "function": {"name": name, "arguments": json.dumps(args)}}]}
+                  for i, (name, args) in enumerate(steps[step])]
         return self.stream(deltas, "tool_calls")
 
     def stream(self, deltas, finish):
@@ -162,12 +170,14 @@ first, second, third = REQUESTS
 check("tool_search" in first and "mcp__shop__ping" in first, f"first {first}")
 check(not any(t.startswith("mcp__shop__op_") or t == "mcp__shop__send_invoice" for t in first), f"first {first}")
 check(second[: len(first)] == first, f"the list only grows at its end: {first} then {second}")
-check("mcp__shop__send_invoice" in second[len(first):], f"second {second}")
-check(not any(t.startswith("mcp__shop__op_") for t in second), f"second {second}")
+check(second[len(first):] == ["mcp__shop__send_invoice", "mcp__shop__op_3"], f"second {second}")
 check(third == second, f"third {third}")
-check(len(results) == 2, f"results {results}")
+# Sixty-odd long definitions are about 130,000 characters; the search names them in a line each.
+check(SIZES[0] < 20000, f"the first request's tools are {SIZES[0]} characters")
+check(len(results) == 3, f"results {results}")
 check(results[0].startswith("Loaded") and "mcp__shop__send_invoice: Send an invoice" in results[0], f"{results[0]!r}")
-check(results[1] == "called send_invoice", f"{results[1]!r}")
+check(results[1].startswith("Loaded 1 tool") and "mcp__shop__op_3" in results[1], f"{results[1]!r}")
+check(results[2] == "called send_invoice", f"{results[2]!r}")
 
 REQUESTS.clear()
 run("session/resume", {"sessionId": sid, "cwd": project, "mcpServers": [], "_meta": META}, ["again"])

@@ -148,6 +148,10 @@ impl Tool for ToolSearchTool {
     fn needs_permission(&self) -> bool {
         false
     }
+    /// Calls that run alongside others go straight to their tool, and this one must reach the session.
+    fn parallel(&self) -> bool {
+        false
+    }
     fn title(&self, args: &Value) -> String {
         match args.get("query").and_then(Value::as_str) {
             Some(q) => format!("Find tools: {q}"),
@@ -159,8 +163,14 @@ impl Tool for ToolSearchTool {
     }
 }
 
+/// English words too common to tell tools apart: nearly every description has them.
+const COMMON: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is", "it",
+    "its", "of", "on", "or", "that", "the", "this", "to", "with",
+];
+
 /// Words of a text for matching: lower case, split at anything not a letter or a digit and between the words of
-/// `camelCase` and `snake_case` names, a plural's `s` taken off.
+/// `camelCase` and `snake_case` names, a plural's `s` taken off, without [`COMMON`] words.
 fn words(text: &str) -> Vec<String> {
     let mut spaced = String::with_capacity(text.len() + 8);
     let mut prev_lower = false;
@@ -174,7 +184,7 @@ fn words(text: &str) -> Vec<String> {
     spaced
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
+        .filter(|w| !w.is_empty() && !COMMON.contains(w))
         .map(|w| match w.strip_suffix('s') {
             Some(stem) if w.chars().count() > 3 && !w.ends_with("ss") => stem.to_string(),
             _ => w.to_string(),
@@ -214,22 +224,29 @@ fn schema_words(v: &Value, out: &mut Vec<String>) {
 /// first. The others are ranked by how many of the query's words they have, then by how rare those words are among
 /// the candidates, a word in the tool's name counting [`NAME_WEIGHT`] times one in its description or schema.
 pub(crate) fn find(query: &str, candidates: &[ToolSpec], limit: usize) -> Vec<String> {
-    let named: Vec<String> = query
+    let given: Vec<String> = query
         .split(|c: char| c.is_whitespace() || c == ',')
         .map(|w| w.trim().to_lowercase())
         .filter(|w| !w.is_empty())
-        .flat_map(|w| {
-            candidates
-                .iter()
-                .filter(move |t| t.name.to_lowercase() == w || parts(&t.name).1.to_lowercase() == w)
-                .map(|t| t.name.clone())
-        })
         .collect();
     let mut out: Vec<String> = Vec::new();
-    for n in named {
-        if !out.contains(&n) {
-            out.push(n);
+    let mut all_named = true;
+    for w in &given {
+        let mut any = false;
+        for t in candidates {
+            if t.name.to_lowercase() == *w || parts(&t.name).1.to_lowercase() == *w {
+                any = true;
+                if !out.contains(&t.name) {
+                    out.push(t.name.clone());
+                }
+            }
         }
+        all_named &= any;
+    }
+    // A query of names only asks for those tools.
+    if all_named && !out.is_empty() {
+        out.truncate(limit);
+        return out;
     }
     let terms: Vec<String> = {
         let mut seen = HashSet::new();
@@ -556,6 +573,12 @@ mod tests {
             find("create_event, mcp__mail__search_threads", &tools, 5)[..2],
             ["mcp__calendar__create_event", "mcp__mail__search_threads"]
         );
-        assert!(find("weather forecast", &tools, 5).is_empty());
+        // Names alone ask for those tools only.
+        assert_eq!(
+            find("list_events", &tools, 5),
+            vec!["mcp__calendar__list_events"]
+        );
+        // Words every description has do not match.
+        assert!(find("the weather forecast for a city", &tools, 5).is_empty());
     }
 }

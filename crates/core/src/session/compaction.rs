@@ -75,7 +75,8 @@ pub(super) fn context_estimate(st: &State, overhead: usize) -> u64 {
 /// Whether the context is full enough to compact on its own. When a compaction left the context near the line,
 /// what every request carries besides the history (a long system prompt, many tool definitions) fills most of
 /// it, and compacting again at the next step frees almost nothing at the price of a summary each time; so another
-/// waits until the history has grown by as much as a compaction keeps, which it can then summarise.
+/// waits until the history has grown by as much as a compaction keeps, which it can then summarise, or until the
+/// longest answer would no longer fit.
 pub(super) fn compaction_due(
     st: &State,
     c: &crate::config::Compaction,
@@ -87,7 +88,8 @@ pub(super) fn compaction_due(
     c.auto
         && !st.compacted
         && estimate >= c.threshold(context_window)
-        && estimate.saturating_sub(st.compacted_to) >= keep
+        && (estimate.saturating_sub(st.compacted_to) >= keep
+            || estimate >= context_window.saturating_sub(u64::from(c.max_output_tokens)))
 }
 
 /// The text of a model call's answer, why it ended, and the tokens it took.
@@ -450,5 +452,16 @@ mod tests {
         assert!(!compaction_due(&st, &c, 1000, 0));
         st.context_tokens = 850;
         assert!(compaction_due(&st, &c, 1000, 0));
+        // Nor is the longest answer left without room: with 100 of it, past 900 a compaction is due whatever came
+        // before.
+        let answers = crate::config::Compaction {
+            max_output_tokens: 100,
+            ..c
+        };
+        st.compacted_to = 880;
+        st.context_tokens = 700;
+        assert!(!compaction_due(&st, &answers, 1000, 0));
+        st.context_tokens = 810;
+        assert!(compaction_due(&st, &answers, 1000, 0));
     }
 }
