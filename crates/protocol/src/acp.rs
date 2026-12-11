@@ -600,6 +600,8 @@ pub struct RewindParams {
 pub struct PromptRequest {
     pub session_id: String,
     pub prompt: Vec<ContentBlock>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

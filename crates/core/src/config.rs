@@ -56,9 +56,15 @@ pub struct Config {
     /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking
     /// those APIs, which may not; `false` nowhere.
     pub web_search: Option<bool>,
-    /// Whether MCP servers' tools are held back until the model loads them with `tool_search`. Unset, they are
-    /// once they would take more than a tenth of the context window; `true` always; `false` never.
+    /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
+    /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.
     pub tool_search: Option<bool>,
+    /// Minutes after a turn that the provider's cache of its last request is kept alive, when the turn does not
+    /// say ([`crate::session::keep_warm`]); 0 keeps it for none.
+    pub keep_cache_warm: u64,
+    /// How often the cache is kept alive: a little under its five minutes. `CODEZAL_KEEP_WARM_EVERY` (seconds)
+    /// changes it, for tests that cannot wait.
+    pub keep_warm_every: std::time::Duration,
     /// How hard models think (`low`, `medium`, `high`, `xhigh`, `max`); `None` leaves it to each model's
     /// default.
     pub thinking: Option<String>,
@@ -296,6 +302,7 @@ pub(crate) struct FileConfig {
     pdf_input: Option<bool>,
     web_search: Option<bool>,
     tool_search: Option<bool>,
+    keep_cache_warm: Option<u64>,
     thinking: Option<String>,
     check_for_updates: Option<bool>,
     auto_update: Option<bool>,
@@ -850,6 +857,13 @@ impl Config {
             pdf_input: file.pdf_input,
             web_search: file.web_search,
             tool_search: file.tool_search,
+            keep_cache_warm: file.keep_cache_warm.unwrap_or(0),
+            keep_warm_every: env("CODEZAL_KEEP_WARM_EVERY")
+                .and_then(|s| s.parse().ok())
+                .map_or(
+                    crate::session::keep_warm::EVERY,
+                    std::time::Duration::from_secs,
+                ),
             check_for_updates: file.check_for_updates.unwrap_or(true),
             auto_update: file.auto_update.unwrap_or(true),
             memory: file.memory.unwrap_or(true),

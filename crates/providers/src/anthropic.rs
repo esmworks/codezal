@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::history::{Item, Part};
 use crate::{
-    post_for_json, post_json, search_prompt, sse, EventStream, FinishReason, ModelEvent,
+    post_for_json, post_json, search_prompt, sse, CacheUse, EventStream, FinishReason, ModelEvent,
     ModelRequest, Provider, ProviderConfig, ProviderError, SearchSupport, WebSearch, NO_WEB_SEARCH,
     SEARCH_MAX_TOKENS,
 };
@@ -179,6 +179,37 @@ pub fn body(req: &ModelRequest) -> Value {
         );
     }
     b
+}
+
+/// The body of a request that only keeps `req`'s cache alive: the same prompt, which the API reads from the cache
+/// and does not answer. It refuses that with streaming, so `stream` is left out; nothing else changes, or the
+/// prompt would not be the one cached.
+pub fn keep_warm_body(req: &ModelRequest) -> Value {
+    let mut b = body(req);
+    if let Some(fields) = b.as_object_mut() {
+        fields.remove("stream");
+        fields.insert("max_tokens".into(), json!(0));
+    }
+    b
+}
+
+/// The prompt tokens a response's `usage` names.
+fn cache_use(v: &Value) -> CacheUse {
+    let n = |key: &str| {
+        v.get("usage")
+            .and_then(|u| u.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let (read, written) = (
+        n("cache_read_input_tokens"),
+        n("cache_creation_input_tokens"),
+    );
+    CacheUse {
+        input_tokens: n("input_tokens") + read + written,
+        cache_read_tokens: read,
+        cache_write_tokens: written,
+    }
 }
 
 fn messages_url(base: &str) -> String {
@@ -550,6 +581,18 @@ impl Provider for AnthropicProvider {
         }))
     }
 
+    async fn keep_warm(&self, req: &ModelRequest) -> Result<Option<CacheUse>, ProviderError> {
+        let v = post_for_json(
+            &self.http,
+            &messages_url(&self.cfg.base_url),
+            &self.headers(),
+            req.cache_key.as_deref(),
+            &keep_warm_body(req),
+        )
+        .await?;
+        Ok(Some(cache_use(&v)))
+    }
+
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
         let headers = self.headers();
         let resp = post_json(
@@ -670,6 +713,39 @@ mod tests {
         let messages = bodies[1]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1], json!({"role": "assistant", "content": paused}));
+    }
+
+    #[tokio::test]
+    async fn keeping_the_cache_warm_sends_the_same_prompt_for_no_answer() {
+        let usage = json!({"id": "m", "type": "message", "role": "assistant", "content": [],
+            "stop_reason": "max_tokens",
+            "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20,
+                      "output_tokens": 0}});
+        let server = endpoint(vec![(200, usage)]).await;
+        let req = ModelRequest {
+            model: "m".into(),
+            system: "Be brief.".into(),
+            items: vec![Item::user_text("hi")],
+            tools: vec![],
+            max_tokens: 1000,
+            cache_key: Some("ses-1".into()),
+            effort: Some("high".into()),
+        };
+        let used = provider(&server.base).keep_warm(&req).await.unwrap();
+        assert_eq!(
+            used,
+            Some(CacheUse {
+                input_tokens: 1023,
+                cache_read_tokens: 1000,
+                cache_write_tokens: 20
+            })
+        );
+        let sent = server.bodies.lock().unwrap()[0].clone();
+        let mut expected = body(&req);
+        expected.as_object_mut().unwrap().remove("stream");
+        expected["max_tokens"] = json!(0);
+        assert_eq!(sent, expected);
+        assert!(server.heads.lock().unwrap()[0].contains("x-session-affinity: ses-1"));
     }
 
     #[tokio::test]

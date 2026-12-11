@@ -387,7 +387,13 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   is told the PDF is not shown, even one switched to after the PDF was read.
 - **Prompt caching.** Anthropic requests mark the system prompt and the end of the conversation for the cache, as
   do Claude models on OpenRouter; OpenAI requests carry the session id as `prompt_cache_key` so a session's turns
-  reach the same cache. The TUI's status line shows how much input came from the cache.
+  reach the same cache. The TUI's status line shows how much input came from the cache. An entry lives five minutes
+  from the last request that used it, so a reply after a pause writes the whole context again. `"keepCacheWarm": 30`
+  in the config keeps it for 30 minutes after a turn: every four minutes the turn's last request is sent again for
+  nothing but its prompt (`max_tokens: 0`), which reads the cache for a small part of a write. It stops at the next
+  turn, and at the first such request that fails or finds the cache gone. An ACP client can ask per turn in
+  `_meta.codezal.keepCacheWarm` of `session/prompt` (minutes, `0` for none), say for a turn it scheduled itself.
+  Anthropic's API only; each such request is in the usage ledger.
 - **Reasoning.** Anthropic models' reasoning blocks are kept in the session and sent back unchanged, so the model
   keeps its line of thought across tool calls. If the API refuses them (the conversation before them changed, or
   the model did), the history is sent once more without them.

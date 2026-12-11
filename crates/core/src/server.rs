@@ -233,13 +233,17 @@ where
                 // The turn is reserved here, in message order, so a cancel sent right after the prompt finds it.
                 // A wake has no prompt: the session's news is its message.
                 let started = if method == method::SESSION_PROMPT {
-                    parse::<PromptRequest>(params).map(|req| (req.session_id, Some(req.prompt)))
+                    parse::<PromptRequest>(params).and_then(|req| {
+                        let warm = keep_cache_warm(req.meta.as_ref())?;
+                        Ok((req.session_id, Some(req.prompt), warm))
+                    })
                 } else {
-                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None))
+                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None, None))
                 }
-                .and_then(|(sid, prompt)| {
+                .and_then(|(sid, prompt, warm)| {
                     let s = session(&engine, &sid)?;
                     let start = s.begin_turn()?;
+                    s.keep_warm_for(warm);
                     Ok((s, start, prompt))
                 });
                 match started {
@@ -294,6 +298,7 @@ where
     for s in engine.all_sessions() {
         // A waiter holds the client, which would keep the writer below waiting for more.
         s.wake.close();
+        s.stop_keeping_warm();
         close_mcp(&s).await;
     }
     drop(peer);
@@ -453,6 +458,7 @@ async fn handle(
             if let Some(s) = open {
                 s.cancel();
                 s.wake.close();
+                s.stop_keeping_warm();
                 close_mcp(&s).await;
                 if s.parent.is_none() {
                     s.jobs.stop_all();
@@ -466,6 +472,7 @@ async fn handle(
             if let Some(s) = engine.remove_session(&p.session_id) {
                 s.cancel();
                 s.wake.close();
+                s.stop_keeping_warm();
                 close_mcp(&s).await;
                 if s.parent.is_none() {
                     s.jobs.stop_all();
@@ -896,6 +903,22 @@ fn client_instructions(meta: Option<&Value>) -> Result<Option<String>, RpcError>
         Some(_) => Err(RpcError::invalid_params(
             "_meta.codezal.instructions must be a string",
         )),
+    }
+}
+
+/// The minutes a client wants the provider's cache of a turn kept alive after it, in `_meta.codezal.keepCacheWarm`
+/// of `session/prompt` ([`crate::session::keep_warm`]); `None` when it does not say.
+fn keep_cache_warm(meta: Option<&Value>) -> Result<Option<u64>, RpcError> {
+    match meta
+        .and_then(|m| m.get("codezal"))
+        .and_then(|c| c.get("keepCacheWarm"))
+    {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+            RpcError::invalid_params(
+                "_meta.codezal.keepCacheWarm must be a whole number of minutes",
+            )
+        }),
     }
 }
 

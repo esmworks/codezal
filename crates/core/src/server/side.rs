@@ -89,6 +89,7 @@ async fn drop_open(engine: &Engine, id: &str) {
     if let Some(s) = engine.remove_session(id) {
         s.cancel();
         s.wake.close();
+        s.stop_keeping_warm();
         close_mcp(&s).await;
     }
 }

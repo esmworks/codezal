@@ -336,6 +336,21 @@ pub trait Provider: Send + Sync {
     ) -> Result<WebSearch, ProviderError> {
         Err(ProviderError::Protocol(NO_WEB_SEARCH.into()))
     }
+
+    /// Sends `req` again for nothing but its prompt, so the provider's cache of it lives on; `None` when the
+    /// provider has no such request, as a cache it keeps by itself needs none.
+    async fn keep_warm(&self, _req: &ModelRequest) -> Result<Option<CacheUse>, ProviderError> {
+        Ok(None)
+    }
+}
+
+/// The prompt tokens of a request answered from the cache alone ([`Provider::keep_warm`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUse {
+    /// The whole prompt: what was not cached, what was written to the cache and what was read from it.
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 /// Builds the client for `cfg`.

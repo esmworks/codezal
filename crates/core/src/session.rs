@@ -41,6 +41,7 @@ mod checkpoints;
 mod compaction;
 pub mod goal;
 mod hooks;
+pub(crate) mod keep_warm;
 mod mcp_prompts;
 pub(crate) mod on_demand;
 mod permission;
@@ -181,6 +182,12 @@ pub struct Session {
     /// Held-back MCP tools the history calls by their own names, in the order called; they stay declared for the
     /// rest of the session.
     pub(crate) called_tools: StdMutex<Vec<String>>,
+    /// The current turn's last model call, kept to keep its cache alive after the turn ([`keep_warm`]).
+    pub(crate) last_call: StdMutex<Option<keep_warm::LastCall>>,
+    /// Stops keeping the cache alive, while it is.
+    pub(crate) warm: StdMutex<Option<CancellationToken>>,
+    /// Minutes the coming turn asked its cache kept after it; `None` leaves it to the config.
+    pub(crate) warm_for: StdMutex<Option<u64>>,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
@@ -264,6 +271,9 @@ impl Session {
             instructions: None,
             direct_tools: Vec::new(),
             called_tools: StdMutex::new(Vec::new()),
+            last_call: StdMutex::new(None),
+            warm: StdMutex::new(None),
+            warm_for: StdMutex::new(None),
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             subagent_stops: StdMutex::new(HashMap::new()),
@@ -525,6 +535,7 @@ impl Session {
                 "a turn is already running in this session",
             ));
         }
+        self.stop_keeping_warm();
         *t = Some(TurnCtl {
             cancel: cancel.clone(),
             steer: tx,
@@ -589,6 +600,8 @@ impl Session {
         if matches!(&result, Ok(r) if r.stop_reason == StopReason::Cancelled) {
             self.goal_stopped(eng, client).await;
         }
+        // Before the turn ends, so the next turn, which stops it, cannot start first.
+        self.keep_warm_after_turn(eng);
         drop(turn);
         // Steering that arrived after the last check gets an error through its dropped ack.
         rx.close();
@@ -857,6 +870,7 @@ impl Session {
                 cache_key: Some(self.id.clone()),
                 effort,
             };
+            self.note_call(eng, &provider, provider_id.as_deref(), &req);
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
                 _ = cancel.cancelled() => return Ok(done(StopReason::Cancelled, &usage)),
