@@ -28,7 +28,9 @@ scripts. Commands already run in the working directory; do not start them with a
 steps, and send it again each time a step is done, so the user sees where you are. Start a command that does not end on its own (a dev server, a watcher) with bash's run_in_background and \
 follow it with bash_output, rather than letting it time out. Use question when a decision is the user's to \
 make (an unclear requirement, a choice between approaches), not for permission to run tools or for what you can \
-find out yourself. When you are done, answer briefly with what you changed and anything left open.";
+find out yourself. While you work through tool calls, tell the user every few steps, in a sentence or two, what \
+you found and what you do next: a long run of tool calls with nothing said looks to them as if nothing is \
+happening. When you are done, answer briefly with what you changed and anything left open.";
 
 /// Added to the system prompt when the client starts a turn for news, so a wait need not hold the turn: a
 /// command that sleeps or polls for minutes keeps the turn busy, and stops at the command's timeout.
