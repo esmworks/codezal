@@ -20,6 +20,9 @@ use super::{offered, Session, State};
 const SUMMARY_ROOM_PERCENT: [usize; 4] = [100, 70, 50, 35];
 /// Longest summary asked for; notes much longer than this would take back the room compaction freed.
 const SUMMARY_MAX_TOKENS: u32 = 16_384;
+/// How many times the summary's length limit is widened when a model that reasons first used it up: its
+/// reasoning counts against the limit, and some models cannot be told not to reason.
+const SUMMARY_WIDEN: u32 = 4;
 
 /// Why a compaction runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,6 +197,27 @@ impl Session {
         cancel: &CancellationToken,
         why: Why<'_>,
     ) -> Compacted {
+        let done = self
+            .compact_once(eng, client, provider, model, cancel, why)
+            .await;
+        // A summary that failed would fail the same way before every call, each paid for: the next is tried once
+        // the history has grown by as much as a compaction keeps, as after one that worked.
+        if why == Why::Full && matches!(done, Compacted::Failed(_)) {
+            let mut st = self.state.lock().await;
+            st.compacted_to = context_estimate(&st, 0);
+        }
+        done
+    }
+
+    async fn compact_once(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        provider: &Arc<dyn codezal_providers::Provider>,
+        model: &str,
+        cancel: &CancellationToken,
+        why: Why<'_>,
+    ) -> Compacted {
         let focus = match why {
             Why::Asked { focus } => focus,
             Why::Full | Why::TooLong => None,
@@ -234,6 +258,15 @@ impl Session {
         // then it is sent again with less room, each time shortened further.
         let room = ((window as usize) * 6 / 10)
             .saturating_sub(previous.map_or(0, crate::compact::text_tokens));
+        // Summarising needs little reasoning; where the session reasons at a level, the summary is asked at the
+        // lowest, so that reasoning leaves the notes their room.
+        let effort = {
+            let st = self.state.lock().await;
+            st.thinking.clone().or_else(|| eng.config.thinking.clone())
+        }
+        .map(|_| "low".to_string());
+        let mut max_tokens = eng.config.max_output_tokens.min(SUMMARY_MAX_TOKENS);
+        let mut widened = false;
         let mut attempt = 0;
         let notes = loop {
             let Some(percent) = SUMMARY_ROOM_PERCENT.get(attempt) else {
@@ -251,9 +284,9 @@ impl Session {
                     focus,
                 ))],
                 tools: Vec::new(),
-                max_tokens: eng.config.max_output_tokens.min(SUMMARY_MAX_TOKENS),
+                max_tokens,
                 cache_key: Some(self.id.clone()),
-                effort: None,
+                effort: effort.clone(),
             };
             let summary = tokio::select! {
                 s = collect_text(provider.as_ref(), &req) => s,
@@ -267,7 +300,16 @@ impl Session {
                     .await;
             }
             match summary {
-                // Notes cut off by the length limit lose their last sections, the next steps among them.
+                // Notes cut off by the length limit lose their last sections, the next steps among them. Reasoning
+                // may have taken the limit: it is asked again once with more room, the transcript as it was.
+                Ok((_, Some(FinishReason::Length), _)) if !widened => {
+                    widened = true;
+                    max_tokens = max_tokens.saturating_mul(SUMMARY_WIDEN);
+                    attempt -= 1;
+                    tracing::warn!(
+                        "the summary was cut off at its length limit; asking with more room"
+                    );
+                }
                 Ok((_, Some(FinishReason::Length), _)) => {
                     return Compacted::Failed("the summary was cut off at its length limit".into())
                 }
