@@ -132,6 +132,9 @@ pub enum FinishReason {
 pub enum ModelEvent {
     TextDelta(String),
     ReasoningDelta(String),
+    /// A short note the model writes for the person between its tool calls: what it found, what it does next. It
+    /// arrives as the text of a thinking block, which is still sent back with the history as it came.
+    Update(String),
     /// A finished reasoning block that has to be sent back with the history (see [`Item::Reasoning`]).
     Reasoning {
         text: String,

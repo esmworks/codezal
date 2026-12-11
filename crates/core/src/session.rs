@@ -907,6 +907,9 @@ impl Session {
             // produced them, which Anthropic checks reasoning blocks against. `segment` is text not placed yet.
             let mut body: Vec<Item> = Vec::new();
             let mut segment = String::new();
+            // What the person was last sent in this call: an answer's text or a note between tool calls, which a blank
+            // line keeps apart when one follows the other.
+            let mut said: Option<Said> = None;
             let flush = |body: &mut Vec<Item>, segment: &mut String| {
                 if !segment.is_empty() {
                     body.push(Item::Assistant {
@@ -928,8 +931,17 @@ impl Session {
                         Some(Ok(ModelEvent::TextDelta(t))) => {
                             text.push_str(&t);
                             segment.push_str(&t);
-                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(t), message_id: None });
+                            let shown = if said == Some(Said::Update) { format!("\n\n{t}") } else { t };
+                            said = Some(Said::Text);
+                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None });
                         }
+                        // Kept in the history as the thinking block it came in, so neither `text` nor `segment`.
+                        Some(Ok(ModelEvent::Update(t))) if t.trim() != INTERRUPTED_UPDATE => {
+                            let shown = if said == Some(Said::Text) { format!("\n\n{t}") } else { t };
+                            said = Some(Said::Update);
+                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None });
+                        }
+                        Some(Ok(ModelEvent::Update(_))) => {}
                         Some(Ok(ModelEvent::ReasoningDelta(t))) => {
                             self.notify(client, SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(t), message_id: None });
                         }
@@ -1180,6 +1192,16 @@ fn provider_error(e: ProviderError) -> RpcError {
         other => RpcError::internal(other.to_string()),
     }
 }
+
+/// What a model call last sent the person ([`ModelEvent::TextDelta`] or [`ModelEvent::Update`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Text,
+    Update,
+}
+
+/// The note that stands for work a response cut short ended; the work is resumed, so the person is not shown it.
+const INTERRUPTED_UPDATE: &str = "This part of the response was interrupted before it finished.";
 
 #[cfg(test)]
 mod tests {

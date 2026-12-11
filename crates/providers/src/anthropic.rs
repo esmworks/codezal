@@ -13,6 +13,22 @@ use crate::{
 };
 
 pub const API_VERSION: &str = "2023-06-01";
+/// The beta that returns the short notes a model writes between tool calls ([`gives_updates`]).
+const UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
+
+/// Whether `model` writes the notes between its tool calls as thinking blocks, which come back empty unless asked
+/// for with `display: "updates"`; without them a long turn says nothing to the person until it ends.
+pub fn gives_updates(model: &str) -> bool {
+    [
+        "claude-fable-5",
+        "claude-mythos-5-1",
+        "claude-mythos-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ]
+    .iter()
+    .any(|m| model.contains(m))
+}
 
 pub struct AnthropicProvider {
     pub(crate) cfg: ProviderConfig,
@@ -157,7 +173,18 @@ pub fn body(req: &ModelRequest) -> Value {
             json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]),
         );
     }
-    if let Some(effort) = &req.effort {
+    if gives_updates(&req.model) {
+        // The notes between tool calls, without the reasoning; asked for whatever the effort, as they are the
+        // only words a long turn has before its answer.
+        crate::set_field(
+            &mut b,
+            "thinking",
+            json!({"type": "adaptive", "display": "updates"}),
+        );
+        if let Some(effort) = &req.effort {
+            crate::set_field(&mut b, "output_config", json!({ "effort": effort }));
+        }
+    } else if let Some(effort) = &req.effort {
         // A summary of the reasoning is shown; without asking, current models send its blocks empty.
         crate::set_field(
             &mut b,
@@ -226,6 +253,9 @@ pub struct AnthropicDecoder {
     tool_blocks: BTreeMap<u64, (String, String, String)>,
     /// Reasoning blocks being streamed: their text and signature.
     thinking_blocks: BTreeMap<u64, (String, Option<String>)>,
+    /// Whether the request asked for the notes between tool calls, so the text of a thinking block is one of them
+    /// ([`ModelEvent::Update`]) and not reasoning.
+    pub updates: bool,
     /// The whole prompt: uncached input plus what was written to and read from the cache.
     input_tokens: u64,
     cache_read: u64,
@@ -235,6 +265,14 @@ pub struct AnthropicDecoder {
 }
 
 impl AnthropicDecoder {
+    fn thinking_text(&self, text: String) -> ModelEvent {
+        if self.updates {
+            ModelEvent::Update(text)
+        } else {
+            ModelEvent::ReasoningDelta(text)
+        }
+    }
+
     pub fn feed(
         &mut self,
         event: Option<&str>,
@@ -295,7 +333,7 @@ impl AnthropicDecoder {
                         .unwrap_or_default()
                         .to_string();
                     if !text.is_empty() {
-                        out.push(ModelEvent::ReasoningDelta(text.clone()));
+                        out.push(self.thinking_text(text.clone()));
                     }
                     let signature = block
                         .get("signature")
@@ -334,7 +372,7 @@ impl AnthropicDecoder {
                             if let Some(b) = self.thinking_blocks.get_mut(&index) {
                                 b.0.push_str(t);
                             }
-                            out.push(ModelEvent::ReasoningDelta(t.into()));
+                            out.push(self.thinking_text(t.into()));
                         }
                     }
                     Some("signature_delta") => {
@@ -505,6 +543,21 @@ impl AnthropicProvider {
         headers
     }
 
+    /// The headers of a request for `model`, with the beta its body asks for added to any already set.
+    fn headers_for(&self, model: &str) -> BTreeMap<String, String> {
+        let mut headers = self.headers();
+        if gives_updates(model) {
+            let beta = headers.entry("anthropic-beta".into()).or_default();
+            if !beta.split(',').any(|b| b.trim() == UPDATES_BETA) {
+                if !beta.is_empty() {
+                    beta.push(',');
+                }
+                beta.push_str(UPDATES_BETA);
+            }
+        }
+        headers
+    }
+
     async fn search_with(
         &self,
         model: &str,
@@ -585,7 +638,7 @@ impl Provider for AnthropicProvider {
         let v = post_for_json(
             &self.http,
             &messages_url(&self.cfg.base_url),
-            &self.headers(),
+            &self.headers_for(&req.model),
             req.cache_key.as_deref(),
             &keep_warm_body(req),
         )
@@ -594,7 +647,7 @@ impl Provider for AnthropicProvider {
     }
 
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
-        let headers = self.headers();
+        let headers = self.headers_for(&req.model);
         let resp = post_json(
             &self.http,
             &messages_url(&self.cfg.base_url),
@@ -607,7 +660,10 @@ impl Provider for AnthropicProvider {
         let stream = futures::stream::unfold(
             (
                 Box::pin(events),
-                AnthropicDecoder::default(),
+                AnthropicDecoder {
+                    updates: gives_updates(&req.model),
+                    ..Default::default()
+                },
                 std::collections::VecDeque::new(),
             ),
             |(mut events, mut dec, mut queue)| async move {
@@ -830,6 +886,32 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.to_string().contains("too_many_requests"), "{e}");
+    }
+
+    #[test]
+    fn notes_between_tool_calls_are_asked_for_only_from_models_that_write_them() {
+        let req = |model: &str, effort: Option<&str>| ModelRequest {
+            model: model.into(),
+            system: String::new(),
+            items: vec![Item::user_text("go")],
+            tools: vec![],
+            max_tokens: 10,
+            cache_key: None,
+            effort: effort.map(str::to_string),
+        };
+        let updates = json!({"type": "adaptive", "display": "updates"});
+        assert_eq!(body(&req("claude-fable-5-2", None))["thinking"], updates);
+        let b = body(&req("claude-opus-5-5", Some("medium")));
+        assert_eq!(b["thinking"], updates);
+        assert_eq!(b["output_config"]["effort"], "medium");
+        // An older model shows its reasoning's summary when it thinks, and is sent no thinking when it was not asked to.
+        assert_eq!(
+            body(&req("claude-opus-4-8", Some("high")))["thinking"]["display"],
+            "summarized"
+        );
+        assert!(body(&req("claude-opus-4-8", None))
+            .get("thinking")
+            .is_none());
     }
 
     #[test]
