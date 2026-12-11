@@ -35,6 +35,7 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         msgs = body["messages"]
+        self.size = len(json.dumps([m for m in msgs if m["role"] != "system"]))
         system = text(msgs[0]) if msgs[0]["role"] == "system" else ""
         summariser = "working notes" in system
         with LOCK:
@@ -42,6 +43,7 @@ class Provider(BaseHTTPRequestHandler):
                 "summariser": summariser,
                 "limit": body.get("max_tokens", body.get("max_completion_tokens")),
                 "effort": body.get("reasoning_effort"),
+                "size": len(json.dumps([m for m in msgs if m["role"] != "system"])) // 4,
             })
             n = sum(1 for r in REQUESTS if r["summariser"])
         if summariser:
@@ -64,8 +66,10 @@ class Provider(BaseHTTPRequestHandler):
         for d in deltas:
             chunk = {"choices": [{"index": 0, "delta": d, "finish_reason": None}]}
             self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+        # The prompt's size as its messages', so the context measured after a failed compaction is still over the
+        # line and only the back-off keeps the next call from summarising again.
         end = {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-               "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+               "usage": {"prompt_tokens": self.size // 4, "completion_tokens": 10}}
         self.wfile.write(b"data: " + json.dumps(end).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
 

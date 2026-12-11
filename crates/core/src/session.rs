@@ -98,6 +98,8 @@ pub struct State {
     /// About how many tokens the context held right after the last compaction, 0 when there was none since the
     /// history was opened or replaced; see [`compaction::compaction_due`].
     pub compacted_to: u64,
+    /// Automatic compactions that failed in a row; each makes the next wait for more growth.
+    pub compaction_failures: u32,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
     /// What the last rewind took away, until the next message: [`Session::redo`] puts it back.
@@ -128,6 +130,7 @@ impl State {
             context_len: 0,
             compacted: false,
             compacted_to: 0,
+            compaction_failures: 0,
             spent: 0.0,
             nested_instructions: HashSet::new(),
             redo: None,

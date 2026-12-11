@@ -201,10 +201,25 @@ impl Session {
             .compact_once(eng, client, provider, model, cancel, why)
             .await;
         // A summary that failed would fail the same way before every call, each paid for: the next is tried once
-        // the history has grown by as much as a compaction keeps, as after one that worked.
-        if why == Why::Full && matches!(done, Compacted::Failed(_)) {
-            let mut st = self.state.lock().await;
-            st.compacted_to = context_estimate(&st, 0);
+        // the history has grown by as much as a compaction keeps, then twice that after another failure, and so on
+        // up to sixteen times. The size it starts from is measured as the check before each call measures it.
+        match &done {
+            Compacted::Done { .. } => self.state.lock().await.compaction_failures = 0,
+            Compacted::Failed(_) if why == Why::Full => {
+                let window = eng.context_window(self.state.lock().await.model.as_deref());
+                let unmeasured = self.state.lock().await.context_tokens == 0;
+                let overhead = if unmeasured {
+                    self.overhead(eng, provider.as_ref(), window)
+                } else {
+                    0
+                };
+                let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens);
+                let mut st = self.state.lock().await;
+                st.compaction_failures = st.compaction_failures.saturating_add(1);
+                let growth = keep << (st.compaction_failures - 1).min(4);
+                st.compacted_to = context_estimate(&st, overhead) + growth - keep;
+            }
+            _ => {}
         }
         done
     }
