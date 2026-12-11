@@ -1166,6 +1166,7 @@ async fn connect_mcp(
     // The search stands for the servers' tools when they are many; see `on_demand`.
     if states.iter().any(|st| st.tools > 0) {
         s.add_tool(Arc::new(crate::session::on_demand::ToolSearchTool));
+        s.add_tool(Arc::new(crate::session::on_demand::CallTool));
     }
     if let Ok(mut all) = s.mcp_servers.lock() {
         *all = states;

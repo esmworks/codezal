@@ -1,11 +1,12 @@
-"""MCP tools held back until the model loads them, over ACP, against a model and a server scripted here.
+"""MCP tools held back and run through a search, over ACP, against a model and a server scripted here.
 
 Usage: tool_search.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
-The server has many tools with long descriptions, more than a tenth of the context window together, so the first
-request declares `tool_search` in their place, and the one tool the client names in `_meta.codezal.directTools`.
-The model searches twice at once, once by words and once by a name, and the next request declares what it found,
-which it then calls. A session opened again in a new process declares the tool its history called.
+The server has many tools with long descriptions, more than codezal declares at once, so every request declares
+`tool_search` and `call_tool` in their place, and the one tool the client names in `_meta.codezal.directTools`.
+The model searches twice at once, once by words and once by a name, then runs what it found with `call_tool`, and
+a tool that is not there. The tool list never changes, nor in a session opened again in a new process, and the
+history keeps the calls as the model made them.
 """
 
 import json
@@ -17,11 +18,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXE, SCRATCH = sys.argv[1], sys.argv[2]
 REQUESTS = []  # the tool names of each model request
+CALLED = []  # the names of the calls in each model request's history
 SIZES = []  # how long the tool definitions of each model request are, in characters
-# Each step is the calls of one response: two searches at once, then a call of what they found.
+# Each step is the calls of one response: two searches at once, then a run of what they found and of a tool that is
+# not there.
 STEPS = {
     "bill": [[("tool_search", {"query": "send an invoice to a customer"}), ("tool_search", {"query": "op_3"})],
-             [("mcp__shop__send_invoice", {"to": "a"})]],
+             [("call_tool", {"name": "mcp__shop__send_invoice", "arguments": {"to": "a"}}),
+              ("call_tool", {"name": "mcp__shop__nothing", "arguments": {}})]],
     "again": [],
 }
 SERVER = r'''
@@ -42,7 +46,7 @@ for line in sys.stdin:
     elif meth == "tools/list":
         r = {"tools": tools}
     elif meth == "tools/call":
-        r = {"content": [{"type": "text", "text": "called " + p["name"]}]}
+        r = {"content": [{"type": "text", "text": "called " + p["name"] + " " + json.dumps(p.get("arguments"))}]}
     else:
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "no " + meth}}), flush=True)
         continue
@@ -64,6 +68,7 @@ class Http(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         REQUESTS.append([t["function"]["name"] for t in body.get("tools", [])])
+        CALLED.append([c["function"]["name"] for m in body["messages"] for c in m.get("tool_calls") or []])
         SIZES.append(len(json.dumps(body.get("tools", []))))
         turn = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
         steps = STEPS.get(text_of(body["messages"][turn]).split()[0], [])
@@ -166,22 +171,21 @@ def run(open_method, open_params, prompts):
 sid, results, init = run("session/new", {"cwd": project, "mcpServers": [], "_meta": META}, ["bill"])
 check(init["agentCapabilities"]["_meta"]["codezal"].get("directTools") is True, f"initialize {init}")
 check(len(REQUESTS) == 3, f"requests {REQUESTS}")
-first, second, third = REQUESTS
-check("tool_search" in first and "mcp__shop__ping" in first, f"first {first}")
+first = REQUESTS[0]
+check("tool_search" in first and "call_tool" in first and "mcp__shop__ping" in first, f"first {first}")
 check(not any(t.startswith("mcp__shop__op_") or t == "mcp__shop__send_invoice" for t in first), f"first {first}")
-check(second[: len(first)] == first, f"the list only grows at its end: {first} then {second}")
-check(second[len(first):] == ["mcp__shop__send_invoice", "mcp__shop__op_3"], f"second {second}")
-check(third == second, f"third {third}")
+check(all(r == first for r in REQUESTS), f"the tool list stays the same: {REQUESTS}")
+check(CALLED[2] == ["tool_search", "tool_search", "call_tool", "call_tool"], f"history {CALLED[2]}")
 # Sixty-odd long definitions are about 130,000 characters; the search names them in a line each.
 check(SIZES[0] < 20000, f"the first request's tools are {SIZES[0]} characters")
-check(len(results) == 3, f"results {results}")
-check(results[0].startswith("Loaded") and "mcp__shop__send_invoice: Send an invoice" in results[0], f"{results[0]!r}")
-check(results[1].startswith("Loaded 1 tool") and "mcp__shop__op_3" in results[1], f"{results[1]!r}")
-check(results[2] == "called send_invoice", f"{results[2]!r}")
+check(len(results) == 4, f"results {results}")
+check(results[0].startswith("Found") and "## mcp__shop__send_invoice\nSend an invoice" in results[0]
+      and '"to"' in results[0], f"{results[0]!r}")
+check(results[1].startswith("Found 1 tool") and "## mcp__shop__op_3" in results[1], f"{results[1]!r}")
+check('called send_invoice {"to": "a"}' in results[2:], f"{results[2:]!r}")
+check(any("There is no tool `mcp__shop__nothing`" in r for r in results[2:]), f"{results[2:]!r}")
 
 REQUESTS.clear()
 run("session/resume", {"sessionId": sid, "cwd": project, "mcpServers": [], "_meta": META}, ["again"])
-check(len(REQUESTS) == 1, f"requests {REQUESTS}")
-check("mcp__shop__send_invoice" in REQUESTS[0] and "tool_search" in REQUESTS[0], f"resumed {REQUESTS[0]}")
-check(not any(t.startswith("mcp__shop__op_") for t in REQUESTS[0]), f"resumed {REQUESTS[0]}")
+check(REQUESTS == [first], f"resumed {REQUESTS}")
 print("ok")

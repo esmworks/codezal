@@ -176,11 +176,11 @@ pub struct Session {
     /// instructions apply from then on. Subagents do not get them; they answer this session, not the client.
     pub(crate) instructions: Option<String>,
     /// MCP tools always declared, as the client named them in `_meta.codezal.directTools` (patterns, `*` for any
-    /// text); the others may be held back until the model loads them ([`on_demand`]).
+    /// text); the others may be held back and run through a search ([`on_demand`]).
     pub(crate) direct_tools: Vec<String>,
-    /// The held-back MCP tools the model loaded, in the order it did; they stay declared for the rest of the
-    /// session.
-    pub(crate) loaded_tools: StdMutex<Vec<String>>,
+    /// Held-back MCP tools the history calls by their own names, in the order called; they stay declared for the
+    /// rest of the session.
+    pub(crate) called_tools: StdMutex<Vec<String>>,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
@@ -263,7 +263,7 @@ impl Session {
             agent: None,
             instructions: None,
             direct_tools: Vec::new(),
-            loaded_tools: StdMutex::new(Vec::new()),
+            called_tools: StdMutex::new(Vec::new()),
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             subagent_stops: StdMutex::new(HashMap::new()),
@@ -838,7 +838,7 @@ impl Session {
             let planning = self.state.lock().await.mode == MODE_PLAN;
             let mut items = self.state.lock().await.items.clone();
             // A tool called in the history is declared, though its call may come from before it was held back.
-            self.load_called(&items);
+            self.note_called(&items);
             let tools = self.declared_tools(
                 eng,
                 offered(&registry, provider.as_ref(), eng.config.web_search),
@@ -923,6 +923,8 @@ impl Session {
                         Some(Ok(ModelEvent::ToolCall { call_id, name, arguments })) => {
                             flush(&mut body, &mut segment);
                             body.push(Item::ToolCall { call_id: call_id.clone(), name: name.clone(), arguments: arguments.clone() });
+                            // The history keeps the call as the model made it; a held tool's call runs as the tool's own.
+                            let (name, arguments) = on_demand::unwrap_call(&registry, &self.direct_tools, &name, &arguments);
                             self.announce_call(client, &registry, &call_id, &name, &arguments);
                             calls.push(ToolCallItem { call_id, name, arguments });
                         }

@@ -416,6 +416,7 @@ mod tests {
         let c = crate::config::Compaction {
             auto: true,
             reserve_tokens: Some(200),
+            limit_tokens: None,
             keep_recent_tokens: 100,
             max_output_tokens: 0,
         };

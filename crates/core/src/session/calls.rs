@@ -307,7 +307,7 @@ impl Session {
             let out = self.run_schedule_wakeup(client, &ready.args);
             return self.after_tool(eng, c, out, cancel).await;
         }
-        // Loading tools changes what the session declares, which a tool cannot reach.
+        // The search reads the session's tools, which a tool cannot reach.
         if c.name == super::on_demand::NAME && registry.get(&c.name).is_some() {
             let ready = match self.prepare(eng, client, registry, c, cancel).await {
                 Ok(r) => r,

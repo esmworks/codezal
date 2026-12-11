@@ -3,12 +3,16 @@
 //! the conversation began. Compaction could not help, as it shortens the history and not the tool list, so every
 //! call summarised again and freed almost nothing.
 //!
-//! So once the MCP tools would take more than [`SHARE_PERCENT`] of the window, they are held back. The model gets
-//! [`NAME`] instead, whose description names every held tool. A search loads the tools it finds, which are declared
-//! from the next model call on, and the model calls them by their own names, through the same permission checks as
-//! any tool. A tool stays loaded for the rest of the session, after compaction too. A tool called in the history is
-//! loaded as well, so a session opened again declares the tools its history calls. The loaded tools come after the
-//! others in the order they were loaded, so the tool list only grows at its end.
+//! So once the MCP tools would take more than [`HOLD_TOKENS`], or a tenth of a smaller window, they are held back. The model gets [`NAME`] instead,
+//! whose description names every held tool, and [`CALL`]. A search gives the definitions of the tools it finds in
+//! its result, and the model runs one with [`CALL`], giving its name and arguments. The session turns that call into
+//! a call of the tool itself before announcing it ([`unwrap_call`]), so the permission checks, hooks, titles and the
+//! client see the tool, while the history keeps the call as the model made it.
+//!
+//! The declared tools stay the same for the whole session: a provider caches a request's start, which begins with
+//! the tool list, and a list that changed would make it write the whole context to its cache again. The one
+//! exception is a held tool the history calls by its own name, as a session from before this did: it is declared,
+//! so that every call in the history is of a declared tool.
 //!
 //! A client names the tools that are always given (`_meta.codezal.directTools`, patterns like `enabledTools`): the
 //! few a session uses all the time are cheaper declared than searched for each time.
@@ -16,18 +20,23 @@
 use std::collections::{HashMap, HashSet};
 
 use codezal_providers::{Item, ToolSpec};
-use codezal_tools::{Tool, ToolContext, ToolOutput};
+use codezal_tools::{Registry, Tool, ToolContext, ToolOutput};
 use serde_json::{json, Value};
 
 use super::Session;
 
-/// The name of the search the model loads held tools with.
+/// The name of the search for held tools.
 pub const NAME: &str = "tool_search";
 
-/// The share of the context window, in percent, that the MCP tools may take before they are held back.
+/// The name of the tool that runs a held tool.
+pub const CALL: &str = "call_tool";
+
+/// About how many tokens the MCP tools may take before they are held back: every request pays for its tool
+/// definitions, however large the window. A small window holds them back sooner, from [`SHARE_PERCENT`] of it.
+pub const HOLD_TOKENS: u64 = 20_000;
 pub const SHARE_PERCENT: u64 = 10;
 
-/// How many tools a search loads unless it asks for another number, and the most it may ask for.
+/// How many tools a search gives unless it asks for another number, and the most it may ask for.
 const DEFAULT_LIMIT: usize = 5;
 const MAX_LIMIT: usize = 10;
 
@@ -41,12 +50,13 @@ fn holdable(name: &str, direct: &[String]) -> bool {
 }
 
 /// The tools a request declares, from `all` (the session's, in their order), which holds the search where the
-/// session has it. `setting` is the config's
-/// `toolSearch`: unset, the MCP tools are held back once they would take more than [`SHARE_PERCENT`] of `window`.
+/// session has it. `setting` is the config's `toolSearch`: unset, the MCP tools are held back once they would take
+/// more than [`HOLD_TOKENS`], or [`SHARE_PERCENT`] of a smaller `window`. `called` are held tools the history calls
+/// by their own names, in the order called.
 pub(crate) fn declared(
     all: Vec<ToolSpec>,
     direct: &[String],
-    loaded: &[String],
+    called: &[String],
     window: u64,
     setting: Option<bool>,
 ) -> Vec<ToolSpec> {
@@ -56,13 +66,13 @@ pub(crate) fn declared(
     }
     let (held, mut given): (Vec<ToolSpec>, Vec<ToolSpec>) = all
         .into_iter()
-        .filter(|t| t.name != NAME)
+        .filter(|t| t.name != NAME && t.name != CALL)
         .partition(|t| holdable(&t.name, direct));
     let hold = match setting {
         Some(on) => on,
         None => {
             let size = serde_json::to_string(&held).map_or(0, |t| crate::compact::text_tokens(&t));
-            (size as u64) * 100 > window * SHARE_PERCENT
+            size as u64 > HOLD_TOKENS.min(window * SHARE_PERCENT / 100)
         }
     };
     if held.is_empty() || !hold {
@@ -70,15 +80,16 @@ pub(crate) fn declared(
         return given;
     }
     given.push(search_spec(&held));
+    given.push(call_spec());
     let mut held: HashMap<String, ToolSpec> =
         held.into_iter().map(|t| (t.name.clone(), t)).collect();
-    given.extend(loaded.iter().filter_map(|name| held.remove(name)));
+    given.extend(called.iter().filter_map(|name| held.remove(name)));
     given
 }
 
-/// The held tools called in `items` that are not loaded yet, in the order they were called.
-pub(crate) fn called(items: &[Item], loaded: &[String], direct: &[String]) -> Vec<String> {
-    let mut seen: HashSet<&str> = loaded.iter().map(String::as_str).collect();
+/// The held tools called by their own names in `items` that are not in `known` yet, in the order they were called.
+pub(crate) fn called(items: &[Item], known: &[String], direct: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = known.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     for item in items {
         if let Item::ToolCall { name, .. } = item {
@@ -90,6 +101,36 @@ pub(crate) fn called(items: &[Item], loaded: &[String], direct: &[String]) -> Ve
     out
 }
 
+/// The tool a [`CALL`] call runs and its arguments, when it names a held tool the session has; otherwise the call
+/// as it is, which [`CallTool`] answers with why it did not run.
+pub(crate) fn unwrap_call(
+    registry: &Registry,
+    direct: &[String],
+    name: &str,
+    arguments: &str,
+) -> (String, String) {
+    let same = || (name.to_string(), arguments.to_string());
+    if name != CALL {
+        return same();
+    }
+    let Ok(args) = serde_json::from_str::<Value>(arguments) else {
+        return same();
+    };
+    let Some(target) = args.get("name").and_then(Value::as_str) else {
+        return same();
+    };
+    if !holdable(target, direct) || registry.get(target).is_none() {
+        return same();
+    }
+    let inner = match args.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        // Some models give the arguments as JSON text.
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(json!({})),
+        Some(v) => v.clone(),
+    };
+    (target.to_string(), inner.to_string())
+}
+
 /// The server and the tool's own name of `mcp__<server>__<tool>`.
 fn parts(name: &str) -> (&str, &str) {
     let rest = name.strip_prefix("mcp__").unwrap_or(name);
@@ -97,7 +138,7 @@ fn parts(name: &str) -> (&str, &str) {
 }
 
 /// The search as the model sees it, naming every held tool by server, so the model knows what there is and can
-/// load a tool by its name. The list changes only when the servers' tools do.
+/// ask for a tool by its name. The list changes only when the servers' tools do.
 fn search_spec(held: &[ToolSpec]) -> ToolSpec {
     let mut servers: Vec<(&str, Vec<&str>)> = Vec::new();
     for t in held {
@@ -114,27 +155,46 @@ fn search_spec(held: &[ToolSpec]) -> ToolSpec {
     ToolSpec {
         name: NAME.into(),
         description: format!(
-            "Loads tools of the MCP servers that are not in your tool list yet, so that you can call them from your \
-             next step, by their full names (mcp__<server>__<tool>). Their definitions are kept out until needed \
-             because all of them together would fill your context. Search with a few words for what you want to \
-             do, or give the names of the tools you want; the tools found are loaded and listed with what they do. \
-             A loaded tool stays available for the rest of the session. Load what a task needs at once rather than \
-             one search per step.\n\nTools you can load, by server:\n{}",
+            "Finds tools of the MCP servers, which are not in your tool list because all of them together would \
+             fill your context, and gives what they do and the arguments they take. Run one with {CALL}. Search \
+             with a few words for what you want to do, or give the names of the tools you want. Find what a task \
+             needs at once rather than one search per step; a tool found earlier in this conversation can be run \
+             again without searching.\n\nTools you can find, by server:\n{}",
             listed.join("\n")
         ),
         parameters: json!({
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Words for what you want to do, or tool names (full, or the part after the server's name), separated by spaces or commas"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("The most tools to load; {DEFAULT_LIMIT} unless given")}
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("The most tools to give; {DEFAULT_LIMIT} unless given")}
             },
             "required": ["query"]
         }),
     }
 }
 
-/// The tool in the session's registry, so that the permission checks and hooks find it as they find any tool. The
-/// session runs it ([`Session::run_tool_search`]) and gives the model its description ([`declared`]).
+/// The tool that runs a held tool, as the model sees it.
+fn call_spec() -> ToolSpec {
+    ToolSpec {
+        name: CALL.into(),
+        description: format!(
+            "Runs a tool of an MCP server that {NAME} found, as if it were in your tool list: give its full name \
+             (mcp__<server>__<tool>) and its arguments as its parameters describe. Its permission checks are the \
+             tool's own."
+        ),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The tool's full name, as tool_search gave it"},
+                "arguments": {"type": "object", "description": "The tool's arguments"}
+            },
+            "required": ["name", "arguments"]
+        }),
+    }
+}
+
+/// The search in the session's registry, so that the permission checks and hooks find it as they find any tool.
+/// The session runs it ([`Session::run_tool_search`]) and gives the model its description ([`declared`]).
 pub struct ToolSearchTool;
 
 #[async_trait::async_trait]
@@ -160,6 +220,36 @@ impl Tool for ToolSearchTool {
     }
     async fn run(&self, _args: Value, _ctx: &ToolContext) -> ToolOutput {
         ToolOutput::error("tool_search calls are run by the session")
+    }
+}
+
+/// [`CALL`] in the session's registry. A call naming a held tool never reaches it, as [`unwrap_call`] turns it into
+/// a call of that tool; it answers the others.
+pub struct CallTool;
+
+#[async_trait::async_trait]
+impl Tool for CallTool {
+    fn spec(&self) -> ToolSpec {
+        call_spec()
+    }
+    fn kind(&self) -> codezal_protocol::ToolKind {
+        codezal_protocol::ToolKind::Other
+    }
+    fn needs_permission(&self) -> bool {
+        false
+    }
+    fn title(&self, args: &Value) -> String {
+        match args.get("name").and_then(Value::as_str) {
+            Some(n) => format!("Run {n}"),
+            None => "Run a tool".into(),
+        }
+    }
+    async fn run(&self, args: Value, _ctx: &ToolContext) -> ToolOutput {
+        let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+        ToolOutput::error(format!(
+            "There is no tool `{name}` to run with {CALL}: give the full name of a tool {NAME} found \
+             (mcp__<server>__<tool>). Tools in your tool list are called directly."
+        ))
     }
 }
 
@@ -327,30 +417,30 @@ impl Session {
         all: Vec<ToolSpec>,
         window: u64,
     ) -> Vec<ToolSpec> {
-        let loaded = self
-            .loaded_tools
+        let called = self
+            .called_tools
             .lock()
             .map(|l| l.clone())
             .unwrap_or_default();
         declared(
             all,
             &self.direct_tools,
-            &loaded,
+            &called,
             window,
             eng.config.tool_search,
         )
     }
 
-    /// Loads the held-back tools `items` call, so that every call the history holds is of a declared tool: a
-    /// session opened again, or one whose tools were all declared before, may have called any of them.
-    pub(crate) fn load_called(&self, items: &[Item]) {
-        if let Ok(mut loaded) = self.loaded_tools.lock() {
-            let more = called(items, &loaded, &self.direct_tools);
-            loaded.extend(more);
+    /// Notes the held tools `items` call by their own names, so that every call the history holds is of a declared
+    /// tool. They stay noted, so the tool list does not shrink after a compaction.
+    pub(crate) fn note_called(&self, items: &[Item]) {
+        if let Ok(mut known) = self.called_tools.lock() {
+            let more = called(items, &known, &self.direct_tools);
+            known.extend(more);
         }
     }
 
-    /// Runs a `tool_search` call: finds the held-back tools the query asks for and loads them.
+    /// Runs a `tool_search` call: gives the held tools the query asks for, with their arguments.
     pub(crate) fn run_tool_search(&self, args: &Value) -> ToolOutput {
         let Some(query) = args
             .get("query")
@@ -365,42 +455,36 @@ impl Session {
             .get("limit")
             .and_then(Value::as_u64)
             .map_or(DEFAULT_LIMIT, |l| (l as usize).clamp(1, MAX_LIMIT));
-        let specs = self.registry().specs();
-        let Ok(mut loaded) = self.loaded_tools.lock() else {
-            return ToolOutput::error("the session's tools could not be read");
-        };
-        let candidates: Vec<ToolSpec> = specs
+        let candidates: Vec<ToolSpec> = self
+            .registry()
+            .specs()
             .into_iter()
-            .filter(|t| holdable(&t.name, &self.direct_tools) && !loaded.contains(&t.name))
+            .filter(|t| holdable(&t.name, &self.direct_tools))
             .collect();
         let found = find(query, &candidates, limit);
         if found.is_empty() {
             return ToolOutput::ok(format!(
-                "No tool that is not loaded yet matches \u{201c}{query}\u{201d}. The tools you can load are listed in \
-                 tool_search's description: search with other words, or give a tool's name."
+                "No tool matches \u{201c}{query}\u{201d}. The tools there are are listed in tool_search's \
+                 description: search with other words, or give a tool's name."
             ));
         }
-        loaded.extend(found.iter().cloned());
-        let lines: Vec<String> = found
+        let parts: Vec<String> = found
             .iter()
             .filter_map(|name| candidates.iter().find(|t| &t.name == name))
             .map(|t| {
-                let first = t
-                    .description
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or_default()
-                    .trim();
-                let first: String = first.chars().take(200).collect();
-                format!("- {}: {first}", t.name)
+                format!(
+                    "## {}\n{}\nArguments (JSON Schema): {}",
+                    t.name,
+                    t.description.trim(),
+                    t.parameters
+                )
             })
             .collect();
         ToolOutput::ok(format!(
-            "Loaded {} tool{}; you can call {} from your next step:\n{}",
+            "Found {} tool{}. Run one with {CALL}, giving its name and its arguments:\n\n{}",
             found.len(),
             if found.len() == 1 { "" } else { "s" },
-            if found.len() == 1 { "it" } else { "them" },
-            lines.join("\n")
+            parts.join("\n\n")
         ))
     }
 }
@@ -442,17 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_held_back_only_when_they_would_fill_the_window() {
+    fn tools_are_held_back_once_they_are_many() {
         let builtin = tool("read", "Read a file.", &["path"]);
-        let mut all = vec![builtin.clone(), tool(NAME, "", &[])];
+        let mut all = vec![builtin.clone(), tool(NAME, "", &[]), tool(CALL, "", &[])];
         all.extend(fat_server("big", 40));
-        let window = 200_000;
 
-        let given = declared(all.clone(), &[], &[], window, None);
+        let given = declared(all.clone(), &[], &[], 1_000_000, None);
         assert_eq!(
             names(&given),
-            vec!["read", NAME],
-            "the search stands for every held tool"
+            vec!["read", NAME, CALL],
+            "the search and the call stand for every held tool"
         );
         assert!(
             given[1].description.contains("- big: op_0, op_1"),
@@ -464,45 +547,61 @@ mod tests {
         let small = vec![
             builtin.clone(),
             tool(NAME, "", &[]),
+            tool(CALL, "", &[]),
             tool("mcp__s__a", "A.", &[]),
         ];
         assert_eq!(
-            names(&declared(small.clone(), &[], &[], window, None)),
+            names(&declared(small.clone(), &[], &[], 1_000_000, None)),
             vec!["read", "mcp__s__a"]
         );
         // The config decides either way when it says.
         assert_eq!(
-            names(&declared(small, &[], &[], window, Some(true))),
-            vec!["read", NAME]
+            names(&declared(small, &[], &[], 1_000_000, Some(true))),
+            vec!["read", NAME, CALL]
         );
         assert_eq!(
-            declared(all.clone(), &[], &[], window, Some(false)).len(),
+            declared(all.clone(), &[], &[], 1_000_000, Some(false)).len(),
             41
         );
         let without_search: Vec<ToolSpec> =
             all.iter().filter(|t| t.name != NAME).cloned().collect();
         assert_eq!(
-            declared(without_search, &[], &[], window, Some(true)).len(),
-            41
+            declared(without_search, &[], &[], 1_000_000, Some(true)).len(),
+            42
         );
 
-        // The client's direct tools stay, and the loaded ones come last in the order they were loaded.
-        let loaded = vec!["mcp__big__op_7".to_string(), "mcp__big__op_2".to_string()];
-        let given = declared(all, &["mcp__big__op_3".into()], &loaded, window, None);
+        // The client's direct tools stay, and those the history calls by name come last in the order called.
+        let called = vec!["mcp__big__op_7".to_string(), "mcp__big__op_2".to_string()];
+        let given = declared(
+            all.clone(),
+            &["mcp__big__op_3".into()],
+            &called,
+            1_000_000,
+            None,
+        );
         assert_eq!(
             names(&given),
             vec![
                 "read",
                 "mcp__big__op_3",
                 NAME,
+                CALL,
                 "mcp__big__op_7",
                 "mcp__big__op_2"
             ]
         );
+        // A few small tools are given whole on a large window, and held back on a small one.
+        let mut some = vec![builtin.clone(), tool(NAME, "", &[]), tool(CALL, "", &[])];
+        some.extend(fat_server("mid", 3));
+        assert_eq!(declared(some.clone(), &[], &[], 1_000_000, None).len(), 4);
+        assert_eq!(
+            names(&declared(some, &[], &[], 16_000, None)),
+            vec!["read", NAME, CALL]
+        );
     }
 
     #[test]
-    fn tools_called_in_the_history_are_loaded_in_the_order_they_were_called() {
+    fn tools_called_by_name_in_the_history_are_noted_in_the_order_they_were_called() {
         let call = |name: &str| Item::ToolCall {
             call_id: name.into(),
             name: name.into(),
@@ -519,6 +618,74 @@ mod tests {
             called(&items, &["mcp__g__find".into()], &["mcp__d__*".into()]),
             vec!["mcp__g__send".to_string()]
         );
+    }
+
+    /// A tool of an MCP server, as far as the registry needs one.
+    struct Held;
+
+    #[async_trait::async_trait]
+    impl Tool for Held {
+        fn spec(&self) -> ToolSpec {
+            tool("mcp__shop__send", "Send.", &["to"])
+        }
+        fn kind(&self) -> codezal_protocol::ToolKind {
+            codezal_protocol::ToolKind::Other
+        }
+        fn needs_permission(&self) -> bool {
+            true
+        }
+        fn title(&self, _args: &Value) -> String {
+            "Send".into()
+        }
+        async fn run(&self, _args: Value, _ctx: &ToolContext) -> ToolOutput {
+            ToolOutput::ok("sent")
+        }
+    }
+
+    #[test]
+    fn a_call_of_a_held_tool_becomes_a_call_of_the_tool() {
+        let mut registry = Registry::default();
+        registry.add(std::sync::Arc::new(CallTool));
+        registry.add(std::sync::Arc::new(Held));
+        let held = |name: &str, args: &str| unwrap_call(&registry, &[], name, args);
+        let (name, args) = held(CALL, r#"{"name":"mcp__shop__send","arguments":{"to":"a"}}"#);
+        assert_eq!(name, "mcp__shop__send");
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"to": "a"})
+        );
+        // Arguments given as JSON text, or none.
+        let (_, args) = held(
+            CALL,
+            r#"{"name":"mcp__shop__send","arguments":"{\"to\":\"b\"}"}"#,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"to": "b"})
+        );
+        let (_, args) = held(CALL, r#"{"name":"mcp__shop__send"}"#);
+        assert_eq!(args, "{}");
+        // A direct tool is declared, so it is called by its own name.
+        assert_eq!(
+            unwrap_call(
+                &registry,
+                &["mcp__shop__*".into()],
+                CALL,
+                r#"{"name":"mcp__shop__send"}"#
+            )
+            .0,
+            CALL
+        );
+        // Not a held tool the session has: left as it is, for CallTool to answer.
+        assert_eq!(
+            held(CALL, r#"{"name":"mcp__x__y","arguments":{}}"#),
+            (
+                CALL.to_string(),
+                r#"{"name":"mcp__x__y","arguments":{}}"#.to_string()
+            )
+        );
+        assert_eq!(held("read", "{}"), ("read".to_string(), "{}".to_string()));
+        assert_eq!(held(CALL, "not json").0, CALL);
     }
 
     #[test]

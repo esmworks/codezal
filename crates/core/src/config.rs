@@ -101,6 +101,9 @@ pub struct Compaction {
     /// Context left free: compaction starts once the context passes the window minus this. Unset, it follows
     /// the window of the model in use ([`Compaction::default_reserve`]).
     pub reserve_tokens: Option<u64>,
+    /// The most context compaction lets build up, whatever the window: each call pays for the whole context, so a
+    /// client may want it smaller than a large window allows.
+    pub limit_tokens: Option<u64>,
     /// About how much of the newest history stays as it is.
     pub keep_recent_tokens: u64,
     /// The longest answer asked for, which the default reserve leaves room for.
@@ -123,7 +126,8 @@ impl Compaction {
         let reserve = self
             .reserve_tokens
             .unwrap_or_else(|| Self::default_reserve(context_window, self.max_output_tokens));
-        context_window - reserve.min(context_window / 2)
+        let by_window = context_window - reserve.min(context_window / 2);
+        self.limit_tokens.map_or(by_window, |l| by_window.min(l))
     }
 }
 
@@ -132,6 +136,7 @@ impl Compaction {
 struct FileCompaction {
     auto: Option<bool>,
     reserve_tokens: Option<u64>,
+    limit_tokens: Option<u64>,
     keep_recent_tokens: Option<u64>,
 }
 
@@ -792,6 +797,7 @@ impl Config {
         let compaction = Compaction {
             auto: file_compaction.auto.unwrap_or(true),
             reserve_tokens: file_compaction.reserve_tokens,
+            limit_tokens: file_compaction.limit_tokens,
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
             max_output_tokens,
         };
@@ -1113,6 +1119,7 @@ mod tests {
             Compaction {
                 auto: true,
                 reserve_tokens: None,
+                limit_tokens: None,
                 keep_recent_tokens: 20_000,
                 max_output_tokens: 16_384,
             }
@@ -1135,6 +1142,13 @@ mod tests {
         assert_eq!(c.compaction.threshold(1_000_000), 950_000);
         assert_eq!(c.compaction.keep_recent_tokens, 8000);
         assert!(c.config_problems.is_empty());
+
+        // A limit keeps the context small on a large window, and changes nothing on a smaller one.
+        let file: FileConfig =
+            serde_json::from_str(r#"{"compaction":{"limitTokens":200000}}"#).unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        assert_eq!(c.compaction.threshold(1_000_000), 200_000);
+        assert_eq!(c.compaction.threshold(200_000), 170_000);
 
         // A misspelt key leaves out the section, not the program, and says why.
         let file: FileConfig =

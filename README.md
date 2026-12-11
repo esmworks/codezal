@@ -400,7 +400,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `write` and `edit` are listed after the notes, carried from one compaction to the next. `/compact` compacts at once;
   words after it tell the summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the
   config changes this: `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still
-  happens when a request is refused as too long).
+  happens when a request is refused as too long). `limitTokens` compacts by that size at the latest, whatever the
+  window: every call pays for the whole context, so on a 1M window `{"limitTokens": 200000}` keeps calls cheaper.
 - **`/init`** asks the model to explore the project (how to build, test and lint it, its layout and conventions,
   what an agent must know) and write `AGENTS.md` at the repository's root, or in the working folder outside a
   repository. An `AGENTS.md` already there is improved rather than replaced, and what a `CLAUDE.md`,
@@ -616,13 +617,13 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   binary contents are named, not given, and a read gives at most 100,000 characters.
 
   Every tool's definition goes with every request, and a few servers can bring hundreds of tools that would fill
-  much of the context before the conversation starts. So once the servers' tools would take more than a tenth of
-  the context window, they are held back: the model gets `tool_search`, whose description names each held tool by
-  server, and a search loads the tools it finds, declared from the next step on and called by their own names, with
-  the usual permission questions. A loaded tool stays for the rest of the session, and a session opened again
-  declares the tools its history called. `"toolSearch": true` holds them back always, `false` never. An ACP client
-  can name tools that are always declared in `_meta.codezal.directTools` of `session/new` and `session/resume`
-  (full names, `*` for any text).
+  much of the context before the conversation starts. So once the servers' tools would take more than about 20k
+  tokens (or a tenth of a smaller window), they are held back: the model gets `tool_search`, whose description names each held tool by server and
+  whose result gives the definitions of the tools it finds, and `call_tool`, which runs one of them by name, with
+  the tool's own permission questions. The tool list stays the same for the whole session, since a provider caches
+  a request's start and a changed list would make it write the whole context again. `"toolSearch": true` holds
+  them back always, `false` never. An ACP client can name tools that are always declared in
+  `_meta.codezal.directTools` of `session/new` and `session/resume` (full names, `*` for any text).
 
   `codezal mcp add <name> -- <command> [args]` (with `--env NAME=VALUE` and `--cwd`) or `codezal mcp add <name>
   --url <url>` (with `--header "Name: value"`) adds a server to every session; `--force` replaces one added before.

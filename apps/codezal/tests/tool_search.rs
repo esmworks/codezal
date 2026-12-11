@@ -1,4 +1,4 @@
-//! MCP tools held back until the model loads them (tests/tool_search.py), against a model and a server the script
+//! MCP tools held back and run through a search (tests/tool_search.py), against a model and a server the script
 //! plays.
 // A test crate: a panic here is a failed test, which is what it should be.
 #![allow(
@@ -11,6 +11,6 @@
 mod common;
 
 #[test]
-fn many_mcp_tools_are_declared_once_the_model_searches_for_them() {
+fn many_mcp_tools_are_run_through_a_search_and_the_tool_list_stays_the_same() {
     common::run_script("tool_search.py", "ok");
 }
