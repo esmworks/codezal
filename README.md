@@ -393,6 +393,8 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   nothing but its prompt (`max_tokens: 0`), which reads the cache for a small part of a write. It stops at the next
   turn, and at the first such request that fails or finds the cache gone. An ACP client can ask per turn in
   `_meta.codezal.keepCacheWarm` of `session/prompt` (minutes, `0` for none), say for a turn it scheduled itself.
+  Inside a turn the cache is kept the same way while a tool runs longer than four minutes (waiting on a person,
+  another agent or a long command), for up to 30 minutes, whatever the turn asked: the call after it is certain.
   Anthropic's API only; each such request is in the usage ledger.
 - **Reasoning.** Anthropic models' reasoning blocks are kept in the session and sent back unchanged, so the model
   keeps its line of thought across tool calls. If the API refuses them (the conversation before them changed, or

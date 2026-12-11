@@ -9,6 +9,10 @@
 //! `keepCacheWarm`; a turn a client runs on its own, such as a scheduled one, can ask for none. Keeping stops when
 //! the next turn starts, when the time is up, at the first request that fails, and at the first that did not read
 //! the cache: one that wrote it again costs as much as the turn would, and the next would too.
+//!
+//! Inside a turn the same goes on while its tools run, whatever the turn asked: a tool that waits on a person, on
+//! another agent or on a long command can outlast the five minutes, and the call after it is certain to come. A
+//! request is sent only once a wait has lasted [`EVERY`], so most tool calls send none.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +28,11 @@ use crate::Engine;
 /// How often the cache is kept alive: under its five minutes, with room for a request that starts late.
 pub const EVERY: Duration = Duration::from_secs(4 * 60);
 
+/// The longest a turn's tools are waited on with the cache kept alive.
+const WHILE_TOOLS_MAX: Duration = Duration::from_secs(30 * 60);
+
 /// The last model call of a session's turn: the request, again, keeps its cache alive.
+#[derive(Clone)]
 pub(crate) struct LastCall {
     pub provider: Arc<dyn Provider>,
     pub provider_id: Option<String>,
@@ -53,17 +61,14 @@ impl Session {
             .unwrap_or(eng.config.keep_cache_warm)
     }
 
-    /// Keeps `req` as the turn's last call, when its cache may be kept alive after the turn.
+    /// Keeps `req` as the turn's last call, whose cache is kept alive while its tools run and, when the turn asks,
+    /// after it.
     pub(crate) fn note_call(
         &self,
-        eng: &Engine,
         provider: &Arc<dyn Provider>,
         provider_id: Option<&str>,
         req: &ModelRequest,
     ) {
-        if self.warm_minutes(eng) == 0 {
-            return;
-        }
         if let Ok(mut last) = self.last_call.lock() {
             *last = Some(LastCall {
                 provider: provider.clone(),
@@ -93,12 +98,29 @@ impl Session {
         if minutes == 0 {
             return;
         }
+        self.keep_warm_until(
+            eng,
+            last,
+            Instant::now() + Duration::from_secs(minutes * 60),
+        );
+    }
+
+    /// Starts keeping the cache of the turn's last call alive while its tools run; [`Session::stop_keeping_warm`]
+    /// stops it when they are done.
+    pub(crate) fn keep_warm_while_tools(self: &Arc<Self>, eng: &Arc<Engine>) {
+        let Some(last) = self.last_call.lock().ok().and_then(|l| l.clone()) else {
+            return;
+        };
+        self.keep_warm_until(eng, last, Instant::now() + WHILE_TOOLS_MAX);
+    }
+
+    /// Sends `last` again a little before its cache would go, until `until`.
+    fn keep_warm_until(self: &Arc<Self>, eng: &Arc<Engine>, last: LastCall, until: Instant) {
         self.stop_keeping_warm();
         let token = CancellationToken::new();
         if let Ok(mut w) = self.warm.lock() {
             *w = Some(token.clone());
         }
-        let until = Instant::now() + Duration::from_secs(minutes * 60);
         let every = eng.config.keep_warm_every;
         let (s, eng) = (self.clone(), eng.clone());
         tokio::spawn(async move {

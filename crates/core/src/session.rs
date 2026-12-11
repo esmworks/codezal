@@ -870,7 +870,7 @@ impl Session {
                 cache_key: Some(self.id.clone()),
                 effort,
             };
-            self.note_call(eng, &provider, provider_id.as_deref(), &req);
+            self.note_call(&provider, provider_id.as_deref(), &req);
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
                 _ = cancel.cancelled() => return Ok(done(StopReason::Cancelled, &usage)),
@@ -1080,7 +1080,9 @@ impl Session {
                 }
             }
 
+            self.keep_warm_while_tools(eng);
             let results = self.run_tools(eng, client, &registry, &calls, cancel).await;
+            self.stop_keeping_warm();
             self.push(eng, results).await;
             let children: Vec<Usage> = self
                 .child_usage

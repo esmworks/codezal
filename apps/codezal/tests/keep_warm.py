@@ -4,7 +4,8 @@ Usage: keep_warm.py <codezal binary> <scratch dir>. Exits non-zero with a messag
 
 Keeping is sped up to once a second (CODEZAL_KEEP_WARM_EVERY). A turn that asks for it is followed by requests
 that repeat its last one for nothing but the prompt; the next turn stops them, a turn that asks for none has none
-after it, and keeping stops at the first request that did not read the cache. Each is in the usage ledger.
+after it, and keeping stops at the first request that did not read the cache. While a turn's tool runs longer than
+that, its last request is kept alive too, whether or not the turn asked. Each is in the usage ledger.
 """
 
 import json
@@ -44,6 +45,18 @@ class Provider(BaseHTTPRequestHandler):
 
         event({"type": "message_start", "message": {"usage": {"input_tokens": 2, "output_tokens": 0,
                                                               "cache_creation_input_tokens": 100}}})
+        last = body["messages"][-1]
+        if last["role"] == "user" and any(isinstance(p, dict) and p.get("text") == "wait"
+                                          for p in last["content"] if isinstance(last["content"], list)):
+            # A tool that runs for three seconds.
+            event({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "tool_use", "id": "t1", "name": "bash", "input": {}}})
+            event({"type": "content_block_delta", "index": 0, "delta": {
+                "type": "input_json_delta", "partial_json": json.dumps({"command": "sleep 3"})}})
+            event({"type": "content_block_stop", "index": 0})
+            event({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 3}})
+            event({"type": "message_stop"})
+            return
         event({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Done."}})
         event({"type": "content_block_stop", "index": 0})
@@ -126,6 +139,16 @@ check("result" in prompt(11, "two", 0), "the second turn")
 after = len(PINGS)
 time.sleep(2.5)
 check(len(PINGS) == after, f"{len(PINGS) - after} requests after a turn that asked for none")
+
+# A tool that runs longer than the keeping interval has its turn's last request kept alive while it runs, in a turn
+# that asked for none after it; once the turn is done, none.
+check("result" in prompt(14, "wait", 0), "the turn with a tool")
+during = len(PINGS) - after
+check(during >= 2, f"{during} requests kept the cache alive while the tool ran")
+check(all(p["messages"][-1]["content"][0]["text"] == "wait" for p in PINGS[after:]), f"kept with {PINGS[-1]}")
+after = len(PINGS)
+time.sleep(2.5)
+check(len(PINGS) == after, f"{len(PINGS) - after} requests after the turn with a tool")
 
 # A request that finds the cache gone is the last.
 MISS[0] = True
