@@ -2,8 +2,14 @@
 //! is kept here and the turn's news goes on into it, so going back finds it as it is, still running or done. Its
 //! agent keeps running for it, and what it asks the person waits for them to come back. A turn that ends while its
 //! chat is away closes the session, as leaving it would have.
+//!
+//! A chat whose agent left a command running in the background (see [`crate::detached`]) is kept the same way, with
+//! or without a turn: closing its session would stop the command, and the news the agent gives when it ends would
+//! never come. Once nothing runs in it and it has been quiet a while, its session is closed.
 
 use std::collections::{HashMap, HashSet};
+
+use opencode_kit::model::{Message, Part, ToolStatus};
 
 use codezal_protocol::SessionNotification;
 
@@ -19,7 +25,19 @@ pub struct Away {
     agent: Option<String>,
     cwd: String,
     choices: Option<Choices>,
+    /// Its turn runs; without one it is kept for what runs in the background.
+    live: bool,
+    /// The clock when it last had news.
+    heard: f64,
+    /// The clock when Codezal's own agent was last asked for its commands, while it is kept for them.
+    asked: f64,
 }
+
+/// How long a chat kept for its background work stays after the work ended with no news: the agent answers a
+/// command's end with a turn of its own, which this leaves the time to begin.
+const QUIET: f64 = 60.0;
+/// How often Codezal's own agent is asked for the commands of a chat kept for them.
+const ASK_EVERY: f64 = 10.0;
 
 #[derive(Default)]
 pub struct State {
@@ -51,7 +69,8 @@ pub fn keep(s: &mut Host) -> bool {
     let Some(session) = s.session.clone() else {
         return false;
     };
-    if !s.live || s.opening {
+    let waits = s.detached.runs(&session);
+    if (!s.live && !waits) || s.opening {
         return false;
     }
     let fold = std::mem::replace(&mut s.fold, Fold::new(crate::host::DRAFT));
@@ -69,6 +88,9 @@ pub fn keep(s: &mut Host) -> bool {
             agent: s.chat_agent.clone(),
             cwd: s.cwd.clone(),
             choices,
+            live: s.live,
+            heard: s.clock,
+            asked: s.clock,
         },
     );
     true
@@ -85,7 +107,7 @@ pub fn back(s: &mut Host, id: &str) -> bool {
         s.choices.open = Some((id.to_owned(), c));
     }
     s.session = Some(id.to_owned());
-    s.live = true;
+    s.live = away.live;
     s.opening = false;
     s.settled = true;
     true
@@ -98,6 +120,7 @@ pub fn update(s: &mut Host, n: &SessionNotification) -> bool {
         return false;
     };
     away.fold.apply(&n.update, now);
+    away.heard = s.clock;
     true
 }
 
@@ -120,8 +143,74 @@ pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
         return true;
     }
     away.fold.end(how, s.now_ms);
+    if s.detached.runs(session) {
+        away.live = false;
+        away.heard = s.clock;
+        s.away.chats.insert(session.to_owned(), away);
+        return true;
+    }
     finish(s, session, away.agent);
     true
+}
+
+/// Closes the chats kept only for their background work once it ended and they have been quiet a while.
+pub fn tick(s: &mut Host, tx: &mut rune::Tx) {
+    if s.away.chats.values().any(|a| !a.live) {
+        tx.wake_after(std::time::Duration::from_secs(5));
+    }
+    release(s);
+}
+
+fn release(s: &mut Host) {
+    let clock = s.clock;
+    // Codezal's own agent says what runs only when asked; another's says it in its updates.
+    let due: Vec<String> = s
+        .away
+        .chats
+        .iter_mut()
+        .filter(|(_, a)| !a.live && a.agent.is_none() && clock - a.asked >= ASK_EVERY)
+        .map(|(id, a)| {
+            a.asked = clock;
+            id.clone()
+        })
+        .collect();
+    for session in due {
+        s.ask(Ask::Jobs { session });
+    }
+    let done: Vec<String> = s
+        .away
+        .chats
+        .iter()
+        .filter(|(id, a)| {
+            !a.live && clock - a.heard >= QUIET && !s.detached.runs(id) && !calls_run(&a.fold)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in done {
+        if let Some(mut away) = s.away.chats.remove(&id) {
+            away.fold.end(Ended::Done, s.now_ms);
+            finish(s, &id, away.agent);
+        }
+    }
+}
+
+/// Whether a call of the chat's last reply still runs: the agent's own turn goes on.
+fn calls_run(fold: &Fold) -> bool {
+    let last = fold.transcript.messages.iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => Some(a),
+        _ => None,
+    });
+    last.is_some_and(|a| {
+        a.parts.iter().any(|p| {
+            matches!(
+                p,
+                Part::Tool {
+                    status: ToolStatus::Pending | ToolStatus::Running,
+                    ..
+                }
+            )
+        })
+    })
 }
 
 /// Takes back a message the agent refused from a chat that is away.
@@ -156,6 +245,7 @@ pub fn gone(s: &mut Host, agent: Option<&str>, why: &str) {
         if let Some(mut away) = s.away.chats.remove(&id) {
             away.fold.end(Ended::Failed(why.to_owned()), now);
             forget_asks(s, &id);
+            s.detached.forget(&id);
         }
     }
 }
@@ -166,6 +256,7 @@ fn finish(s: &mut Host, session: &str, agent: Option<String>) {
     s.ask(Ask::Close {
         session: session.to_owned(),
     });
+    s.detached.forget(session);
     forget_asks(s, session);
     if let Some(name) = agent {
         let busy = busy(s);
@@ -255,6 +346,57 @@ mod tests {
         s.session = Some("a".into());
         s.new_session();
         assert!(!running(&s, "a"));
+    }
+
+    /// A command of chat `session` that went on in the background, as Claude Code's agent tells of it.
+    fn detach(s: &mut Host, session: &str) {
+        for u in [
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "watch", "kind": "execute",
+                "status": "pending", "_meta": {"terminal_info": {"terminal_id": "t1"}}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+        ] {
+            s.detached
+                .note(session, &serde_json::from_value(u).unwrap());
+        }
+    }
+
+    fn exit(s: &mut Host, session: &str) {
+        let u = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "_meta": {"terminal_exit": {"terminal_id": "t1", "exit_code": null, "signal": null}}});
+        s.detached
+            .note(session, &serde_json::from_value(u).unwrap());
+    }
+
+    #[test]
+    fn a_chat_left_while_its_background_command_runs_is_kept_until_it_ends_and_goes_quiet() {
+        let mut s = Host::for_test("/p");
+        s.session = Some("a".into());
+        detach(&mut s, "a");
+        s.new_session();
+        assert!(running(&s, "a"), "closing it would stop the command");
+        release(&mut s);
+        assert!(running(&s, "a"));
+        exit(&mut s, "a");
+        // The agent's turn that answers the end has time to begin.
+        release(&mut s);
+        assert!(running(&s, "a"));
+        s.clock += QUIET;
+        release(&mut s);
+        assert!(!running(&s, "a"));
+    }
+
+    #[test]
+    fn a_turn_that_ends_away_leaves_its_chat_kept_for_its_background_command() {
+        let mut s = Host::for_test("/p");
+        s.session = Some("a".into());
+        s.live = true;
+        s.new_session();
+        detach(&mut s, "a");
+        assert!(ended(&mut s, "a", Ended::Done));
+        assert!(running(&s, "a"));
+        s.open_session("a", "/p");
+        assert!(!s.live, "no turn runs in it");
+        assert!(!s.opening, "it is found as it is");
     }
 
     #[test]

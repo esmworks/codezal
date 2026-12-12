@@ -22,6 +22,7 @@ mod cards;
 mod choices;
 mod context;
 mod cursors;
+mod detached;
 mod find;
 mod fold;
 mod goal;
@@ -214,6 +215,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | steer::tick(s, tx);
     choices::tick(s);
     prompts::tick(s);
+    away::tick(s, tx);
     let changed = cards::tick(s, tx) | changed;
     if changed {
         tx.instant();

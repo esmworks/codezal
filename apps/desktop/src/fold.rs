@@ -113,6 +113,11 @@ impl Fold {
         }
     }
 
+    /// Whether a stored history is being replayed into it.
+    pub fn replaying(&self) -> bool {
+        self.replaying
+    }
+
     /// The replay is over: the last reply is finished, and what comes next runs now.
     pub fn replayed(&mut self, now: i64) {
         self.touch();
@@ -542,11 +547,30 @@ impl Fold {
                 _ => {}
             }
         }
+        // An agent told that the window reads terminals sends a command's output in `_meta`: all of it so far, or
+        // the next piece. It stands for the command's output as content text does for others.
+        let meta = u.meta.as_ref();
+        if let Some(all) = meta
+            .and_then(|m| m.pointer("/terminal_output/data"))
+            .and_then(Value::as_str)
+        {
+            output = all.to_owned();
+        } else if let Some(more) = meta
+            .and_then(|m| m.pointer("/terminal_output_delta/data"))
+            .and_then(Value::as_str)
+        {
+            output = format!("{}{more}", metadata["output"].as_str().unwrap_or(""));
+        }
         if !output.is_empty() {
             metadata["output"] = output.clone().into();
             if *st == ToolStatus::Error {
                 set_error(metadata, &output);
             }
+        } else if u.status == Some(ToolCallStatus::Failed)
+            && let Some(before) = metadata["output"].as_str().map(str::to_owned)
+        {
+            // The output came in an update of its own, before the one that says the command failed.
+            set_error(metadata, &before);
         }
         for (path, old, new) in changes {
             self.changed(&u.tool_call_id, &path, old.as_deref(), &new);
@@ -651,6 +675,31 @@ mod tests {
         match &fold.transcript.messages[at] {
             Message::Assistant(a) => a,
             m => panic!("not a reply: {m:?}"),
+        }
+    }
+
+    #[test]
+    fn a_command_output_read_from_its_terminal_stands_for_its_output() {
+        let mut f = Fold::new("s1");
+        f.user("build it", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"make","kind":"execute","status":"pending","rawInput":{"command":"make"},"content":[{"type":"terminal","terminalId":"c1"}],"_meta":{"terminal_info":{"terminal_id":"c1"}}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress"}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"terminal_id":"c1","data":"cc a.c\n"}}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"terminal_id":"c1","data":"error\n"}}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"failed","content":[{"type":"terminal","terminalId":"c1"}],"_meta":{"terminal_exit":{"terminal_id":"c1","exit_code":2,"signal":null}}}
+        "#,
+        );
+        match &reply(&f, 1).parts[0] {
+            Part::Tool {
+                status, metadata, ..
+            } => {
+                assert_eq!(status, &ToolStatus::Error);
+                assert_eq!(metadata["output"], "cc a.c\nerror\n");
+            }
+            p => panic!("not a call: {p:?}"),
         }
     }
 

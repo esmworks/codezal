@@ -320,7 +320,20 @@ impl AcpClient {
     /// questions whole, and starts a turn when an idle session has news; one that is not (`codezal exec`) says so,
     /// and the model is told to decide itself.
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
-        let answer = self.ask_initialize(interactive).await?;
+        self.initialize_with(interactive, false).await
+    }
+
+    /// [`AcpClient::initialize`], for a front end that also reads a command's output from the `terminal_output`
+    /// and `terminal_exit` of its updates' `_meta` (an extension other agents share). An agent that knows it then
+    /// keeps the terminal of a command it left in the background open until the command ends, which is the only
+    /// way such a command is seen to run on; the output moves from the call's content into `_meta`, so a front end
+    /// that does not read it asks without.
+    pub async fn initialize_with(
+        &self,
+        interactive: bool,
+        terminals: bool,
+    ) -> Result<Value, RpcError> {
+        let answer = self.ask_initialize(interactive, terminals).await?;
         // Another version's updates would not read as this one's, and would be dropped without a word.
         let version = answer.get("protocolVersion").and_then(Value::as_u64);
         if version != Some(u64::from(codezal_protocol::PROTOCOL_VERSION)) {
@@ -351,7 +364,7 @@ impl AcpClient {
         self.peer.get()
     }
 
-    async fn ask_initialize(&self, interactive: bool) -> Result<Value, RpcError> {
+    async fn ask_initialize(&self, interactive: bool, terminals: bool) -> Result<Value, RpcError> {
         let codezal = if interactive {
             json!({"question": true, "wake": true})
         } else {
@@ -367,7 +380,11 @@ impl AcpClient {
                     // Another agent then says where its sessions can be branched (ACP's session cursors);
                     // a client that does not branch them passes the news over.
                     "session": {"cursors": {}},
-                    "_meta": {"codezal": codezal},
+                    "_meta": if terminals {
+                        json!({"codezal": codezal, "terminal_output": true, "terminal_output_delta": true})
+                    } else {
+                        json!({"codezal": codezal})
+                    },
                 },
                 "clientInfo": {"name": "codezal", "version": env!("CARGO_PKG_VERSION")}
             }),

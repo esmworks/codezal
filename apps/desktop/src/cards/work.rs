@@ -37,9 +37,9 @@ fn waited_on(c: &ToolCall) -> bool {
 
 #[derive(Default)]
 pub struct Work {
-    /// The commands the turn waits on, in every chat, by their call: when each began to run, none while it waits
-    /// for leave. A chat left while one runs and opened again keeps its time.
-    since: HashMap<String, Option<Instant>>,
+    /// The commands the turn waits on, in every chat, by their call: when each was first heard of, and when it
+    /// began to run. A chat left while one runs and opened again keeps its time.
+    since: HashMap<String, (Instant, Option<Instant>)>,
     /// The clock when the times were last drawn.
     beat: f64,
 }
@@ -49,16 +49,17 @@ impl Work {
     pub fn note(&mut self, update: &SessionUpdate) {
         match update {
             SessionUpdate::ToolCall(c) if waited_on(c) => {
+                let now = Instant::now();
                 let runs = c.status == Some(ToolCallStatus::InProgress);
                 self.since
-                    .insert(c.tool_call_id.clone(), runs.then(Instant::now));
+                    .insert(c.tool_call_id.clone(), (now, runs.then_some(now)));
             }
             SessionUpdate::ToolCallUpdate(u) => match u.status {
                 Some(ToolCallStatus::Completed | ToolCallStatus::Failed) => {
                     self.since.remove(&u.tool_call_id);
                 }
                 Some(ToolCallStatus::InProgress) => {
-                    if let Some(t @ None) = self.since.get_mut(&u.tool_call_id) {
+                    if let Some((_, t @ None)) = self.since.get_mut(&u.tool_call_id) {
                         *t = Some(Instant::now());
                     }
                 }
@@ -69,10 +70,12 @@ impl Work {
     }
 
     /// The commands of the open chat's turn that run now, as its transcript has them: the call, the command and
-    /// when it began.
+    /// when it began. Another agent (Claude Code's) may never say a call runs, leaving it pending until it is done:
+    /// its pending commands run from when they were heard of.
     fn shells<'a>(
         &'a self,
         t: &'a Transcript,
+        foreign: bool,
     ) -> impl Iterator<Item = (&'a str, &'a str, Instant)> {
         let replies = t.messages.iter().rev().filter_map(|m| match m {
             Message::Assistant(a) => Some(a),
@@ -81,12 +84,14 @@ impl Work {
         replies.take(4).flat_map(move |a| {
             a.parts.iter().filter_map(move |p| match p {
                 Part::Tool {
-                    id,
-                    title,
-                    status: ToolStatus::Running,
-                    ..
+                    id, title, status, ..
                 } => {
-                    let since = (*self.since.get(id)?)?;
+                    let (heard, ran) = *self.since.get(id)?;
+                    let since = match status {
+                        ToolStatus::Running => ran,
+                        ToolStatus::Pending if foreign => Some(ran.unwrap_or(heard)),
+                        _ => None,
+                    }?;
                     Some((id.as_str(), title.as_str(), since))
                 }
                 _ => None,
@@ -108,7 +113,7 @@ struct Line {
 fn lines(s: &Host) -> Vec<Line> {
     let mut out = Vec::new();
     if s.live {
-        for (call, command, since) in s.cards.work.shells(&s.fold.transcript) {
+        for (call, command, since) in s.cards.work.shells(&s.fold.transcript, s.foreign()) {
             out.push(Line {
                 key: format!("work-shell-{call}"),
                 glyph: &icons::TERMINAL,
@@ -161,7 +166,12 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if s.panel.open || s.on_home() {
         return false;
     }
-    let runs = (s.live && s.cards.work.shells(&s.fold.transcript).next().is_some())
+    let runs = (s.live
+        && s.cards
+            .work
+            .shells(&s.fold.transcript, s.foreign())
+            .next()
+            .is_some())
         || s.panel.background.jobs.iter().any(|j| j.ended.is_none());
     if !runs {
         return false;
@@ -278,7 +288,7 @@ mod tests {
     fn running(w: &Work) -> Vec<&str> {
         w.since
             .iter()
-            .filter(|x| x.1.is_some())
+            .filter(|x| x.1.1.is_some())
             .map(|x| x.0.as_str())
             .collect()
     }
@@ -323,13 +333,29 @@ mod tests {
             w.note(&u);
         }
         let shells: Vec<_> = w
-            .shells(&fold.transcript)
+            .shells(&fold.transcript, false)
             .map(|(id, cmd, _)| (id, cmd))
             .collect();
         assert_eq!(shells, [("a", "cargo test")]);
         let done = status("a", ToolCallStatus::Completed);
         fold.apply(&done, 2);
         w.note(&done);
-        assert_eq!(w.shells(&fold.transcript).count(), 0);
+        assert_eq!(w.shells(&fold.transcript, false).count(), 0);
+    }
+
+    #[test]
+    fn another_agents_command_runs_while_it_is_pending() {
+        let mut fold = crate::fold::Fold::new("s");
+        fold.user("run the tests", 0);
+        let mut w = Work::default();
+        let u = call("a", json!({"command": "cargo test"}), None);
+        fold.apply(&u, 1);
+        w.note(&u);
+        assert_eq!(
+            w.shells(&fold.transcript, false).count(),
+            0,
+            "Codezal's waits for leave"
+        );
+        assert_eq!(w.shells(&fold.transcript, true).count(), 1);
     }
 }

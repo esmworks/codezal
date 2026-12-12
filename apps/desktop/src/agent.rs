@@ -418,11 +418,12 @@ async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<A
             return post.send(Incoming::Gone(e.message));
         }
     } else {
-        let failed = match tokio::time::timeout(FOREIGN_START, client.initialize(true)).await {
-            Ok(Ok(_)) => None,
-            Ok(Err(e)) => Some(e.to_string()),
-            Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
-        };
+        let failed =
+            match tokio::time::timeout(FOREIGN_START, client.initialize_with(true, true)).await {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
+            };
         if let Some(why) = failed {
             client.shutdown().await;
             return post.send(Incoming::Gone(format!(

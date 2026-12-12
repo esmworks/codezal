@@ -83,6 +83,8 @@ pub struct Host {
     /// The model list that opens from the composer.
     pub models: crate::models::State,
     pub cards: crate::cards::State,
+    /// The commands another agent left running in the background, by chat.
+    pub detached: crate::detached::Detached,
     pub search: crate::search::State,
     /// The row under each of the person's messages.
     pub prompts: crate::prompts::State,
@@ -217,6 +219,7 @@ impl Host {
             choices: crate::choices::State::default(),
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
+            detached: crate::detached::Detached::default(),
             search: crate::search::State::default(),
             prompts: crate::prompts::State::default(),
             handoff: Default::default(),
@@ -329,6 +332,7 @@ impl Host {
             if self.live {
                 self.ask(Ask::Cancel { session: s.clone() });
             }
+            self.detached.forget(&s);
             self.ask(Ask::Close { session: s });
         }
         self.session = None;
@@ -666,6 +670,12 @@ impl Host {
                 }
                 // Every chat's, so one left while a command runs keeps its time when it is opened again.
                 self.cards.work.note(&n.update);
+                // A replayed history tells of commands that ended with the agent that ran them.
+                let replayed =
+                    self.session.as_deref() == Some(n.session_id.as_str()) && self.fold.replaying();
+                if !replayed {
+                    self.detached.note(&n.session_id, &n.update);
+                }
                 if crate::away::update(self, &n) {
                     return;
                 }
@@ -818,7 +828,10 @@ impl Host {
                 self.sidebar.error = Some(why);
                 self.ask(Ask::List);
             }
-            Incoming::Jobs { session, result } => self.panel.background.jobs_in(&session, result),
+            Incoming::Jobs { session, result } => {
+                self.detached.listed(&session, &result);
+                self.panel.background.jobs_in(&session, result)
+            }
             Incoming::Checkpoints { session, result } => {
                 crate::prompts::taken(self, session, result)
             }

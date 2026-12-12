@@ -76,6 +76,8 @@ pub struct Background {
     pub error: Option<String>,
     /// A turn ran at the last tick: the list is asked for once more when it ends, for what it left running.
     was_live: bool,
+    /// The commands are another agent's, which has no way to stop one.
+    foreign: bool,
 }
 
 impl Background {
@@ -194,6 +196,26 @@ impl Background {
         self.asked = None;
     }
 
+    /// Reads the open command's output again when the agent counts more than was read; the mark is its count, not
+    /// the file's length, which runs ahead of it while the command writes. True when it was read.
+    fn read_open(&mut self) -> bool {
+        let Some(Open::Job(id)) = &self.open else {
+            return false;
+        };
+        let Some(job) = self.jobs.iter().find(|j| &j.id == id) else {
+            return false;
+        };
+        let read = self.output.as_ref().filter(|o| &o.0 == id).map(|o| o.1);
+        if read == Some(job.bytes) {
+            return false;
+        }
+        let Some((_, out)) = tail(&job.path) else {
+            return false;
+        };
+        self.output = Some((id.clone(), job.bytes, out));
+        true
+    }
+
     /// How many things run now, for the tab's badge.
     pub fn busy(&self) -> usize {
         self.running().count()
@@ -287,12 +309,11 @@ fn tail(path: &str) -> Option<(u64, String)> {
 /// Keeps the tab current while it shows: asks for the commands every two seconds, reads the open command's
 /// output when it grew, and the open subagent's work while it runs. True when anything changed.
 pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
-    // Background commands and subagents' work are listed only by Codezal's agent.
+    let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
     if s.foreign() {
-        return false;
+        return other(s, tx, shows);
     }
     let session = s.session.clone();
-    let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
     let live = s.live;
     let b = &mut s.panel.background;
     b.follow(session.as_deref());
@@ -333,21 +354,47 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
         }
     }
     let b = &mut s.panel.background;
-    if let Some(Open::Job(id)) = &b.open
-        && let Some(job) = b.jobs.iter().find(|j| &j.id == id)
-    {
-        // Read again when the agent counts more output than was read; the mark is its count, not the file's
-        // length, which runs ahead of it while the command writes.
-        let read = b.output.as_ref().filter(|o| &o.0 == id).map(|o| o.1);
-        if read != Some(job.bytes)
-            && let Some((_, out)) = tail(&job.path)
-        {
-            b.output = Some((id.clone(), job.bytes, out));
-            changed = true;
-        }
-    }
+    changed |= b.read_open();
     let left = b.asked.map_or(0.0, |t| (t + every - clock).max(0.05));
     tx.wake_after(Duration::from_secs_f64(left));
+    changed
+}
+
+/// Keeps the list of another agent's commands current. It is not asked: what it left running is known from its
+/// updates (see [`crate::detached`]), and the list is made again from them as often as Codezal's agent is asked.
+fn other(s: &mut Host, tx: &mut Tx, shows: bool) -> bool {
+    let session = s.session.clone();
+    let jobs = session
+        .as_deref()
+        .map(|id| s.detached.jobs(id))
+        .unwrap_or_default();
+    let clock = s.clock;
+    let b = &mut s.panel.background;
+    b.follow(session.as_deref());
+    b.foreign = true;
+    if jobs.is_empty() && b.jobs.is_empty() {
+        return false;
+    }
+    let shape = |v: &[Job]| -> Vec<(String, bool)> {
+        v.iter()
+            .map(|j| (j.id.clone(), j.ended.is_some()))
+            .collect()
+    };
+    let every = if shows { EVERY } else { HIDDEN_EVERY };
+    let due = b.asked.is_none_or(|t| clock - t >= every);
+    let mut changed = false;
+    // A command that began or ended shows at once; the times and sizes move at the usual pace.
+    if due || shape(&jobs) != shape(&b.jobs) {
+        b.jobs = jobs;
+        b.listed = Some(Instant::now());
+        b.asked = Some(clock);
+        changed = true;
+    }
+    changed |= b.read_open();
+    if b.busy() > 0 || shows {
+        let left = b.asked.map_or(0.0, |t| (t + every - clock).max(0.05));
+        tx.wake_after(Duration::from_secs_f64(left));
+    }
     changed
 }
 
@@ -355,7 +402,7 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
 fn counted(s: &Host) -> Option<usize> {
     let n = s.panel.background.busy();
     let shows = s.panel.open && s.panel.active == Some(super::Tab::Background);
-    (n > 0 && !shows && !s.foreign()).then_some(n)
+    (n > 0 && !shows).then_some(n)
 }
 
 /// The composer's count of what runs in the background, which opens the tab that lists it; none while nothing
@@ -446,6 +493,12 @@ fn dot(p: &Pal, live: bool, failed: bool) -> El {
     el().size(7.0, 7.0).radius(4.0).fill(c)
 }
 
+/// Whether a command's end, as the agent words it, is a failure. Another agent says no exit code, and its
+/// commands end as done.
+fn failed(how: &str) -> bool {
+    how != words::done() && !how.contains("code 0")
+}
+
 fn job_detail(j: &Job) -> String {
     let time = words::duration(j.seconds);
     let size = words::bytes(j.bytes);
@@ -465,7 +518,8 @@ fn sub_detail(sub: &Sub) -> String {
     format!("{state} · {}", words::calls(sub.calls.len()))
 }
 
-fn card(p: &Pal, item: &Item<'_>) -> El {
+/// A line of the list; `stops` when its command can be stopped from here.
+fn card(p: &Pal, item: &Item<'_>, stops: bool) -> El {
     let (key, glyph, title, detail, live, failed, open, stop) = match item {
         Item::Job(j) => (
             format!("job-{}", j.id),
@@ -473,9 +527,9 @@ fn card(p: &Pal, item: &Item<'_>) -> El {
             j.command.clone(),
             job_detail(j),
             j.ended.is_none(),
-            j.ended.as_deref().is_some_and(|e| !e.contains("code 0")),
+            j.ended.as_deref().is_some_and(failed),
             Open::Job(j.id.clone()),
-            j.ended.is_none().then(|| stop_job(p, &j.id)),
+            (stops && j.ended.is_none()).then(|| stop_job(p, &j.id)),
         ),
         Item::Sub(sub) => (
             format!("sub-{}", sub.call),
@@ -598,8 +652,8 @@ fn alarm(p: &Pal, a: &Alarm) -> El {
 
 fn list(s: &Host, p: &Pal) -> El {
     let b = &s.panel.background;
-    let running: Vec<El> = b.running().map(|i| card(p, &i)).collect();
-    let finished: Vec<El> = b.finished().map(|i| card(p, &i)).collect();
+    let running: Vec<El> = b.running().map(|i| card(p, &i, !b.foreign)).collect();
+    let finished: Vec<El> = b.finished().map(|i| card(p, &i, !b.foreign)).collect();
     let mut body = col()
         .key("background-list")
         .w_full()
@@ -715,7 +769,7 @@ fn job_view(s: &Host, p: &Pal, j: &Job) -> El {
             p,
             j.command.clone(),
             true,
-            j.ended.is_none().then(|| stop_job(p, &j.id)),
+            (!b.foreign && j.ended.is_none()).then(|| stop_job(p, &j.id)),
         ))
         .child(
             text(job_detail(j))
