@@ -127,16 +127,13 @@ pub async fn run(o: Options) -> Result<()> {
     let mut ended_with_newline = true;
     // The answer after the last tool call: what a script wants back.
     let mut last = String::new();
+    let mut events_open = true;
     let result = loop {
+        // Events first: the client queues a turn's updates before its response, so an answer that streams in
+        // right before the turn ends is printed rather than lost to a pick of the finished turn.
         tokio::select! {
-            r = &mut turn => break r?,
-            _ = tokio::signal::ctrl_c() => {
-                if !o.json {
-                    eprintln!("\n[cancelling]");
-                }
-                client.cancel(&sid);
-            }
-            ev = events.recv() => match ev {
+            biased;
+            ev = events.recv(), if events_open => match ev {
                 Some(Event::Update(n)) => {
                     let parent = n.update_parent();
                     match n.update {
@@ -215,8 +212,16 @@ pub async fn run(o: Options) -> Result<()> {
                 Some(Event::Question { reply, .. }) => drop(reply),
                 // Not sent to a client that does not say it wakes; one run is one turn here.
                 Some(Event::Wakeup { .. }) => {}
-                Some(Event::Closed) | None => {}
+                Some(Event::Closed) => {}
+                None => events_open = false,
+            },
+            _ = tokio::signal::ctrl_c() => {
+                if !o.json {
+                    eprintln!("\n[cancelling]");
+                }
+                client.cancel(&sid);
             }
+            r = &mut turn => break r?,
         }
     };
     if !ended_with_newline {
