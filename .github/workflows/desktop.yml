@@ -5,8 +5,9 @@ name: desktop
 # it. macOS is checked to still compile; its signed and notarized disk image is made on a Mac with
 # scripts/package-macos.sh, since the signing identity lives in that Mac's keychain.
 #
-# Run by hand with "release" set to an existing v* (or, for 2.2.0, desktop-v*) tag, it also attaches the packages to
-# that release.
+# Published as a v* release, or run by hand with "release" set to an existing v* (or, for 2.2.0, desktop-v*) tag, it
+# also attaches the packages to that release: a window looks only at releases that carry its package, so a release
+# without them leaves every installed window where it is.
 
 on:
   push:
@@ -24,6 +25,8 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/desktop.yml
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release:
@@ -34,10 +37,10 @@ on:
 permissions:
   contents: read
 
-# A newer push makes an older build of the same branch moot; a run started by hand is never cut short by one.
+# A newer push makes an older build of the same branch moot; a run for a release or started by hand is never cut short.
 concurrency:
   group: desktop-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -140,14 +143,16 @@ jobs:
         working-directory: apps/desktop
 
   release:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.release != '')
+      || (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) }}
     needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.release }}
+      TAG: ${{ inputs.release || github.event.release.tag_name }}
     steps:
       - uses: actions/download-artifact@v4
         with:
