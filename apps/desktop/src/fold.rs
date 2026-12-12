@@ -9,7 +9,7 @@
 //! carry no times and its replies no model: the footer under a reply then shows no made-up duration. Replies run in
 //! the window carry the model the chat had when the message went.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use codezal_protocol::{
     ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
@@ -34,6 +34,8 @@ pub struct Fold {
     open: Option<usize>,
     /// Each call's kind and title, which later updates of it may leave out.
     calls: HashMap<String, (Option<ToolKind>, String)>,
+    /// The calls whose output so far came from their terminal, which the next piece of it adds to.
+    termed: HashSet<String>,
     next: u64,
     pub title: Option<String>,
     pub cost: Option<String>,
@@ -84,6 +86,7 @@ impl Fold {
             },
             open: None,
             calls: HashMap::new(),
+            termed: HashSet::new(),
             next: 0,
             title: None,
             cost: None,
@@ -501,6 +504,7 @@ impl Fold {
     }
 
     fn update_call(&mut self, u: &ToolCallUpdate) {
+        let termed = self.termed.contains(&u.tool_call_id);
         let (kind, title) = self
             .calls
             .get(&u.tool_call_id)
@@ -549,17 +553,27 @@ impl Fold {
         }
         // An agent told that the window reads terminals sends a command's output in `_meta`: all of it so far, or
         // the next piece. It stands for the command's output as content text does for others.
+        // A piece adds to what the terminal showed before; the first one replaces what the call showed otherwise,
+        // such as the text of a refusal, which the terminal then shows again.
         let meta = u.meta.as_ref();
+        let mut from_terminal = false;
         if let Some(all) = meta
             .and_then(|m| m.pointer("/terminal_output/data"))
             .and_then(Value::as_str)
         {
             output = all.to_owned();
+            from_terminal = true;
         } else if let Some(more) = meta
             .and_then(|m| m.pointer("/terminal_output_delta/data"))
             .and_then(Value::as_str)
         {
-            output = format!("{}{more}", metadata["output"].as_str().unwrap_or(""));
+            let before = if termed {
+                metadata["output"].as_str().unwrap_or("")
+            } else {
+                ""
+            };
+            output = format!("{before}{more}");
+            from_terminal = true;
         }
         if !output.is_empty() {
             metadata["output"] = output.clone().into();
@@ -571,6 +585,9 @@ impl Fold {
         {
             // The output came in an update of its own, before the one that says the command failed.
             set_error(metadata, &before);
+        }
+        if from_terminal {
+            self.termed.insert(u.tool_call_id.clone());
         }
         for (path, old, new) in changes {
             self.changed(&u.tool_call_id, &path, old.as_deref(), &new);
@@ -699,6 +716,26 @@ mod tests {
                 assert_eq!(status, &ToolStatus::Error);
                 assert_eq!(metadata["output"], "cc a.c\nerror\n");
             }
+            p => panic!("not a call: {p:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_command_shows_its_refusal_once() {
+        // As Claude Code's agent sends it: the refusal as content, then again as the terminal's output.
+        let mut f = Fold::new("s1");
+        f.user("run it", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"exit 3","kind":"execute","status":"pending","rawInput":{"command":"exit 3"},"content":[{"type":"terminal","terminalId":"c1"}],"_meta":{"terminal_info":{"terminal_id":"c1"}}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Bash was not run."}}]}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"terminal_id":"c1","data":"Bash was not run."}}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","content":[{"type":"terminal","terminalId":"c1"}],"_meta":{"terminal_exit":{"terminal_id":"c1","exit_code":null,"signal":null}}}
+        "#,
+        );
+        match &reply(&f, 1).parts[0] {
+            Part::Tool { metadata, .. } => assert_eq!(metadata["output"], "Bash was not run."),
             p => panic!("not a call: {p:?}"),
         }
     }

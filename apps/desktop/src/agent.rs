@@ -403,6 +403,13 @@ fn log_for(launch: &Launch) -> PathBuf {
 /// How long another agent has to answer `initialize`: it may fetch itself on its first start.
 const FOREIGN_START: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Whether the agent is told that the window reads terminals (see [`AcpClient::initialize_with`]): Claude Code's,
+/// whose commands then come as terminals that stay open while one runs in the background, as the window was seen to
+/// read them. Another agent may word them otherwise, or never end one, which would keep its chat open for nothing.
+fn reads_terminals(launch: &Launch) -> bool {
+    launch.command_line().contains("claude-agent-acp")
+}
+
 async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<Ask>, post: Post) {
     let launch = match launch {
         Ok(l) => l,
@@ -418,12 +425,16 @@ async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<A
             return post.send(Incoming::Gone(e.message));
         }
     } else {
-        let failed =
-            match tokio::time::timeout(FOREIGN_START, client.initialize_with(true, true)).await {
-                Ok(Ok(_)) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
-            };
+        let failed = match tokio::time::timeout(
+            FOREIGN_START,
+            client.initialize_with(true, reads_terminals(&launch)),
+        )
+        .await
+        {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some(format!("no answer within {} s", FOREIGN_START.as_secs())),
+        };
         if let Some(why) = failed {
             client.shutdown().await;
             return post.send(Incoming::Gone(format!(
@@ -891,5 +902,26 @@ fn ended(client: &AcpClient, r: Result<Value, RpcError>) -> Ended {
         Ok(v) if v.get("stopReason").is_some_and(|r| r == "cancelled") => Ended::Stopped,
         Ok(_) => Ended::Done,
         Err(e) => Ended::Failed(client.failure_text(&e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_claude_code_s_agent_is_told_of_terminals() {
+        let named = |program: &str, args: &[&str]| Launch {
+            program: program.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+            name: Some("x".into()),
+        };
+        assert!(reads_terminals(&named("claude-agent-acp", &[])));
+        assert!(reads_terminals(&named(
+            "npx",
+            &["-y", "@agentclientprotocol/claude-agent-acp"]
+        )));
+        assert!(!reads_terminals(&named("codex-acp", &[])));
     }
 }

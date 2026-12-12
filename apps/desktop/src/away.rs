@@ -31,6 +31,10 @@ pub struct Away {
     heard: f64,
     /// The clock when Codezal's own agent was last asked for its commands, while it is kept for them.
     asked: f64,
+    /// The clock when nothing was first seen running in it, while it is kept for its background work.
+    idle: Option<f64>,
+    /// The agent wrote into it while no turn of the person's ran: the answer to a command's end.
+    spoke: bool,
 }
 
 /// How long a chat kept for its background work stays after the work ended with no news: the agent answers a
@@ -91,6 +95,8 @@ pub fn keep(s: &mut Host) -> bool {
             live: s.live,
             heard: s.clock,
             asked: s.clock,
+            idle: None,
+            spoke: false,
         },
     );
     true
@@ -121,6 +127,7 @@ pub fn update(s: &mut Host, n: &SessionNotification) -> bool {
     };
     away.fold.apply(&n.update, now);
     away.heard = s.clock;
+    away.spoke |= !away.live;
     true
 }
 
@@ -146,6 +153,7 @@ pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
     if s.detached.runs(session) {
         away.live = false;
         away.heard = s.clock;
+        away.idle = None;
         s.away.chats.insert(session.to_owned(), away);
         return true;
     }
@@ -177,21 +185,41 @@ fn release(s: &mut Host) {
     for session in due {
         s.ask(Ask::Jobs { session });
     }
-    let done: Vec<String> = s
-        .away
-        .chats
-        .iter()
-        .filter(|(id, a)| {
-            !a.live && clock - a.heard >= QUIET && !s.detached.runs(id) && !calls_run(&a.fold)
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
+    // The quiet is counted from the later of its last news and the moment nothing ran: an end that is no update
+    // (Codezal's own command, seen ended in its list) leaves the agent's answer the time to begin.
+    let mut done = Vec::new();
+    for (id, a) in s.away.chats.iter_mut().filter(|(_, a)| !a.live) {
+        if s.detached.runs(id) || calls_run(&a.fold) {
+            a.idle = None;
+            continue;
+        }
+        let idle = *a.idle.get_or_insert(clock);
+        if clock - idle.max(a.heard) >= QUIET {
+            done.push(id.clone());
+        }
+    }
     for id in done {
         if let Some(mut away) = s.away.chats.remove(&id) {
             away.fold.end(Ended::Done, s.now_ms);
+            if away.spoke {
+                told(s, &id);
+            }
             finish(s, &id, away.agent);
         }
     }
+}
+
+/// What the agent wrote into a chat kept for its background work is news, as the end of a turn is: the chat moves
+/// up the list, and the person is told.
+fn told(s: &mut Host, session: &str) {
+    if let Some(c) = s.record.get(session) {
+        let (agent, cwd) = (c.agent.clone(), c.cwd.clone());
+        let now = chrono::Utc::now().to_rfc3339();
+        s.record.touch(session, &agent, &cwd, None, &now);
+        s.store_record();
+    }
+    crate::notify::tell(s, session, crate::notify::News::Ended(&Ended::Done));
+    s.ask(Ask::List);
 }
 
 /// Whether a call of the chat's last reply still runs: the agent's own turn goes on.
@@ -380,6 +408,30 @@ mod tests {
         // The agent's turn that answers the end has time to begin.
         release(&mut s);
         assert!(running(&s, "a"));
+        s.clock += QUIET;
+        release(&mut s);
+        assert!(!running(&s, "a"));
+    }
+
+    #[test]
+    fn a_chat_kept_for_codezal_s_command_waits_after_the_list_shows_it_ended() {
+        let mut s = Host::for_test("/p");
+        s.session = Some("a".into());
+        let list = |v: serde_json::Value| Ok(serde_json::from_value(v).unwrap());
+        s.detached.listed(
+            "a",
+            &list(json!({"jobs": [{"id": "bg1", "command": "make", "path": "/tmp/o", "seconds": 1.0, "bytes": 0}]})),
+        );
+        s.new_session();
+        assert!(running(&s, "a"));
+        // Long after its last news, the list shows the command ended: no update says so.
+        s.clock += 10.0 * QUIET;
+        s.detached.listed("a", &list(json!({"jobs": []})));
+        release(&mut s);
+        assert!(
+            running(&s, "a"),
+            "the agent's answer to the end has time to begin"
+        );
         s.clock += QUIET;
         release(&mut s);
         assert!(!running(&s, "a"));

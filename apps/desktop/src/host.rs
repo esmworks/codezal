@@ -451,7 +451,7 @@ impl Host {
         self.ask(Ask::List);
     }
 
-    fn store_record(&self) {
+    pub(crate) fn store_record(&self) {
         if let Err(e) = self.record.store(self.record_path.as_deref()) {
             eprintln!("codezal-desktop: could not keep the list of chats: {e}");
         }
