@@ -2,7 +2,7 @@
   "name": "@esmworks/codezal",
   "version": "2.7.1",
   "description": "A coding agent for the terminal that speaks the Agent Client Protocol",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "homepage": "https://github.com/esmworks/codezal",
   "repository": {
     "type": "git",

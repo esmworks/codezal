@@ -3,7 +3,7 @@ name = "codezal-desktop"
 description = "A desktop window for codezal: it runs `codezal acp` and talks to it over ACP, as the terminal UI does."
 version = "2.7.1"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT"
 publish = false
 
 # Its own workspace: the UI crates need another toolchain and the patch block below, and their few hundred
