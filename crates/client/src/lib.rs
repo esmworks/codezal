@@ -338,11 +338,11 @@ impl AcpClient {
     }
 
     /// The text for a failed request: for another agent asking to be signed in, the ways it lists
-    /// ([`Peer::sign_in_hint`]); otherwise the error's message.
+    /// ([`Peer::sign_in_hint`]); otherwise the error's message and its details.
     pub fn failure_text(&self, e: &RpcError) -> String {
         match self.peer.get() {
             Some(p) if !p.codezal && e.code == AUTH_REQUIRED => p.sign_in_hint(),
-            _ => e.message.clone(),
+            _ => error_text(e),
         }
     }
 
@@ -405,5 +405,40 @@ impl AcpClient {
                 let _ = child.kill().await;
             }
         }
+    }
+}
+
+/// An error's message with the details its data carries: the message alone ("Authentication required") cannot tell
+/// a provider with no key from one that refused its key, nor say which provider it was.
+pub fn error_text(e: &RpcError) -> String {
+    match e
+        .data
+        .as_ref()
+        .and_then(|d| d.get("details"))
+        .and_then(Value::as_str)
+    {
+        Some(d) => format!("{}: {d}", e.message),
+        None => e.message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_says_its_details() {
+        let e = RpcError::auth_required(
+            "provider_auth",
+            "the provider rejected the credentials (HTTP 401): invalid x-api-key",
+        );
+        assert_eq!(
+            error_text(&e),
+            "Authentication required: the provider rejected the credentials (HTTP 401): invalid x-api-key"
+        );
+        assert_eq!(
+            error_text(&RpcError::new(AUTH_REQUIRED, "Authentication required")),
+            "Authentication required"
+        );
     }
 }

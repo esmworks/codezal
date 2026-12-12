@@ -958,6 +958,12 @@ impl TimelineHost for Host {
     fn is_session_live(&self, session: &str) -> bool {
         self.live && session == self.session_id()
     }
+    /// Only a turn the window runs is busy. The view's own reading takes a chat ending on the person's message as
+    /// waiting for the reply, so a turn that failed before any output, or a chat reopened after one, read as
+    /// working for good.
+    fn timeline_busy(&self, transcript: &Transcript) -> bool {
+        self.live && transcript.busy()
+    }
     fn session_directory(&self, _session: &str) -> Option<&str> {
         Some(&self.cwd)
     }
@@ -1234,6 +1240,22 @@ mod tests {
         s.take(opened("z1"));
         assert_eq!(s.session.as_deref(), Some("z1"));
         assert!(!s.opening);
+    }
+
+    #[test]
+    fn a_turn_that_failed_before_any_output_does_not_read_as_working() {
+        use session_view::TimelineHost;
+        let mut s = Host::for_test("/p");
+        s.session = Some("a".into());
+        s.fold = crate::fold::Fold::new("a");
+        s.send("hello".into());
+        assert!(s.run_state("a").is_running());
+        s.take(Incoming::Ended {
+            session: "a".into(),
+            how: crate::fold::Ended::Failed("Authentication required".into()),
+            usage: None,
+        });
+        assert!(!s.run_state("a").is_running());
     }
 
     #[test]

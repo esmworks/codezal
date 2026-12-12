@@ -221,8 +221,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     changed | session_view::poll(s, now, tx)
 }
 
-/// Over the whole window while a folder is dragged over it: where it goes once let go.
-fn drop_hint(p: &Pal) -> El {
+/// Over the whole window while files are dragged over it: where they go once let go.
+fn drop_hint(p: &Pal, words: &str) -> El {
     el().key("drop-hint")
         .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
         .radius(12.0)
@@ -230,7 +230,7 @@ fn drop_hint(p: &Pal) -> El {
         .fill(p.scrim)
         .center()
         .child(
-            text(words::drop_folder().to_owned())
+            text(words.to_owned())
                 .font(settings::view::style(15.0, 500.0))
                 .color(p.text)
                 .px(16.0)
@@ -288,15 +288,26 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         window = window.child(panel::view(s, p, width));
     }
     if s.sidebar.dropping {
-        window = window.child(drop_hint(p));
+        window = window.child(drop_hint(p, words::drop_folder()));
+    } else if s.attach.dropping {
+        window = window.child(drop_hint(p, attach::drop_words()));
     }
     window
-        // A folder dragged in from the file manager becomes a project; a drag of files alone is refused.
-        .on_drop_files(|s: &mut Host, paths, tx: &mut Tx| sidebar::dropped(s, paths, tx))
-        .accepts_drag(|_: &Host, paths| sidebar::has_folder(paths))
+        // A folder dragged in from the file manager becomes a project; files alone go to the composer.
+        .on_drop_files(|s: &mut Host, paths, tx: &mut Tx| {
+            if sidebar::has_folder(paths) {
+                sidebar::dropped(s, paths, tx);
+            } else {
+                attach::dropped(s, paths, tx);
+            }
+        })
+        .accepts_drag(|s: &Host, paths| sidebar::has_folder(paths) || attach::takes_drop(s, paths))
         .on_drop_hover(|s: &mut Host, over, tx: &mut Tx| {
-            if s.sidebar.dropping != over {
-                s.sidebar.dropping = over;
+            let folder = over && tx.drag_paths().is_some_and(sidebar::has_folder);
+            let files = over && !folder;
+            if s.sidebar.dropping != folder || s.attach.dropping != files {
+                s.sidebar.dropping = folder;
+                s.attach.dropping = files;
                 tx.instant();
             }
         })

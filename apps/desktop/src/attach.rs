@@ -1,5 +1,6 @@
-//! Pictures in the composer: pasted from the clipboard, copied files pasted from Finder, or picked with the `+`
-//! button. They show as thumbnails above the text and go out with the next message as image blocks of its prompt.
+//! Pictures in the composer: pasted from the clipboard, copied files pasted from Finder or dropped on the window, or
+//! picked with the `+` button. They show as thumbnails above the text and go out with the next message as image
+//! blocks of its prompt.
 //!
 //! A message sent while its chat's session is still on its way waits for it; its pictures wait beside it in
 //! [`State::out`] rather than in the message, and go back to the composer with it when no session comes.
@@ -20,6 +21,8 @@ pub struct State {
     pub files: Vec<Attachment>,
     /// The pictures of the message sent last, until it goes out in a prompt.
     pub out: Vec<Attachment>,
+    /// A drag from the file manager carrying files for the composer is over the window.
+    pub dropping: bool,
 }
 
 /// Whether the chat's agent takes pictures in a prompt. One that has not described itself yet is taken to: Codezal's
@@ -59,6 +62,26 @@ pub fn paste_files(s: &mut Host, paths: &[PathBuf]) -> bool {
         s.edit.insert(&typed.join(" "));
     }
     true
+}
+
+/// Whether a drag of files from the file manager goes to the composer: one is shown, not hidden by a panel filling
+/// the window.
+pub fn takes_drop(s: &Host, paths: &[PathBuf]) -> bool {
+    !paths.is_empty() && !(s.panel.open && s.panel.full)
+}
+
+/// Files dropped on the window go to the composer as a paste of them does: a picture is attached, any other file's
+/// path is typed.
+pub fn dropped(s: &mut Host, paths: &[PathBuf], tx: &mut Tx) {
+    s.attach.dropping = false;
+    paste_files(s, paths);
+    s.edit.focused = true;
+    tx.instant();
+}
+
+/// The words over the window while files for the composer are dragged over it.
+pub fn drop_words() -> &'static str {
+    crate::words::pick("Mesaja eklemek için bırak", "Drop to add to the message")
 }
 
 fn is_picture(path: &Path) -> bool {
@@ -222,6 +245,21 @@ mod tests {
             without_labels("a\n\nb\n\n[Image #x]"),
             "a\n\nb\n\n[Image #x]"
         );
+    }
+
+    #[test]
+    fn a_dropped_file_that_is_no_picture_is_typed_for_the_agent_to_read() {
+        let mut s = Host::for_test(".");
+        let paths = [PathBuf::from("/Users/me/Documents/Mailcraft.dmg")];
+        assert!(takes_drop(&s, &paths));
+        paste_files(&mut s, &paths);
+        assert_eq!(s.edit.text, "/Users/me/Documents/Mailcraft.dmg");
+        assert!(s.attach.files.is_empty());
+        // A panel filling the window hides the composer.
+        s.panel.open = true;
+        s.panel.full = true;
+        assert!(!takes_drop(&s, &paths));
+        assert!(!takes_drop(&Host::for_test("."), &[]));
     }
 
     #[test]
