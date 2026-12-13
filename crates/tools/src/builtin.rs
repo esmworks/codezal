@@ -206,6 +206,9 @@ impl Tool for BashTool {
             .map(crate::removal::words)
             .unwrap_or_default()
     }
+    fn sends_out(&self, args: &Value) -> bool {
+        str_arg(args, "command").is_some_and(crate::sending::sends_out)
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");

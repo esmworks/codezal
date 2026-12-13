@@ -46,7 +46,10 @@ Codezal starts in `full-access` mode: it runs commands and edits files without a
 it, and with no sandbox. That suits a project under version control on your own machine. For anything else, set
 `"defaultMode": "ask"` in `~/.codezal/config.json` (or press Shift+Tab, or type `/mode ask`, in the TUI), or run it
 in a container or a virtual machine. In every mode it asks each time before a recursive or forced `rm` reaches
-outside the project, and before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`).
+outside the project, before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`),
+and before a command sends a file or a command's output off the machine (`curl -d @file`, `-T`, `-F x=@file`,
+`wget --post-file`, output piped into `curl` or `nc`, `$(…)` in the address fetched, `/dev/tcp`), unless it goes
+to `localhost`.
 Commands run with variables that look like secrets removed from their environment. In `ask` mode, "always allow"
 remembers a command's first words, which the question shows, and never covers code handed to an interpreter inline
 (`python3 -c`, `node -e`). [Modes](#behaviour-worth-knowing) below has the details; these guards catch mistakes, not

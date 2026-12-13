@@ -215,6 +215,8 @@ struct Kept {
 /// Why auto mode asks about a call it never shows the reviewer.
 const EVERY_MODE_REACH: &str =
     "it may delete outside the project or reach the saved API keys, which every mode asks about";
+const EVERY_MODE_SEND: &str =
+    "it may send a file or a command's output off this machine, which every mode asks about";
 const EVERY_MODE_UNDECIDED: &str =
     "a permission rule refuses some commands, and this one cannot be told apart from them";
 
@@ -307,13 +309,19 @@ impl Session {
                 ))));
             }
         }
-        // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are
-        // asked about in every mode, each time.
-        let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
-            let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
-            folders::touches_keys(&paths, eng.home())
-                || folders::command_touches_keys(&tool.command_words(&args), &self.cwd, eng.home())
-        };
+        // A deletion that may reach outside the working folder, a call that reaches the saved API keys, and a
+        // command that sends data off the machine are asked about in every mode, each time.
+        let sends_out = tool.sends_out(&args);
+        let reaches_out =
+            sends_out || folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
+                let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
+                folders::touches_keys(&paths, eng.home())
+                    || folders::command_touches_keys(
+                        &tool.command_words(&args),
+                        &self.cwd,
+                        eng.home(),
+                    )
+            };
         let mut req = if mode == MODE_FULL_ACCESS {
             Request::default()
         } else {
@@ -334,10 +342,11 @@ impl Session {
         let mut allowed = !reaches_out
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
+        // A command sending data out is asked about where nothing else is, so the question says why in every mode.
         // In auto mode the reviewer may spare the question; what is asked about in every mode never goes to it.
         // Either way the question says why it is asked, since in this mode most calls are not.
-        let mut why = None;
-        if !allowed && mode == MODE_AUTO {
+        let mut why = sends_out.then(|| EVERY_MODE_SEND.to_string());
+        if !allowed && mode == MODE_AUTO && why.is_none() {
             if reaches_out {
                 why = Some(EVERY_MODE_REACH.to_string());
             } else if undecided {
