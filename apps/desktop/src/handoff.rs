@@ -276,6 +276,8 @@ pub fn start(s: &mut Host, agent: Option<String>, value: String) -> Result<(), S
             .map(str::to_owned);
         let kept = keep(&s.fold.transcript.messages);
         s.leave();
+        // The chat stays on screen, moving: what is typed in it stays in the composer.
+        crate::compose::drafts::restore(s, &from);
         s.session = None;
         s.handoff.moving = Some(Moving { parts, title, kept });
     } else if let Some(last) = s.handoff.moving.as_ref().and_then(|m| m.parts.last())
@@ -389,6 +391,7 @@ pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
     s.keep_record();
     s.live = false;
     s.leave();
+    crate::compose::drafts::restore(s, session);
     s.session = None;
     s.handoff.moving = Some(moving);
     s.fold = fold(s, crate::host::DRAFT);

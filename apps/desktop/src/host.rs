@@ -274,6 +274,7 @@ impl Host {
     /// An empty conversation in the current folder; the first message opens its session.
     pub fn new_session(&mut self) {
         self.leave();
+        crate::compose::drafts::restore(self, DRAFT);
         self.handoff.moving = None;
         self.fold = Fold::new(DRAFT);
         if self.chat_agent != self.new_agent {
@@ -288,6 +289,7 @@ impl Host {
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.leave();
+        crate::compose::drafts::restore(self, id);
         self.handoff.moving = None;
         // A chat started with another agent is opened by that agent, started now if it does not run. The session
         // opened ahead for new chats is let go of when that is another agent, which may stop the one it is on.
@@ -331,6 +333,7 @@ impl Host {
     /// Leaves the chat shown: closes its session in the agent and forgets what it asked, whose answers would go
     /// nowhere; one whose turn runs goes on away instead (see [`crate::away`]).
     pub(crate) fn leave(&mut self) {
+        let left = self.session_id().to_owned();
         if let Some(s) = self.session.clone()
             && !crate::away::keep(self)
         {
@@ -348,6 +351,8 @@ impl Host {
         self.give_back();
         crate::away::keep_asks(self);
         self.choices.error = None;
+        // What is typed stays with the chat it was typed in.
+        crate::compose::drafts::keep(self, &left);
     }
 
     /// Opens the panel, on the Files tab the first time, or closes it.
