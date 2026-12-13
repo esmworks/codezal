@@ -19,6 +19,9 @@ use codezal_providers::{ApiType, ProviderConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod sandbox;
+pub use sandbox::SandboxSettings;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub home: PathBuf,
@@ -69,6 +72,8 @@ pub struct Config {
     /// default.
     pub thinking: Option<String>,
     pub compaction: Compaction,
+    /// What commands may do in the `sandbox` mode.
+    pub sandbox: SandboxSettings,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
     pub mcp_servers: Vec<ConfiguredMcp>,
     /// Why servers of the config file were left out, for the client to show.
@@ -309,6 +314,8 @@ pub(crate) struct FileConfig {
     memory: Option<bool>,
     /// Read on its own, so that a mistake in it leaves out only these settings rather than stopping codezal.
     compaction: Option<Value>,
+    /// Read on its own, as `compaction` is.
+    sandbox: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
@@ -510,14 +517,17 @@ impl FileProjectSettings {
         }
         match self.default_mode.as_deref() {
             None => {}
-            Some(mode @ (MODE_FULL_ACCESS | MODE_AUTO)) if !trusted => problems.push(format!(
+            Some(mode @ (MODE_FULL_ACCESS | MODE_AUTO | MODE_SANDBOX)) if !trusted => problems.push(format!(
                 "{from}: `defaultMode` `{mode}` was left out; a project may ask more, not less"
             )),
-            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_AUTO | MODE_FULL_ACCESS)) => {
+            Some(MODE_SANDBOX) if !codezal_exec::Sandbox::available() => problems.push(format!(
+                "{from}: `defaultMode` `{MODE_SANDBOX}` was left out; this system has no sandbox for commands"
+            )),
+            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_AUTO | MODE_FULL_ACCESS | MODE_SANDBOX)) => {
                 out.default_mode = Some(mode.to_string())
             }
             Some(other) => problems.push(format!(
-                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS}, {MODE_PLAN} or {MODE_SANDBOX}"
             )),
         }
         if let Some(v) = self.permissions {
@@ -629,6 +639,10 @@ fn projects(
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
 pub const MODE_ASK: &str = "ask";
+/// Sandbox mode: commands run without asking, in the system's sandbox ([`codezal_exec::Sandbox`]), which lets them
+/// write only inside the project and a few folders of the system; a change to a file outside the project and an
+/// MCP tool are asked about as in `ask`. Only where the system has a sandbox.
+pub const MODE_SANDBOX: &str = "sandbox";
 /// Auto mode: a call `ask` would put to the person goes first to a reviewer model, which lets it run when it plainly
 /// serves what the person asked; anything else is put to the person as in `ask` ([`crate::session`]'s `auto`).
 pub const MODE_AUTO: &str = "auto";
@@ -766,14 +780,23 @@ impl Config {
             .or(last)
             .or(file.model)
             .or(provider_model);
+        let mut config_problems = std::mem::take(&mut file.problems);
         let default_mode = match file.default_mode.as_deref() {
+            // Asking is the nearest to a sandbox that every system has.
+            Some(MODE_SANDBOX) if !codezal_exec::Sandbox::available() => {
+                config_problems.push(format!(
+                    "`defaultMode` `{MODE_SANDBOX}`: this system has no sandbox for commands, so sessions start in `{MODE_ASK}`"
+                ));
+                MODE_ASK.to_string()
+            }
+            Some(MODE_SANDBOX) => MODE_SANDBOX.to_string(),
             Some(MODE_ASK) => MODE_ASK.to_string(),
             Some(MODE_PLAN) => MODE_PLAN.to_string(),
             Some(MODE_AUTO) => MODE_AUTO.to_string(),
             Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
             Some(other) => {
                 anyhow::bail!(
-                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS}, {MODE_PLAN} or {MODE_SANDBOX}"
                 )
             }
         };
@@ -791,7 +814,6 @@ impl Config {
             tracing::warn!("{p}");
         }
         let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
-        let mut config_problems = std::mem::take(&mut file.problems);
         let file_compaction = match file.compaction {
             None => FileCompaction::default(),
             Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
@@ -808,6 +830,7 @@ impl Config {
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
             max_output_tokens,
         };
+        let sandbox = sandbox::read(file.sandbox.take(), &mut config_problems);
         let permissions = match file.permissions {
             None => crate::permissions::Rules::default(),
             Some(v) => match serde_json::from_value::<crate::permissions::Lists>(v) {
@@ -869,6 +892,7 @@ impl Config {
             memory: file.memory.unwrap_or(true),
             thinking,
             compaction,
+            sandbox,
             mcp_servers,
             mcp_problems,
             config_problems,

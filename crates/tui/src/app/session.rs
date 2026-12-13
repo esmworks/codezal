@@ -574,6 +574,11 @@ impl App {
         let rows = [
             ("ask", "Yes, asking before changes", "ask mode"),
             ("auto", "Yes, asking only about risky steps", "auto mode"),
+            (
+                "sandbox",
+                "Yes, with commands in the sandbox",
+                "sandbox mode",
+            ),
             ("full-access", "Yes, with full access", "full-access mode"),
             (PLAN, "No, keep planning", "say what to change"),
         ];

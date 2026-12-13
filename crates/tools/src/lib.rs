@@ -38,6 +38,8 @@ pub struct ToolContext {
     pub jobs: Arc<codezal_exec::Jobs>,
     /// The provider and model the session's turn uses, for tools that ask the provider themselves.
     pub model: Option<SessionModel>,
+    /// The sandbox commands run in, in the `sandbox` mode.
+    pub sandbox: Option<Arc<codezal_exec::Sandbox>>,
 }
 
 /// A provider client with the model to ask it for.

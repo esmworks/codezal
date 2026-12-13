@@ -428,6 +428,7 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext {
+            sandbox: None,
             cwd: std::env::temp_dir(),
             cancel: CancellationToken::new(),
             reaper: None,

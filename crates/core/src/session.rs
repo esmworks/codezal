@@ -29,7 +29,7 @@ use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN, MODE_SANDBOX};
 use crate::convert::title_from;
 use crate::prices::Tokens;
 use crate::snapshot::Snapshots;
@@ -1129,8 +1129,21 @@ impl Session {
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<(), RpcError> {
-        if ![MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN].contains(&mode) {
+        if ![
+            MODE_ASK,
+            MODE_AUTO,
+            MODE_FULL_ACCESS,
+            MODE_PLAN,
+            MODE_SANDBOX,
+        ]
+        .contains(&mode)
+        {
             return Err(RpcError::invalid_params(format!("unknown mode `{mode}`")));
+        }
+        if mode == MODE_SANDBOX && !codezal_exec::Sandbox::available() {
+            return Err(RpcError::invalid_params(
+                "this system has no sandbox for commands",
+            ));
         }
         self.state.lock().await.mode = mode.into();
         Ok(())

@@ -45,7 +45,8 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 Codezal starts in `full-access` mode: it runs commands and edits files without asking, as the account that started
 it, and with no sandbox. That suits a project under version control on your own machine. For anything else, set
 `"defaultMode": "ask"` in `~/.codezal/config.json` (or press Shift+Tab, or type `/mode ask`, in the TUI), or run it
-in a container or a virtual machine. In every mode it asks each time before a recursive or forced `rm` reaches
+in a container or a virtual machine. On macOS, the `sandbox` mode runs commands without asking inside the system's
+sandbox, which lets them write only in the project. In every mode it asks each time before a recursive or forced `rm` reaches
 outside the project, before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`),
 and before a command sends a file or a command's output off the machine (`curl -d @file`, `-T`, `-F x=@file`,
 `wget --post-file`, output piped into `curl` or `nc`, `$(…)` in the address fetched, `/dev/tcp`), unless it goes
@@ -474,6 +475,20 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   asked: the reviewer's reason, or that every mode asks about it. Its yes is never remembered, and each
   review is a model call that is paid for. A repository's own config may not choose it, since it asks less than
   `ask`.
+  `sandbox` (macOS only, for now) runs commands without asking inside the system's sandbox (`sandbox-exec`). A
+  command there may write in the project and its git folder (a worktree's too), the temporary folders and the
+  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are. Edits
+  inside the project run unasked too, and so does `fetch` while commands may use the network; anything else is
+  asked about as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says
+  "Operation not permitted"), you are asked whether to run it again outside the sandbox, with that reason shown; a
+  command you were asked about and allowed runs outside it. More folders to write in, and whether commands may
+  reach the network (they may unless told otherwise; this machine stays reachable either way), go in the config:
+
+  ```json
+  { "sandbox": { "writableRoots": ["~/.gradle", "/opt/build-cache"], "network": false } }
+  ```
+
+  A repository's own config may not choose this mode or change these settings.
   `plan` is for working out what to do before anything is changed. The model is told to look around, ask about
   choices that are yours, and end with a plan between `<proposed_plan>` lines. `write` and `edit` are refused, as
   is the to-do list. A shell command runs unasked only when every command in it only reads (`ls`, `cat`, `rg`,

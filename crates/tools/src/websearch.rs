@@ -158,6 +158,7 @@ mod tests {
 
     fn ctx(provider: Option<Arc<Fake>>) -> ToolContext {
         ToolContext {
+            sandbox: None,
             cwd: std::env::temp_dir(),
             cancel: CancellationToken::new(),
             reaper: None,
@@ -238,6 +239,7 @@ mod tests {
         assert!(out.is_error && out.text == "query is required");
         let failing = Arc::new(Failing);
         let c = ToolContext {
+            sandbox: None,
             model: Some(SessionModel {
                 provider: failing,
                 model: "m".into(),

@@ -280,6 +280,29 @@ impl Session {
         outs
     }
 
+    /// Runs a command in the sandbox; when the sandbox refused part of it, asks whether it may run again outside.
+    async fn run_sandboxed(
+        &self,
+        client: &Arc<dyn Client>,
+        c: &ToolCallItem,
+        r: Ready,
+        cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let out = r.tool.run(r.args.clone(), &r.ctx).await;
+        if !codezal_exec::sandbox_refused(&out.text) || r.ctx.cancel.is_cancelled() {
+            return out;
+        }
+        if !self
+            .ask_outside_sandbox(client, r.tool.as_ref(), c, &r.args, cancel)
+            .await
+        {
+            return out;
+        }
+        let mut ctx = r.ctx;
+        ctx.sandbox = None;
+        r.tool.run(r.args, &ctx).await
+    }
+
     async fn run_one(
         &self,
         eng: &Arc<Engine>,
@@ -318,7 +341,12 @@ impl Session {
             let out = self.run_tool_search(&ready.args);
             return self.after_tool(eng, c, out, cancel).await;
         }
-        let (out, ran) = run_ready(self.prepare(eng, client, registry, c, cancel).await).await;
+        let (out, ran) = match self.prepare(eng, client, registry, c, cancel).await {
+            Ok(r) if r.ctx.sandbox.is_some() && !r.ctx.cancel.is_cancelled() => {
+                (self.run_sandboxed(client, c, r, cancel).await, true)
+            }
+            ready => run_ready(ready).await,
+        };
         if !ran {
             return out;
         }

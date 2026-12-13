@@ -733,6 +733,7 @@ pub fn ask_reason(reason: &str) -> String {
 pub fn mode_name(id: &str) -> String {
     match id {
         "full-access" => pick("Tam erişim", "Full access").into(),
+        "sandbox" => pick("Kum havuzu", "Sandbox").into(),
         "auto" => pick("Otomatik", "Auto").into(),
         "ask" => pick("Sor", "Ask").into(),
         "plan" => pick("Plan", "Plan").into(),

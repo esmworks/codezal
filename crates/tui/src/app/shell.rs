@@ -171,6 +171,7 @@ async fn run(command: &str, cwd: &str, cancel: CancellationToken) -> (String, Op
         env: std::env::vars().collect(),
         timeout: TIMEOUT,
         max_output: codezal_exec::DEFAULT_MAX_OUTPUT,
+        sandbox: None,
     };
     match codezal_exec::run(spec, cancel, None).await {
         Ok(out) => {
