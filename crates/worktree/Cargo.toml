@@ -1,0 +1,15 @@
+[package]
+name = "codezal-worktree"
+description = "A chat's own git worktree: made when it starts, brought back to its branch or let go when it ends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
