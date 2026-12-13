@@ -54,8 +54,6 @@ pub enum Step {
 pub enum Open {
     Job(String),
     Sub(String),
-    /// A command the turn waits on, by its call (see [`super::shell`]).
-    Shell(String),
 }
 
 #[derive(Default)]
@@ -876,11 +874,6 @@ pub fn view(s: &Host, p: &Pal) -> El {
         Some(Open::Sub(call)) => {
             if let Some(sub) = b.subs.iter().find(|x| &x.call == call) {
                 return sub_view(s, p, sub);
-            }
-        }
-        Some(Open::Shell(call)) => {
-            if let Some(v) = super::shell::view(s, p, call) {
-                return v;
             }
         }
         None => {}

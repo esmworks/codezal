@@ -679,8 +679,6 @@ impl Host {
                 {
                     crate::suggest::announced(self, &n.session_id, available_commands);
                 }
-                // Every chat's, so one left while a command runs keeps its time when it is opened again.
-                self.cards.work.note(&n.update);
                 // A replayed history tells of commands that ended with the agent that ran them.
                 let replayed =
                     self.session.as_deref() == Some(n.session_id.as_str()) && self.fold.replaying();
@@ -873,7 +871,6 @@ impl Host {
             }
             Incoming::Permission { request, reply } => {
                 let id = request.tool_call.tool_call_id.clone();
-                self.cards.work.asked(&id);
                 let action = request
                     .tool_call
                     .title
@@ -1182,7 +1179,6 @@ impl DockHost for Host {
         let Some((reply, options)) = self.permissions.remove(id) else {
             return;
         };
-        self.cards.work.answered(id);
         let kind = match decision {
             "always" => "allow_always",
             "once" => "allow_once",
