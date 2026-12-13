@@ -356,19 +356,27 @@ impl Session {
         let command = tool.kind() == ToolKind::Execute;
         let mut names_outside = false;
         if mode == MODE_SANDBOX && !allowed && !reaches_out && !undecided {
-            // Every word a command may read is looked at, redirect targets and substitutions too: a command whose
-            // words do not say what it runs is not asked about here, as it is in `ask`, so its reach must be known.
+            // Every word a command may read is looked at, redirect targets and substitutions too, since a command
+            // whose words do not say what it runs is not asked about here as it is in `ask`. A place named through a
+            // variable is not asked about: the sandbox keeps the usual credential folders from being read however a
+            // path is spelled, and asking at every `"$f"` would leave the mode little better than `ask`.
             let sandbox = self.sandbox(eng);
             let reach = folders::command_reach(&tool.command_words(&args), &self.cwd);
             let project = Folders::new(&self.cwd, eng.home());
-            let command_inside = !reach.unknown
-                && reach
-                    .paths
-                    .iter()
-                    .all(|p| project.contains(p) || sandbox.lets_write(p));
-            let inside = req.outside.is_empty() && !req.unknown;
+            let command_inside = reach
+                .paths
+                .iter()
+                .all(|p| project.contains(p) || sandbox.lets_write(p));
+            // A file tool runs outside the sandbox, so it is held to what the sandbox would let a command write,
+            // and kept out of git folders altogether: a command there is what commits need, a file tool is not.
+            let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
+            let edit_inside = req.outside.is_empty()
+                && !req.unknown
+                && paths.iter().all(|p| {
+                    sandbox.lets_write(p) && !p.components().any(|c| c.as_os_str() == ".git")
+                });
             allowed = (command && command_inside)
-                || (inside && tool.kind() == ToolKind::Edit)
+                || (edit_inside && tool.kind() == ToolKind::Edit)
                 || (tool.kind() == ToolKind::Fetch && eng.config.sandbox.network);
             names_outside = command && !allowed;
         }

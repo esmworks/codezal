@@ -499,18 +499,20 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `ask`.
   `sandbox` (macOS only, for now) runs commands without asking inside the system's sandbox (`sandbox-exec`). A
   command there may write in the project and its git folder (a worktree's too), the temporary folders and the
-  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are, nor
-  change the repository's settings, hooks and pointers (`.git/config`, `.git/hooks`, `.git/commondir`), which `git`
-  follows outside the sandbox. The sandbox shuts writing, not reading, so a command naming a path outside the
-  project and the places it may write is asked about as in `ask` (redirects and substitutions included); allowed, it
-  still runs in the sandbox. What the project holds stays writable, so a build script or a nested repository's
-  settings changed there are not guarded: they take effect when you, or a tool outside the sandbox, run them later.
-  Edits inside the project run unasked too, and so does `fetch` while commands may use the network; anything else is
-  asked about as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says
-  "Operation not permitted"), you are asked whether to run it again outside the sandbox, with that reason shown; a
-  command you were asked about for another reason (a deletion outside the project, an upload) and allowed runs
-  outside it. More folders to write in, and whether commands may reach the network (they may unless told otherwise;
-  this machine stays reachable either way), go in the config:
+  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are, or the
+  usual credential folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.config/gh`),
+  however a path to them is spelled, nor change the repository's settings, hooks and pointers (`.git/config`,
+  `.git/hooks`, `.git/commondir`), which `git` follows outside the sandbox. The sandbox shuts writing, not reading,
+  so a command naming a path outside the project and the places it may write is asked about as in `ask` (redirects
+  and substitutions included, a path through a variable not); allowed, it still runs in the sandbox. What the
+  project holds stays writable, so a build script or a nested repository's settings changed there are not guarded:
+  they take effect when you, or a tool outside the sandbox, run them later. Edits inside the project run unasked
+  too, except in a git folder, and so does `fetch` while commands may use the network; anything else is asked about
+  as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says "Operation not
+  permitted"), you are asked whether to run it again outside the sandbox, with that reason shown; a command you were
+  asked about for another reason (a deletion outside the project, an upload) and allowed runs outside it. More
+  folders to write in, and whether commands may reach the network (they may unless told otherwise; this machine
+  stays reachable either way), go in the config:
 
   ```json
   { "sandbox": { "writableRoots": ["~/.gradle", "/opt/build-cache"], "network": false } }

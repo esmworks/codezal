@@ -35,13 +35,20 @@ CALLS = {
     "peekcopy": ("bash", {"command": "cat /etc/hosts > hosts.txt"}),
     # Allowed for that, it still runs in the sandbox: its write outside the project is refused and asked about.
     "peekwrite": ("bash", {"command": f"cat /etc/hosts; echo x > {CODEZAL}/w.txt"}),
+    # Variables are not asked about; the credential folders stay unreadable however a path is spelled.
+    "vars": ("bash", {"command": 'echo "$USER" > user.txt; for f in *.txt; do wc -l "$f"; done; '
+                                 'echo x > "$TMPDIR/cz-a-$$" && rm "$TMPDIR/cz-a-$$" && echo vars-ok > vars.txt'}),
+    "sshvar": ("bash", {"command": 'h=$HOME; cat "$h/.ssh/id_test"'}),
+    # A file tool runs outside the sandbox: it may write in the project, but not in a git folder.
+    "editin": ("write", {"path": "notes/a.txt", "content": "a"}),
+    "editgit": ("write", {"path": ".git/config", "content": "[core]\n\tfsmonitor = touch /tmp/x"}),
     # The places the sandbox lets a command write count as inside.
     "tmp": ("bash", {"command": f"echo x > /tmp/cz-sandbox-{os.getpid()} && rm /tmp/cz-sandbox-{os.getpid()} && ls > /dev/null && echo x > tmp-ok.txt"}),
 }
 TURNS = list(CALLS)
 TOLD = {}
 ANSWER = {"refused": "reject", "allowed": "allow", "far": "reject", "peek": "reject",
-          "peekwrite": ["allow", "reject"], "peekcopy": "reject"}
+          "peekwrite": ["allow", "reject"], "peekcopy": "reject", "sshvar": "reject", "editgit": "reject"}
 
 
 def text(m):
@@ -93,6 +100,8 @@ project = os.path.join(SCRATCH, "project")
 for d in (CODEZAL, user_home, project):
     os.makedirs(d)
 open(os.path.join(user_home, "keep.txt"), "w").write("keep")
+os.makedirs(os.path.join(user_home, ".ssh"))
+open(os.path.join(user_home, ".ssh", "id_test"), "w").write("PRIVATE")
 json.dump({"model": "m", "defaultMode": "sandbox",
            "provider": {"id": "fake", "apiType": "openai", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1"}},
           open(os.path.join(CODEZAL, "config.json"), "w"))
@@ -173,6 +182,12 @@ check(len(reasons) == 2 and "outside the project" in reasons[0] and "sandbox ref
       f"the allowed read was not kept in the sandbox: {reasons}")
 check(not os.path.exists(os.path.join(CODEZAL, "w.txt")), "a command allowed to read outside wrote outside")
 check(not os.path.exists(os.path.join(project, "hosts.txt")), "the rejected copy through a redirect ran")
+check(asked["vars"] == [], f"a command with variables was asked: {asked['vars']}")
+check(os.path.exists(os.path.join(project, "vars.txt")), "the command with variables did not run")
+check(len(asked["sshvar"]) == 1 and "sandbox refused" in str(asked["sshvar"]), f"ssh read: {asked['sshvar']}")
+check("PRIVATE" not in TOLD.get("c-sshvar", ""), "the sandbox let a credential folder be read")
+check(asked["editin"] == [] and os.path.exists(os.path.join(project, "notes", "a.txt")), "the edit inside was asked")
+check(len(asked["editgit"]) == 1 and not os.path.exists(os.path.join(project, ".git")), "the edit in .git ran")
 check(asked["tmp"] == [], f"writing in the temporary folder was asked: {asked['tmp']}")
 check(os.path.exists(os.path.join(project, "tmp-ok.txt")), "the command in the temporary folder did not run")
 print("ok")

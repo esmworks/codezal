@@ -19,6 +19,18 @@ const GIT_KEPT: [&str; 6] = [
     "gitdir",
 ];
 
+/// Folders under the home folder that hold credentials, kept from being read: a command may name them through a
+/// variable, which is not asked about in the sandbox mode.
+const CREDENTIALS: [&str; 7] = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".config/gh",
+];
+
 /// The program that applies a Seatbelt profile to a command.
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -46,8 +58,8 @@ impl Sandbox {
     }
 
     /// The sandbox for commands run in `cwd`: writable are `cwd`, the git folders of its repository (a worktree's
-    /// shared one too, so that commits work), the temporary folders, common package caches and `extra`; denied is
-    /// `codezal_home`. The repository's settings, hooks and submodules' folders stay as they are, and so does which
+    /// shared one too, so that commits work), the temporary folders, common package caches and `extra`; denied are
+    /// `codezal_home` and the usual credential folders of `user_home` (`~/.ssh` and the like). The repository's settings, hooks and submodules' folders stay as they are, and so does which
     /// repository `cwd` is in: a setting such as `core.fsmonitor` names a program that `git status` runs.
     pub fn for_folder(
         cwd: &Path,
@@ -90,11 +102,15 @@ impl Sandbox {
             );
         }
         writable.extend(extra.iter().cloned());
+        let mut denied = vec![codezal_home.to_path_buf()];
+        if let Some(home) = user_home {
+            denied.extend(CREDENTIALS.iter().map(|c| home.join(c)));
+        }
         Sandbox {
             writable,
             kept,
             fixed,
-            denied: vec![codezal_home.to_path_buf()],
+            denied,
             network,
         }
     }
