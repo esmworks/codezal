@@ -5,7 +5,8 @@ Usage: sandbox.py <codezal binary> <scratch dir>. Exits non-zero with a message 
 A command that writes only in the project runs unasked. One that also writes into Codezal's folder runs in the
 sandbox first, which refuses that write; the person is then asked, saying why, whether it may run outside the
 sandbox. Rejected, the write stays undone; allowed, the command runs again and the write is made. A deletion that
-may reach outside the project, and a command reading a file outside it, are still asked about before they run.
+may reach outside the project, and a command reading a file outside it, are still asked about before they run; the
+latter, allowed, still runs in the sandbox. The places the sandbox lets a command write count as inside.
 """
 
 import json
@@ -24,15 +25,23 @@ SCRATCH_ABS = os.path.abspath(SCRATCH)
 CODEZAL = os.path.join(SCRATCH_ABS, "codezal")
 CALLS = {
     "inside": ("bash", {"command": "echo in > inside.txt"}),
-    "refused": ("bash", {"command": f"echo ran > first.txt; echo x > {CODEZAL}/refused.txt"}),
-    "allowed": ("bash", {"command": f"echo x > {CODEZAL}/allowed.txt"}),
+    # A write the command's words do not show (a script's) is refused by the sandbox, and then asked about.
+    "refused": ("bash", {"command": f"echo ran > first.txt; printf 'echo x > {CODEZAL}/refused.txt' > a.sh && sh a.sh"}),
+    "allowed": ("bash", {"command": f"printf 'echo x > {CODEZAL}/allowed.txt' > b.sh && sh b.sh"}),
     "far": ("bash", {"command": 'rm -rf "$HOME"'}),
     # The sandbox does not shut reading, so a command naming a file outside the project is asked about.
-    "peek": ("bash", {"command": "cat ../home/keep.txt"}),
+    "peek": ("bash", {"command": "cat /etc/hosts"}),
+    # A redirect does not hide what a command reads.
+    "peekcopy": ("bash", {"command": "cat /etc/hosts > hosts.txt"}),
+    # Allowed for that, it still runs in the sandbox: its write outside the project is refused and asked about.
+    "peekwrite": ("bash", {"command": f"cat /etc/hosts; echo x > {CODEZAL}/w.txt"}),
+    # The places the sandbox lets a command write count as inside.
+    "tmp": ("bash", {"command": f"echo x > /tmp/cz-sandbox-{os.getpid()} && rm /tmp/cz-sandbox-{os.getpid()} && ls > /dev/null && echo x > tmp-ok.txt"}),
 }
 TURNS = list(CALLS)
 TOLD = {}
-ANSWER = {"refused": "reject", "allowed": "allow", "far": "reject", "peek": "reject"}
+ANSWER = {"refused": "reject", "allowed": "allow", "far": "reject", "peek": "reject",
+          "peekwrite": ["allow", "reject"], "peekcopy": "reject"}
 
 
 def text(m):
@@ -119,6 +128,8 @@ for line in agent.stdout:
     if method == "session/request_permission":
         asked[current].append(m["params"])
         want = ANSWER.get(current, "reject")
+        if isinstance(want, list):
+            want = want[len(asked[current]) - 1]
         kinds = {o["kind"]: o["optionId"] for o in m["params"]["options"]}
         option = kinds["allow_once"] if want == "allow" else kinds["reject_once"]
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": option}}})
@@ -146,7 +157,7 @@ for word in TURNS:
     check(results[word].get("stopReason") == "end_turn", f"the {word} turn ended with {results[word]}")
 check(asked["inside"] == [], f"the command inside the project was asked: {asked['inside']}")
 check(os.path.exists(os.path.join(project, "inside.txt")), "the command inside the project did not run")
-for word in ("refused", "allowed", "far", "peek"):
+for word in ("refused", "allowed", "far", "peek", "peekcopy"):
     check(len(asked[word]) == 1, f"{word} was asked {len(asked[word])} times")
 for word in ("refused", "allowed"):
     reason = ((asked[word][0]["toolCall"].get("_meta") or {}).get("codezal") or {}).get("askReason", "")
@@ -157,4 +168,11 @@ check(os.path.exists(os.path.join(project, "first.txt")), "the allowed part of t
 check(not os.path.exists(os.path.join(CODEZAL, "refused.txt")), "the sandbox let a write into Codezal's folder")
 check(os.path.exists(os.path.join(CODEZAL, "allowed.txt")), "the command allowed outside the sandbox did not run")
 check(os.path.exists(os.path.join(user_home, "keep.txt")), "the rejected deletion ran")
+reasons = [((a["toolCall"].get("_meta") or {}).get("codezal") or {}).get("askReason", "") for a in asked["peekwrite"]]
+check(len(reasons) == 2 and "outside the project" in reasons[0] and "sandbox refused" in reasons[1],
+      f"the allowed read was not kept in the sandbox: {reasons}")
+check(not os.path.exists(os.path.join(CODEZAL, "w.txt")), "a command allowed to read outside wrote outside")
+check(not os.path.exists(os.path.join(project, "hosts.txt")), "the rejected copy through a redirect ran")
+check(asked["tmp"] == [], f"writing in the temporary folder was asked: {asked['tmp']}")
+check(os.path.exists(os.path.join(project, "tmp-ok.txt")), "the command in the temporary folder did not run")
 print("ok")

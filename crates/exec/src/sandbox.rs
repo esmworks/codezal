@@ -8,6 +8,17 @@
 
 use std::path::{Path, PathBuf};
 
+/// What in a git folder stays as it is: its settings and hooks, which name programs `git` runs, the submodules'
+/// folders with theirs, and `commondir` and `gitdir`, which point `git` at another folder's settings.
+const GIT_KEPT: [&str; 6] = [
+    "config",
+    "config.worktree",
+    "hooks",
+    "modules",
+    "commondir",
+    "gitdir",
+];
+
 /// The program that applies a Seatbelt profile to a command.
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -49,7 +60,7 @@ impl Sandbox {
         let git = git_folders(cwd);
         let kept = git
             .iter()
-            .flat_map(|g| ["config", "config.worktree", "hooks", "modules"].map(|n| g.join(n)))
+            .flat_map(|g| GIT_KEPT.map(|n| g.join(n)))
             .collect();
         let root = cwd.ancestors().find(|a| a.join(".git").exists());
         let mut fixed = vec![cwd.join(".git")];
@@ -132,6 +143,15 @@ impl Sandbox {
             lines.push("(allow network-outbound (remote ip \"localhost:*\"))".to_string());
         }
         lines.join("\n") + "\n"
+    }
+
+    /// Whether a command in this sandbox may write `path`, a path with its links followed.
+    pub fn lets_write(&self, path: &Path) -> bool {
+        let under = |list: &[PathBuf]| variants(list).iter().any(|w| path.starts_with(w));
+        under(&self.writable)
+            && !under(&self.kept)
+            && !variants(&self.fixed).iter().any(|f| path == f)
+            && !under(&self.denied)
     }
 
     /// The program and its first arguments that run `shell` in this sandbox; the shell's own arguments follow.
@@ -273,6 +293,24 @@ mod tests {
     }
 
     #[test]
+    fn what_may_be_written_is_told() {
+        let s = Sandbox {
+            writable: vec![PathBuf::from("/w/proj"), PathBuf::from("/private/tmp")],
+            kept: vec![PathBuf::from("/w/proj/.git/config")],
+            fixed: vec![PathBuf::from("/w/proj/.git")],
+            denied: vec![PathBuf::from("/private/tmp/cz")],
+            network: true,
+        };
+        assert!(s.lets_write(Path::new("/w/proj/src/a.rs")));
+        assert!(s.lets_write(Path::new("/private/tmp/x")));
+        assert!(s.lets_write(Path::new("/w/proj/.git/HEAD")));
+        assert!(!s.lets_write(Path::new("/w/proj/.git/config")));
+        assert!(!s.lets_write(Path::new("/w/proj/.git")));
+        assert!(!s.lets_write(Path::new("/private/tmp/cz/auth.json")));
+        assert!(!s.lets_write(Path::new("/w/other")));
+    }
+
+    #[test]
     fn a_path_not_made_yet_is_resolved_through_its_folder() {
         let dir = tempfile::tempdir().unwrap();
         let real = std::fs::canonicalize(dir.path()).unwrap();
@@ -410,6 +448,26 @@ mod tests {
         assert!(!repo.join(".git/hooks/pre-commit").exists(), "{out}");
         assert!(
             repo.join(".git").is_dir() && !repo.join(".old").exists(),
+            "{out}"
+        );
+        // Pointing the repository at another folder's settings.
+        let out = run(&repo, "cp -R .git ../alt; echo ../../alt > .git/commondir").await;
+        assert!(!repo.join(".git/commondir").exists(), "{out}");
+        // A worktree: commits work there too, and its pointers to the shared folder stay.
+        git(&["worktree", "add", "-q", "../wt"]);
+        let wt = dir.path().join("wt");
+        let out = run(
+            &wt,
+            "echo b > b.txt && git add b.txt && git commit -qm b && echo committed; \
+             echo /tmp > \"$(git rev-parse --git-dir)/commondir\"; echo 'gitdir: /tmp' > .git",
+        )
+        .await;
+        assert!(out.contains("committed"), "{out}");
+        let own = std::fs::read_to_string(wt.join(".git")).unwrap();
+        assert!(own.contains(".git/worktrees/wt"), "{out}");
+        let common = repo.join(".git/worktrees/wt/commondir");
+        assert!(
+            !std::fs::read_to_string(common).unwrap().contains("/tmp"),
             "{out}"
         );
         let out = run(&plain, "mkdir .git; echo 'gitdir: /tmp' > .git").await;

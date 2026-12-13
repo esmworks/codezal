@@ -1,8 +1,9 @@
 //! Keys printed by a command the config names (`apiKeyCommand`), such as a password manager's or the system
 //! keychain's, so a key need sit neither in a file nor in the environment.
 //!
-//! Each command runs once per process: the config is read again on every change, and a keychain or a password
-//! manager may ask the person each time it is run. A failure is kept too, so a command that hangs is waited for
+//! The config is read when codezal starts, before anything else runs, so the command is waited for there. Each
+//! command runs once per process even when the config is read more than once, since a keychain or a password
+//! manager may ask the person each time it is run; a failure is kept too, so a command that hangs is waited for
 //! once.
 
 use std::collections::HashMap;

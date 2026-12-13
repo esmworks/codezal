@@ -220,6 +220,9 @@ const EVERY_MODE_SEND: &str =
 const SANDBOX_REFUSED: &str =
     "the sandbox refused part of it (a write outside the project, or the network); \
                                allowing runs it again outside the sandbox";
+const SANDBOX_NAMES_OUTSIDE: &str =
+    "it names a place outside the project, which the sandbox lets it read; \
+     allowed, it still runs in the sandbox";
 const EVERY_MODE_UNDECIDED: &str =
     "a permission rule refuses some commands, and this one cannot be told apart from them";
 
@@ -346,21 +349,37 @@ impl Session {
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
         // In sandbox mode a command runs unasked, in the sandbox, and so does a change to a file inside the project
-        // and a fetch when commands may reach the network too. The sandbox shuts writing, not reading, so a call
-        // naming a place outside the project is asked about as in `ask`: what it reads goes to the model provider.
-        // What every mode asks about is still asked.
+        // and a fetch when commands may reach the network too. The sandbox shuts writing, not reading, so a command
+        // naming a place outside the project and the places the sandbox lets it write is asked about as in `ask`:
+        // what it reads goes to the model provider. Allowed, it still runs in the sandbox. What every mode asks
+        // about is still asked.
         let command = tool.kind() == ToolKind::Execute;
+        let mut names_outside = false;
         if mode == MODE_SANDBOX && !allowed && !reaches_out && !undecided {
+            // Every word a command may read is looked at, redirect targets and substitutions too: a command whose
+            // words do not say what it runs is not asked about here, as it is in `ask`, so its reach must be known.
+            let sandbox = self.sandbox(eng);
+            let reach = folders::command_reach(&tool.command_words(&args), &self.cwd);
+            let project = Folders::new(&self.cwd, eng.home());
+            let command_inside = !reach.unknown
+                && reach
+                    .paths
+                    .iter()
+                    .all(|p| project.contains(p) || sandbox.lets_write(p));
             let inside = req.outside.is_empty() && !req.unknown;
-            allowed = (inside && (command || tool.kind() == ToolKind::Edit))
+            allowed = (command && command_inside)
+                || (inside && tool.kind() == ToolKind::Edit)
                 || (tool.kind() == ToolKind::Fetch && eng.config.sandbox.network);
+            names_outside = command && !allowed;
         }
-        // A command the person was asked about and allowed runs as they saw it, outside the sandbox.
-        let sandboxed = mode == MODE_SANDBOX && command && allowed;
+        // A command the person was asked about for another reason and allowed runs as they saw it, outside it.
+        let sandboxed = mode == MODE_SANDBOX && command && (allowed || names_outside);
         // A command sending data out is asked about where nothing else is, so the question says why in every mode.
         // In auto mode the reviewer may spare the question; what is asked about in every mode never goes to it.
         // Either way the question says why it is asked, since in this mode most calls are not.
-        let mut why = sends_out.then(|| EVERY_MODE_SEND.to_string());
+        let mut why = sends_out
+            .then(|| EVERY_MODE_SEND.to_string())
+            .or_else(|| names_outside.then(|| SANDBOX_NAMES_OUTSIDE.to_string()));
         if !allowed && mode == MODE_AUTO && why.is_none() {
             if reaches_out {
                 why = Some(EVERY_MODE_REACH.to_string());
