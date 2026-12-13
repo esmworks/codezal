@@ -274,6 +274,8 @@ fn quoted(s: &str) -> String {
 mod tests {
     use super::*;
 
+    // Written with POSIX full paths, which Windows does not take for full ones; Seatbelt runs only on macOS.
+    #[cfg(unix)]
     #[test]
     fn the_profile_shuts_writing_and_codezals_folder_and_opens_the_project() {
         let s = Sandbox {
@@ -308,6 +310,8 @@ mod tests {
         ));
     }
 
+    // Written with POSIX full paths, which Windows does not take for full ones; Seatbelt runs only on macOS.
+    #[cfg(unix)]
     #[test]
     fn what_may_be_written_is_told() {
         let s = Sandbox {

@@ -83,16 +83,16 @@ mod tests {
 
     #[test]
     fn roots_are_read_with_the_home_folder_and_relative_ones_are_left_out() {
+        // Folders that are full paths on every system: `/opt/cache` has no drive and is not one on Windows.
+        let base = std::env::temp_dir();
+        let (home, cache) = (base.join("me"), base.join("cache"));
         let mut problems = Vec::new();
         let s = read_with_home(
-            Some(json!({ "writableRoots": ["~/work", "/opt/cache", "build"], "network": false })),
-            Some(PathBuf::from("/home/me")),
+            Some(json!({ "writableRoots": ["~/work", cache, "build"], "network": false })),
+            Some(home.clone()),
             &mut problems,
         );
-        assert_eq!(
-            s.writable_roots,
-            [PathBuf::from("/home/me/work"), PathBuf::from("/opt/cache")]
-        );
+        assert_eq!(s.writable_roots, [home.join("work"), cache]);
         assert!(!s.network);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("`build`"), "{problems:?}");
