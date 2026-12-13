@@ -1,6 +1,7 @@
 //! What the desktop adds to the composer: the keys it takes before the field does, and what it remembers between
 //! messages and chats.
 
+pub mod add;
 pub mod drafts;
 pub mod history;
 pub mod paste;

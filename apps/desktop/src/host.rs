@@ -1111,7 +1111,7 @@ impl ComposerHost for Host {
         crate::attach::paste_files(self, files)
     }
     fn composer_pick_attachment(&mut self, tx: &mut Tx) {
-        crate::attach::pick(tx);
+        crate::compose::add::menu(tx);
     }
     fn composer_has_extra_payload(&self) -> bool {
         !self.attach.files.is_empty()
