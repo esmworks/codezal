@@ -448,6 +448,10 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `[GOAL_BLOCKED]`), the turn goes on with a short note sending it back, up to 30 times. `/goal pause`, `/goal
   resume` and `/goal stop` hold, take up and drop it; stopping the turn drops it too. The goal is kept with the
   session, so it stands when the session is opened again.
+- **Answers that stop short.** When the model ends a turn with an empty answer, or with steps of the task list it
+  kept in that turn still open, it is sent back once with a note saying so, which clients show as the agent's,
+  not yours. Some providers end a run of tool calls with an empty message, and an unfinished list is easily taken
+  for finished work. A model that stops again after the note is let stop.
 - **Rewind.** Before each of your messages and when its turn ends, the files of the project are recorded, so
   `/rewind` (or Esc twice on an empty input) can take you back to an earlier message: choose "Conversation and
   files" to put back what the turns since then changed, or "Conversation only" to keep the files. What you or

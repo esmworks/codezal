@@ -40,6 +40,7 @@ mod calls;
 mod checkpoints;
 mod compaction;
 pub mod goal;
+mod guard;
 mod hooks;
 pub(crate) mod keep_warm;
 mod mcp_prompts;
@@ -813,6 +814,7 @@ impl Session {
         let mut stripped_reasoning = false;
         // Times an `afterTurn` hook sent the model back to work.
         let mut hook_continues = 0u32;
+        let mut checked = guard::Sent::default();
         loop {
             if cancel.is_cancelled() {
                 return Ok(done(StopReason::Cancelled, &usage));
@@ -1074,6 +1076,25 @@ impl Session {
                                     vec![Item::user_text(format!("{HOOK_NOTE}\n{why}"))],
                                 )
                                 .await;
+                                continue;
+                            }
+                        }
+                        // An empty answer, or a task list left open, is sent back once.
+                        if reason == StopReason::EndTurn {
+                            let note = {
+                                let st = self.state.lock().await;
+                                guard::next(&st.items, &text, &mut checked)
+                            };
+                            if let Some(note) = note {
+                                self.notify(
+                                    client,
+                                    SessionUpdate::UserMessageChunk {
+                                        content: ContentBlock::text(note.clone()),
+                                        message_id: None,
+                                        meta: Some(wake::news_meta()),
+                                    },
+                                );
+                                self.push(eng, vec![Item::user_text(note)]).await;
                                 continue;
                             }
                         }

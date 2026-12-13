@@ -205,7 +205,10 @@ mod tests {
     #[test]
     fn deepseek_models_take_four_pictures_through_a_gateway_too() {
         assert_eq!(max_images(Some("deepseek"), "deepseek-chat"), Some(4));
-        assert_eq!(max_images(Some("openrouter"), "deepseek/deepseek-v4"), Some(4));
+        assert_eq!(
+            max_images(Some("openrouter"), "deepseek/deepseek-v4"),
+            Some(4)
+        );
         assert_eq!(max_images(Some("anthropic"), "claude-sonnet-5-5"), None);
     }
 
