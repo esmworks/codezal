@@ -108,8 +108,11 @@ pub mod method {
     pub const AGENTS: &str = "_codezal/agents";
     /// How much of its plan a provider still allows, Codezal's own: `{providerId?}`, the provider in use without
     /// one, gives `{providerId, name, supported, windows}`, each window `{id, percent, resetsAt, exceeded}` with `id`
-    /// fiveHour, weekly or monthly and `resetsAt` in epoch milliseconds or null. A provider that does not report
-    /// its limits is `supported: false`; one that fails to is an error.
+    /// fiveHour, weekly or monthly and `resetsAt` in epoch milliseconds or null. A provider that bills by credit
+    /// adds `credit` (`{remaining, limit, spentThisMonth}` in US dollars, `remaining` and `limit` null for a key
+    /// without a limit; OpenRouter) or `balance` (`{amount, currency, usable}`; DeepSeek), with no windows; one
+    /// that names its plan adds `plan` (Z.ai). Reported now: OpenCode Go, OpenRouter, DeepSeek, Z.ai. A provider
+    /// that does not report its limits is `supported: false`; one that fails to is an error.
     pub const QUOTA: &str = "_codezal/quota";
     /// A subagent's work, Codezal's own: `{sessionId, subagentId}` gives `{updates}`, the `session/update`s that
     /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
