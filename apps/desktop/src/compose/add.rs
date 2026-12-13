@@ -1,5 +1,5 @@
-//! The composer's `+`: files, a folder or pictures for the message. A picture is attached; any other file's path
-//! and a folder's are typed, for the agent to read, as when they are dropped on the composer.
+//! The composer's `+`: files, a folder or pictures for the message. They wait above its words as when they are
+//! dropped on the composer, and a file's or folder's path goes out with the message for the agent to read.
 
 use rune::{FileDialogOptions, PopupAnchor, PopupItem, PopupMenu, Tx};
 

@@ -1083,15 +1083,15 @@ impl ComposerHost for Host {
         let typed = crate::compose::paste::unfolded(self, &self.edit)
             .trim()
             .to_owned();
-        if typed.is_empty() && self.attach.files.is_empty() {
+        if typed.is_empty() && !crate::attach::holds(self) {
+            return;
+        }
+        // While the chat's session is on its way, what is in the composer stays there.
+        if self.live && self.opening {
             return;
         }
         let labels = crate::attach::take(self);
         let text = crate::attach::joined(&typed, labels);
-        if self.live && self.opening {
-            crate::attach::give_back(self);
-            return;
-        }
         crate::compose::history::sent(self, &typed);
         // What the line under the composer said was about the message before this one; sending says anew what
         // goes wrong with this one.
@@ -1118,13 +1118,13 @@ impl ComposerHost for Host {
         }
         tx.instant();
     }
+    // The window draws the composer's pictures itself, with its files and folders (see `crate::compose::chips`): the
+    // composer's own row would open each picture alone, with no stepping to the next.
     fn composer_attachments(&self) -> &[Attachment] {
-        &self.attach.files
+        &[]
     }
-    fn composer_remove_attachment(&mut self, identity: &str) {
-        self.attach
-            .files
-            .retain(|a| session_view::images::identity(a) != identity);
+    fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
+        crate::compose::chips::row(self, p)
     }
     fn composer_paste_attachment(&mut self, attachment: Attachment) -> bool {
         crate::attach::add(self, attachment)
@@ -1136,7 +1136,7 @@ impl ComposerHost for Host {
         crate::compose::add::menu(tx);
     }
     fn composer_has_extra_payload(&self) -> bool {
-        !self.attach.files.is_empty()
+        crate::attach::holds(self)
     }
     fn composer_on_change(&mut self, _tx: &mut Tx) {
         crate::suggest::changed(self);

@@ -1,6 +1,7 @@
-//! Pictures in the composer: pasted from the clipboard, copied files pasted from Finder or dropped on the window, or
-//! picked with the `+` button. They show as thumbnails above the text and go out with the next message as image
-//! blocks of its prompt.
+//! Pictures, files and folders in the composer: pasted from the clipboard, copied files pasted from Finder or dropped
+//! on the window, or picked with the `+` button. They show above the text (a picture as its thumbnail, a file or
+//! folder as a card with its name) and go out with the next message: a picture as an image block of its prompt, a
+//! file's or folder's path as a line of its text, for the agent to read.
 //!
 //! A message sent while its chat's session is still on its way waits for it; its pictures wait beside it in
 //! [`State::out`] rather than in the message, and go back to the composer with it when no session comes.
@@ -19,12 +20,42 @@ use crate::host::Host;
 pub struct State {
     /// The pictures in the composer, in the order they were added.
     pub files: Vec<Attachment>,
+    /// The files and folders in the composer that are no pictures, in the order they were added.
+    pub paths: Vec<Linked>,
     /// The pictures of the message sent last, until it goes out in a prompt.
     pub out: Vec<Attachment>,
     /// A drag from the file manager carrying files for the composer is over the window.
     pub dropping: bool,
     /// A drag from the file manager is over the composer itself, which takes folders too.
     pub over_composer: bool,
+}
+
+/// A file or folder in the composer, which goes out as its path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linked {
+    pub path: PathBuf,
+    /// Told when it was added, so drawing the composer reads no disk.
+    pub folder: bool,
+}
+
+impl Linked {
+    pub fn new(path: PathBuf) -> Linked {
+        let folder = path.is_dir();
+        Linked { path, folder }
+    }
+
+    /// The last part of its path, as its card names it.
+    pub fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    }
+}
+
+/// Whether the composer holds a picture, file or folder, which makes a message of it without words.
+pub fn holds(s: &Host) -> bool {
+    !s.attach.files.is_empty() || !s.attach.paths.is_empty()
 }
 
 /// Whether the chat's agent takes pictures in a prompt. One that has not described itself yet is taken to: Codezal's
@@ -41,13 +72,40 @@ pub fn add(s: &mut Host, a: Attachment) -> bool {
         return true;
     }
     s.choices.error = None;
+    // A picture from the clipboard is named by how many the composer showed before it, which the composer's own
+    // count of them does not tell (see `composer_attachments`).
+    let a = match a.name.strip_prefix("pasted-image-") {
+        Some(_) => Attachment {
+            name: format!("pasted-image-{}.png", s.attach.files.len() + 1),
+            ..a
+        },
+        None => a,
+    };
     kit::push_unique(&mut s.attach.files, a);
     true
 }
 
-/// Files copied in Finder and pasted: a picture is attached, any other file's path is typed, for the agent to read.
+/// Adds a file or folder to the composer, once.
+pub fn link(s: &mut Host, path: PathBuf) {
+    if !s.attach.paths.iter().any(|l| l.path == path) {
+        s.attach.paths.push(Linked::new(path));
+    }
+}
+
+/// Takes a file or folder out of the composer.
+pub fn unlink(s: &mut Host, path: &Path) {
+    s.attach.paths.retain(|l| l.path != path);
+}
+
+/// Takes a picture out of the composer, by its place among them.
+pub fn remove(s: &mut Host, at: usize) {
+    if at < s.attach.files.len() {
+        s.attach.files.remove(at);
+    }
+}
+
+/// Files copied in Finder and pasted: a picture is attached as itself, any other file and a folder as its path.
 pub fn paste_files(s: &mut Host, paths: &[PathBuf]) -> bool {
-    let mut typed = Vec::new();
     for path in paths {
         if is_picture(path) {
             match kit::from_path(path) {
@@ -57,11 +115,8 @@ pub fn paste_files(s: &mut Host, paths: &[PathBuf]) -> bool {
                 Err(why) => s.choices.error = Some(why),
             }
         } else {
-            typed.push(path.display().to_string());
+            link(s, path.clone());
         }
-    }
-    if !typed.is_empty() {
-        s.edit.insert(&typed.join(" "));
     }
     true
 }
@@ -72,8 +127,7 @@ pub fn takes_drop(s: &Host, paths: &[PathBuf]) -> bool {
     !paths.is_empty() && !(s.panel.open && s.panel.full)
 }
 
-/// Files dropped on the window go to the composer as a paste of them does: a picture is attached, any other file's
-/// path is typed.
+/// Files dropped on the window go to the composer as a paste of them does.
 pub fn dropped(s: &mut Host, paths: &[PathBuf], tx: &mut Tx) {
     s.attach.dropping = false;
     s.attach.over_composer = false;
@@ -83,8 +137,7 @@ pub fn dropped(s: &mut Host, paths: &[PathBuf], tx: &mut Tx) {
     tx.instant();
 }
 
-/// Makes the composer take a drag from the file manager of anything: a picture is attached, any other file's path
-/// and a folder's are typed. Elsewhere on the window a folder becomes a project, but one let go on the composer is
+/// Makes the composer take a drag from the file manager of anything, a folder too. Elsewhere on the window a folder becomes a project, but one let go on the composer is
 /// meant for the message.
 pub fn drop_target(composer: El) -> El {
     composer
@@ -128,14 +181,27 @@ pub fn pick(tx: &mut Tx) {
     });
 }
 
-/// Takes the composer's pictures for the message being sent, and the line naming them that goes after its words,
-/// so the timeline shows that the message had them and the model can tell them apart.
+/// Takes the composer's files, folders and pictures for the message being sent, and what goes after its words for
+/// them: the paths of the files and folders, one a line, for the agent to read, then the line naming the pictures,
+/// so the timeline shows that the message had them and the model can tell them apart. That line comes last, where
+/// [`without_labels`] finds it.
 pub fn take(s: &mut Host) -> Option<String> {
-    if s.attach.files.is_empty() {
-        return None;
+    let paths = std::mem::take(&mut s.attach.paths);
+    let lines = (!paths.is_empty()).then(|| {
+        paths
+            .iter()
+            .map(|l| l.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let named = (!s.attach.files.is_empty()).then(|| {
+        s.attach.out = std::mem::take(&mut s.attach.files);
+        labels(s.attach.out.len())
+    });
+    match (lines, named) {
+        (Some(l), Some(n)) => Some(format!("{l}\n\n{n}")),
+        (l, n) => l.or(n),
     }
-    s.attach.out = std::mem::take(&mut s.attach.files);
-    Some(labels(s.attach.out.len()))
 }
 
 fn labels(n: usize) -> String {
@@ -187,7 +253,7 @@ pub fn replayed(data: &str, mime: &str, n: usize) -> Option<Attachment> {
     })
 }
 
-/// The words typed and the line naming the pictures, as one message.
+/// The words typed and what [`take`] gives for the composer's attachments, as one message.
 pub fn joined(typed: &str, labels: Option<String>) -> String {
     match labels {
         None => typed.to_owned(),
@@ -267,13 +333,21 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_file_that_is_no_picture_is_typed_for_the_agent_to_read() {
+    fn a_dropped_file_that_is_no_picture_waits_above_the_words_as_its_path() {
         let mut s = Host::for_test(".");
         let paths = [PathBuf::from("/Users/me/Documents/Mailcraft.dmg")];
         assert!(takes_drop(&s, &paths));
         paste_files(&mut s, &paths);
-        assert_eq!(s.edit.text, "/Users/me/Documents/Mailcraft.dmg");
+        // Dropped twice, it shows once.
+        paste_files(&mut s, &paths);
+        assert_eq!(s.edit.text, "");
         assert!(s.attach.files.is_empty());
+        assert_eq!(s.attach.paths.len(), 1);
+        assert_eq!(s.attach.paths[0].name(), "Mailcraft.dmg");
+        assert!(!s.attach.paths[0].folder);
+        assert!(holds(&s));
+        unlink(&mut s, &paths[0]);
+        assert!(!holds(&s));
         // A panel filling the window hides the composer.
         s.panel.open = true;
         s.panel.full = true;
@@ -282,14 +356,52 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_let_go_on_the_composer_is_typed_and_not_made_a_project() {
+    fn a_folder_let_go_on_the_composer_waits_for_the_message_and_is_not_made_a_project() {
         let dir = std::env::temp_dir();
         let mut s = Host::for_test(".");
         let paths = [dir.clone()];
         assert!(takes_drop(&s, &paths));
         paste_files(&mut s, &paths);
-        assert_eq!(s.edit.text, dir.display().to_string());
+        assert_eq!(s.edit.text, "");
         assert!(s.attach.files.is_empty());
+        assert_eq!(
+            s.attach.paths,
+            vec![Linked {
+                path: dir,
+                folder: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_message_carries_its_paths_after_its_words_and_names_its_pictures_last() {
+        let mut s = Host::for_test(".");
+        link(&mut s, PathBuf::from("/a/one"));
+        link(&mut s, PathBuf::from("/a/two.rs"));
+        s.attach.files.push(picture("a.png", b"a"));
+        let text = joined("look", take(&mut s));
+        assert_eq!(text, "look\n\n/a/one\n/a/two.rs\n\n[Image #1]");
+        assert!(!holds(&s));
+        // The timeline shows the paths, and the pictures themselves instead of their line.
+        assert_eq!(without_labels(&text), "look\n\n/a/one\n/a/two.rs");
+        link(&mut s, PathBuf::from("/a/one"));
+        assert_eq!(joined("", take(&mut s)), "/a/one");
+    }
+
+    #[test]
+    fn pictures_pasted_from_the_clipboard_are_numbered_by_how_many_came_before() {
+        let mut s = Host::for_test(".");
+        add(&mut s, picture("pasted-image-1.png", b"a"));
+        add(&mut s, picture("pasted-image-1.png", b"b"));
+        add(&mut s, picture("shot.png", b"c"));
+        let names: Vec<_> = s.attach.files.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["pasted-image-1.png", "pasted-image-2.png", "shot.png"]
+        );
+        remove(&mut s, 1);
+        remove(&mut s, 9);
+        assert_eq!(s.attach.files.len(), 2);
     }
 
     #[test]

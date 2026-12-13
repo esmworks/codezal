@@ -2,6 +2,7 @@
 //! messages and chats.
 
 pub mod add;
+pub mod chips;
 pub mod commands;
 pub mod drafts;
 pub mod history;
@@ -41,7 +42,7 @@ fn queue(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let typed = paste::unfolded(s, &s.edit).trim().to_owned();
-    if typed.is_empty() && s.attach.files.is_empty() {
+    if typed.is_empty() && !crate::attach::holds(s) {
         return true;
     }
     history::sent(s, &typed);

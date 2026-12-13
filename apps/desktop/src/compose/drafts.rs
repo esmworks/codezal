@@ -8,6 +8,7 @@ use opencode_kit::model::Attachment;
 use rune::TextEdit;
 use session_view::composer::history::Entry;
 
+use crate::attach::Linked;
 use crate::host::Host;
 
 #[derive(Default)]
@@ -21,15 +22,17 @@ struct Draft {
     entry: Entry,
     caret: usize,
     files: Vec<Attachment>,
+    paths: Vec<Linked>,
 }
 
 /// Keeps what the composer holds for chat `key`, which is being left, and empties it.
 pub fn keep(s: &mut Host, key: &str) {
     let entry = Entry::of(&s.edit);
     let files = std::mem::take(&mut s.attach.files);
+    let paths = std::mem::take(&mut s.attach.paths);
     let caret = s.edit.focus.min(entry.text.len());
     s.edit = TextEdit::new("");
-    if entry.text.trim().is_empty() && files.is_empty() {
+    if entry.text.trim().is_empty() && files.is_empty() && paths.is_empty() {
         s.compose.drafts.kept.remove(key);
         return;
     }
@@ -39,6 +42,7 @@ pub fn keep(s: &mut Host, key: &str) {
             entry,
             caret,
             files,
+            paths,
         },
     );
 }
@@ -63,6 +67,9 @@ pub fn restore(s: &mut Host, key: &str) {
     for a in d.files {
         session_view::composer::attachments::push_unique(&mut s.attach.files, a);
     }
+    for l in d.paths {
+        crate::attach::link(s, l.path);
+    }
 }
 
 #[cfg(test)]
@@ -83,6 +90,17 @@ mod tests {
         s.edit = TextEdit::new("");
         restore(&mut s, "a");
         assert_eq!(s.edit.text, "");
+    }
+
+    #[test]
+    fn files_and_folders_in_a_chat_wait_for_it_without_words() {
+        let mut s = Host::for_test("/p");
+        crate::attach::link(&mut s, "/p/notes.md".into());
+        keep(&mut s, "a");
+        assert!(s.attach.paths.is_empty());
+        restore(&mut s, "a");
+        assert_eq!(s.attach.paths.len(), 1);
+        assert_eq!(s.attach.paths[0].path, std::path::Path::new("/p/notes.md"));
     }
 
     #[test]

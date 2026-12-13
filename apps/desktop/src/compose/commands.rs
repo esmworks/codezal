@@ -62,7 +62,7 @@ pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(name) = s.edit.text.trim().strip_prefix('/').map(str::to_owned) else {
         return false;
     };
-    if !is_local(&name) || !s.attach.files.is_empty() {
+    if !is_local(&name) || crate::attach::holds(s) {
         return false;
     }
     s.edit = rune::TextEdit::new("");
