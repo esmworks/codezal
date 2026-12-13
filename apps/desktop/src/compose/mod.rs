@@ -58,7 +58,8 @@ fn queue(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Escape or Ctrl+G while the chat's turn runs stops it, as the Stop button does, so the hand need not leave the
 /// keyboard. With no turn running the key is left to the field.
 fn stop(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s.live || !session_view::composer::is_stop_shortcut(ev) {
+    // Escape during an input method's composition cancels the composition, not the turn.
+    if !s.live || s.edit.is_composing() || !session_view::composer::is_stop_shortcut(ev) {
         return false;
     }
     session_view::composer::ComposerHost::composer_stop(s, tx);

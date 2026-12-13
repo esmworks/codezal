@@ -1070,13 +1070,13 @@ impl ComposerHost for Host {
         if typed.is_empty() && self.attach.files.is_empty() {
             return;
         }
-        crate::compose::history::sent(self, &typed);
         let labels = crate::attach::take(self);
         let text = crate::attach::joined(&typed, labels);
         if self.live && self.opening {
             crate::attach::give_back(self);
             return;
         }
+        crate::compose::history::sent(self, &typed);
         // What the line under the composer said was about the message before this one; sending says anew what
         // goes wrong with this one.
         self.choices.error = None;
