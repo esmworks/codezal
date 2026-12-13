@@ -288,6 +288,7 @@ impl Host {
 
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
+        self.sidebar.unread.remove(id);
         self.leave();
         crate::compose::drafts::restore(self, id);
         self.handoff.moving = None;
@@ -777,6 +778,8 @@ impl Host {
                     self.ask(Ask::List);
                     return;
                 }
+                // After the hand-off's own end: a move that failed drops its session, which then has nothing to see.
+                crate::sidebar::unseen(self, &session, &how);
                 if crate::away::running(self, &session) {
                     crate::away::ended(self, &session, how);
                     self.ask(Ask::List);

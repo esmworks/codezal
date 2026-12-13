@@ -219,6 +219,7 @@ fn told(s: &mut Host, session: &str) {
         s.store_record();
     }
     crate::notify::tell(s, session, crate::notify::News::Ended(&Ended::Done));
+    crate::sidebar::unseen(s, session, &Ended::Done);
     s.ask(Ask::List);
 }
 
