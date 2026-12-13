@@ -45,6 +45,8 @@ pub fn run_script(script: &str, done: &str) {
     }
     let scratch = tempfile::tempdir().unwrap();
     let out = Command::new("python3")
+        // The scripted providers count the calls a turn makes; a script that tests the title turns it on again.
+        .env("CODEZAL_AUTO_TITLE", "0")
         .arg("-I")
         .arg(here().join("tests").join(script))
         .arg(env!("CARGO_BIN_EXE_codezal"))

@@ -31,7 +31,7 @@ const MOST_REDIRECTS: usize = 10;
 /// How much of an error page comes with the status: an API's reason is usually in its first lines.
 const ERROR_BODY_CHARS: usize = 2000;
 /// Some sites turn away a client that does not look like a browser at all.
-const USER_AGENT: &str = concat!(
+pub(crate) const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (compatible; codezal/",
     env!("CARGO_PKG_VERSION"),
     ")"
@@ -278,7 +278,7 @@ async fn fetch(url: Url, format: Format, timeout: Duration) -> ToolOutput {
 }
 
 /// The body, refused once it passes [`MOST_BODY_BYTES`].
-async fn read_body(
+pub(crate) async fn read_body(
     mut response: reqwest::Response,
     url: &str,
     timeout: Duration,
@@ -309,7 +309,7 @@ async fn read_body(
     Ok(body)
 }
 
-fn failure(url: &str, e: &reqwest::Error, timeout: Duration) -> String {
+pub(crate) fn failure(url: &str, e: &reqwest::Error, timeout: Duration) -> String {
     if e.is_timeout() {
         return format!("{url} did not finish within {} seconds", timeout.as_secs());
     }
@@ -429,6 +429,7 @@ mod tests {
     fn ctx() -> ToolContext {
         ToolContext {
             sandbox: None,
+            search: Default::default(),
             cwd: std::env::temp_dir(),
             cancel: CancellationToken::new(),
             reaper: None,

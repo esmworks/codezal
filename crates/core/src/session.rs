@@ -19,8 +19,7 @@ use codezal_protocol::{
     Usage,
 };
 use codezal_providers::{
-    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, SearchSupport,
-    ToolSpec,
+    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, ToolSpec,
 };
 use codezal_store::Record;
 use codezal_tools::command::Rule;
@@ -35,6 +34,7 @@ use crate::prices::Tokens;
 use crate::snapshot::Snapshots;
 use crate::{Client, Engine};
 
+pub(crate) mod advisor;
 mod auto;
 mod calls;
 mod checkpoints;
@@ -46,6 +46,7 @@ pub(crate) mod keep_warm;
 mod mcp_prompts;
 pub(crate) mod on_demand;
 mod permission;
+mod title;
 pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
 use compaction::{context_estimate, Why};
@@ -211,6 +212,8 @@ pub struct Session {
     pub(crate) jobs: Arc<codezal_exec::Jobs>,
     /// The alarm the model set and what wakes the session when it is idle; see [`wake`].
     pub(crate) wake: wake::Wake,
+    /// Subagents running in the background, and the answers of those that finished.
+    pub(crate) background: crate::subagent::Background,
 }
 
 impl Drop for Session {
@@ -286,6 +289,7 @@ impl Session {
             snapshots_off: AtomicBool::new(false),
             jobs: Default::default(),
             wake: Default::default(),
+            background: Default::default(),
         }
     }
 
@@ -382,11 +386,15 @@ impl Session {
             .unwrap_or(false)
     }
 
+    /// Stops the running turn; with none running, the subagents working in the background, which are then all
+    /// that runs.
     pub fn cancel(&self) {
         if let Ok(t) = self.turn.lock() {
             if let Some(t) = t.as_ref() {
                 t.cancel.cancel();
                 self.wake.hush();
+            } else {
+                self.background.stop_all();
             }
         }
     }
@@ -726,14 +734,18 @@ impl Session {
         Ok(())
     }
 
-    async fn set_title_from(&self, eng: &Engine, client: &Arc<dyn Client>, parts: &[Part]) {
+    /// Titles a session that has none by its first message; the title, when it gave one.
+    async fn set_title_from(
+        &self,
+        eng: &Engine,
+        client: &Arc<dyn Client>,
+        parts: &[Part],
+    ) -> Option<String> {
         let mut st = self.state.lock().await;
         if st.title.is_some() {
-            return;
+            return None;
         }
-        let Some(title) = title_from(parts) else {
-            return;
-        };
+        let title = title_from(parts)?;
         st.title = Some(title.clone());
         drop(st);
         if let Err(e) = eng.store.append(
@@ -747,11 +759,12 @@ impl Session {
         self.notify(
             client,
             SessionUpdate::SessionInfoUpdate {
-                title: Some(title),
+                title: Some(title.clone()),
                 updated_at: Some(chrono::Utc::now().to_rfc3339()),
                 meta: None,
             },
         );
+        Some(title)
     }
 
     async fn run_turn(
@@ -765,7 +778,7 @@ impl Session {
         // Fail before storing anything when no provider or model is set, so retries do not pile up messages.
         let model_override = self.state.lock().await.model.clone();
         eng.resolve(model_override.as_deref())?;
-        self.set_title_from(eng, client, &parts).await;
+        let derived = self.set_title_from(eng, client, &parts).await;
         self.state.lock().await.redo = None;
         let checkpoint = self.checkpoint(eng).await;
         self.push(
@@ -779,6 +792,23 @@ impl Session {
         let result = self.turn_loop(eng, client, cancel, steer_rx).await;
         if let Some(start) = &checkpoint {
             self.turn_ended(eng, start).await;
+        }
+        // A better title than the message's first line, once the model has answered it; not for a subagent's
+        // session, which its task names, a skill run, which its command names, a turn that was stopped, or an
+        // unattended run (`codezal exec`), whose process often ends with the turn and would cut the call off after
+        // paying for it.
+        if let (Some(derived), Ok(r)) = (derived, &result) {
+            if eng.config.auto_title
+                && self.parent.is_none()
+                && !derived.starts_with("/skill:")
+                && matches!(r.stop_reason, StopReason::EndTurn)
+                && client.asking() != crate::Asking::Nobody
+            {
+                tokio::spawn(
+                    self.clone()
+                        .title_by_model(eng.clone(), client.clone(), derived),
+                );
+            }
         }
         result
     }
@@ -859,7 +889,13 @@ impl Session {
             self.note_called(&items);
             let tools = self.declared_tools(
                 eng,
-                offered(&registry, provider.as_ref(), eng.config.web_search),
+                offered(
+                    &registry,
+                    provider.as_ref(),
+                    eng.config.web_search,
+                    eng.config.search_engine.as_ref(),
+                    eng.config.advisor_model.is_some(),
+                ),
                 eng.context_window(model_override.as_deref()),
             );
             codezal_providers::documents::fit_documents(
@@ -1170,28 +1206,37 @@ impl Session {
                 "this system has no sandbox for commands",
             ));
         }
+        // A plan changes nothing, so nothing goes on changing files in the background either; another mode
+        // reaches the subagents working there at once.
+        if mode == MODE_PLAN {
+            self.background.stop_all();
+        } else {
+            for child in self.background.children() {
+                child.state.lock().await.mode = mode.into();
+            }
+        }
         self.state.lock().await.mode = mode.into();
         Ok(())
     }
 }
 
-/// The tool definitions a request carries: all of the session's, but `web_search` only where the provider can search
-/// the web itself, since elsewhere every call of it would fail. A service speaking Anthropic's or OpenAI's API often
-/// leaves the search out, so there it is offered only when the config's `webSearch` asks for it.
+/// The tool definitions a request carries: all of the session's, but `web_search` only where it has somewhere to
+/// search ([`codezal_tools::websearch::route`]), and `advisor` only where the config names its model, since
+/// elsewhere every call of them would fail.
 fn offered(
     registry: &Registry,
     provider: &dyn Provider,
     web_search: Option<bool>,
+    engine: Option<&Arc<codezal_tools::web_engine::Engine>>,
+    advises: bool,
 ) -> Vec<ToolSpec> {
-    let searches = match (web_search, provider.search_support()) {
-        (Some(false), _) | (_, SearchSupport::None) => false,
-        (_, SearchSupport::Own) => true,
-        (choice, SearchSupport::Relayed) => choice == Some(true),
-    };
+    let searches = codezal_tools::websearch::route(web_search, engine, provider.search_support())
+        != codezal_tools::websearch::Route::Off;
     registry
         .specs()
         .into_iter()
         .filter(|t| searches || t.name != codezal_tools::websearch::NAME)
+        .filter(|t| advises || t.name != advisor::NAME)
         .collect()
 }
 
@@ -1201,6 +1246,7 @@ pub(crate) fn base_tools() -> Registry {
     let mut r = Registry::builtin();
     r.add(Arc::new(crate::question::QuestionTool));
     r.add(Arc::new(wake::ScheduleWakeupTool));
+    r.add(Arc::new(advisor::AdvisorTool));
     r
 }
 
@@ -1246,6 +1292,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_advisor_is_offered_only_when_the_config_names_its_model() {
+        use codezal_providers::{make_provider, ApiType, ProviderConfig};
+        let registry = base_tools();
+        let p = make_provider(
+            ProviderConfig::with_key("p", ApiType::Chat, "http://127.0.0.1:1", "k"),
+            codezal_providers::http_client(),
+        );
+        let advises = |named| {
+            offered(&registry, p.as_ref(), None, None, named)
+                .iter()
+                .any(|t| t.name == advisor::NAME)
+        };
+        assert!(advises(true));
+        assert!(!advises(false));
+    }
+
+    #[test]
     fn web_search_is_offered_only_where_the_provider_searches() {
         use codezal_providers::{make_provider, ApiType, ProviderConfig};
         let registry = Registry::builtin();
@@ -1254,7 +1317,7 @@ mod tests {
                 ProviderConfig::with_key("p", api, base, "k"),
                 codezal_providers::http_client(),
             );
-            offered(&registry, p.as_ref(), choice)
+            offered(&registry, p.as_ref(), choice, None, false)
                 .iter()
                 .any(|t| t.name == codezal_tools::websearch::NAME)
         };
@@ -1290,9 +1353,18 @@ mod tests {
             codezal_providers::http_client(),
         );
         assert_eq!(
-            offered(&registry, p.as_ref(), Some(true)).len() + 1,
+            offered(&registry, p.as_ref(), Some(true), None, false).len() + 1,
             registry.specs().len()
         );
+        // A search engine in the config gives every provider the search, unless `webSearch` turns it off.
+        let engine = Arc::new(codezal_tools::web_engine::Engine::brave(None));
+        let searches = |choice| {
+            offered(&registry, p.as_ref(), choice, Some(&engine), false)
+                .iter()
+                .any(|t| t.name == codezal_tools::websearch::NAME)
+        };
+        assert!(searches(None));
+        assert!(!searches(Some(false)));
     }
 
     #[test]

@@ -496,7 +496,7 @@ impl Snapshots {
 
 /// `git`, told nothing by the environment about which repository to use, never prompting, and killed when
 /// dropped (a snapshot that took too long).
-fn git_command() -> Command {
+pub(crate) fn git_command() -> Command {
     let mut cmd = Command::new("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")

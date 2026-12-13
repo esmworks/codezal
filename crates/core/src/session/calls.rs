@@ -222,14 +222,15 @@ impl Session {
             .collect()
     }
 
-    /// Stops the subagent that `call_id` runs, or keeps it from starting; false when no such call is running.
+    /// Stops the subagent that `call_id` runs, or keeps it from starting, in the turn or in the background; false
+    /// when no such call is running.
     pub fn stop_subagent(&self, call_id: &str) -> bool {
         let stop = self
             .subagent_stops
             .lock()
             .ok()
             .and_then(|all| all.get(call_id).cloned());
-        stop.map(|t| t.cancel()).is_some()
+        stop.map(|t| t.cancel()).is_some() || self.background.stop(call_id)
     }
 
     /// Runs one call and tells the client its result.
@@ -344,6 +345,15 @@ impl Session {
                 Err(out) => return *out,
             };
             let out = self.run_schedule_wakeup(client, &ready.args);
+            return self.after_tool(eng, c, out, cancel).await;
+        }
+        // The advisor reads the conversation and asks a model, which a tool cannot reach; the config's rules and
+        // the hooks still have their say first.
+        if c.name == super::advisor::NAME && registry.get(&c.name).is_some() {
+            if let Err(out) = self.prepare(eng, client, registry, c, cancel).await {
+                return *out;
+            }
+            let out = self.run_advisor(eng, client, cancel).await;
             return self.after_tool(eng, c, out, cancel).await;
         }
         // The search reads the session's tools, which a tool cannot reach.

@@ -504,6 +504,6 @@ def setup(scratch, provider, config=None, name="run"):
     cfg.update(config or {})
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(cfg, f)
-    env = {"PATH": os.environ["PATH"], "HOME": user, "CODEZAL_HOME": home, "TERM": "xterm-256color",
+    env = {"PATH": os.environ["PATH"], "CODEZAL_AUTO_TITLE": "0", "HOME": user, "CODEZAL_HOME": home, "TERM": "xterm-256color",
            "LANG": "C.UTF-8", "COLORTERM": "truecolor"}
     return home, project, env

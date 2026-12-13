@@ -11,6 +11,11 @@
 //! still shows them; its text does not, since only its last message is the answer. A client that wants the whole
 //! work asks for it: the call is marked `_meta.codezal.subagent`, with `subagentSessionId` once the subagent has a
 //! session, and `_codezal/session/history` gives that session's history.
+//!
+//! With `isolation: "worktree"` the subagent works in a git worktree of its own ([`worktree`]), which its session
+//! keeps as its folder, so a follow-up works there too. With `background: true` it runs after the call returns,
+//! and its answer comes back as news ([`background`]); for a client that cannot be woken for it, it runs in the
+//! foreground as before.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -32,6 +37,11 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::{self, Agent};
 use crate::session::{Session, ToolCallItem};
 use crate::{Asking, Client, Engine};
+
+mod background;
+mod worktree;
+
+pub(crate) use background::{Background, NOTE as BACKGROUND_NOTE};
 
 pub const NAME: &str = "subagent";
 /// Most subagents running at once from one response; more wait for a free place.
@@ -108,7 +118,10 @@ impl Tool for SubagentTool {
                  context with material you will not need afterwards, or for independent tasks: several subagent \
                  calls in one response run at the same time. The subagent sees nothing of this conversation, so \
                  the prompt must say everything it needs: the goal, what you already know, where to look, and \
-                 what to return. Check its answer before relying on it.\n\nAgents:\n{}",
+                 what to return. Check its answer before relying on it. With isolation `worktree` it changes \
+                 files in a git worktree of its own, on a branch made from the last commit (without uncommitted \
+                 changes), so they stay apart from the user's and from other subagents' until you merge them; its \
+                 answer names the branch and the files.\n\nAgents:\n{}",
                 list.join("\n")
             ),
             parameters: json!({
@@ -117,7 +130,9 @@ impl Tool for SubagentTool {
                     "agent": {"type": "string", "description": "Which agent to use; `general` when left out."},
                     "description": {"type": "string", "description": "A label of 3-5 words for the task, shown to the user."},
                     "prompt": {"type": "string", "description": "The whole task for the subagent."},
-                    "session_id": {"type": "string", "description": "Continue an earlier subagent of this conversation with a follow-up, from the session_id its answer ended with."}
+                    "session_id": {"type": "string", "description": "Continue an earlier subagent of this conversation with a follow-up, from the session_id its answer ended with."},
+                    "isolation": {"type": "string", "enum": ["worktree"], "description": "`worktree`: work in a git worktree and branch of its own. For changes that could clash with others' or that you want to look over before they reach the user's folder."},
+                    "background": {"type": "boolean", "description": "Return at once and let the subagent work while you and the user go on; its answer comes to you as a message when it finishes. For long work you do not need the answer of right away. It cannot ask the user anything, so what needs permission is refused."}
                 },
                 "required": ["description", "prompt"]
             }),
@@ -151,6 +166,8 @@ struct Args {
     description: String,
     prompt: String,
     session_id: Option<String>,
+    isolation: Option<String>,
+    background: Option<bool>,
 }
 
 /// Passes a subagent's tool calls and permission questions to the parent's client, under the parent session.
@@ -300,7 +317,7 @@ pub(crate) fn narrow(s: &Session) {
 }
 
 /// The text of the model's last answer: the assistant messages after its last tool result or user message.
-fn final_answer(items: &[Item]) -> String {
+pub(crate) fn final_answer(items: &[Item]) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for item in items.iter().rev() {
         match item {
@@ -350,6 +367,7 @@ impl Session {
         items: Vec<Item>,
         title: Option<String>,
         agent: Agent,
+        cwd: PathBuf,
     ) -> Arc<Session> {
         let model = match &agent.model {
             Some(m) if eng.knows_model(m) => Some(eng.qualify_model(m)),
@@ -363,7 +381,7 @@ impl Session {
             None => None,
         };
         let parent_model = self.state.lock().await.model.clone();
-        let mut s = Session::new(id.clone(), self.cwd.clone(), items, title, String::new());
+        let mut s = Session::new(id.clone(), cwd, items, title, String::new());
         s.state.get_mut().model = model.or(parent_model);
         s.parent = Some(self.id.clone());
         s.jobs = self.jobs.clone();
@@ -375,8 +393,13 @@ impl Session {
         s
     }
 
-    /// The subagent to run for a call: a new one, or the earlier one it names.
-    async fn child_for(&self, eng: &Engine, args: &Args) -> Result<Arc<Session>, String> {
+    /// The subagent to run for a call: a new one, or the earlier one it names. With it, what the parent is told
+    /// of its worktree before the answer, if it got one.
+    async fn child_for(
+        &self,
+        eng: &Engine,
+        args: &Args,
+    ) -> Result<(Arc<Session>, Option<String>), String> {
         let all = agents::agents(&self.cwd, eng.home());
         let agent = |name: &str| {
             all.iter().find(|a| a.name == name).cloned().ok_or_else(|| {
@@ -390,8 +413,29 @@ impl Session {
         let Some(id) = &args.session_id else {
             let agent = agent(args.agent.as_deref().unwrap_or(DEFAULT_AGENT))?;
             let id = uuid::Uuid::new_v4().to_string();
+            let (cwd, note) = match args.isolation.as_deref() {
+                None => (self.cwd.clone(), None),
+                Some("worktree") => {
+                    // Making one writes in the repository, which a plan or a review may not.
+                    if self.read_only_turn()
+                        || self.state.lock().await.mode == crate::config::MODE_PLAN
+                    {
+                        return Err(
+                            "a worktree cannot be made while planning or reviewing, which change nothing"
+                                .into(),
+                        );
+                    }
+                    let made = worktree::make(&self.cwd, &id).await?;
+                    (made.cwd, made.note)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "isolation `{other}` is not known; the only one is `worktree`"
+                    ))
+                }
+            };
             eng.store
-                .create(&id, &self.cwd, Some(&self.id), Some(&agent.name))
+                .create(&id, &cwd, Some(&self.id), Some(&agent.name))
                 .map_err(|e| format!("cannot start the subagent's session: {e:#}"))?;
             let title = args.description.trim().to_string();
             if let Err(e) = eng.store.append(
@@ -402,10 +446,20 @@ impl Session {
             ) {
                 tracing::error!("session {id}: cannot write title: {e:#}");
             }
-            return Ok(self.make_child(eng, id, vec![], Some(title), agent).await);
+            let child = self
+                .make_child(eng, id, vec![], Some(title), agent, cwd)
+                .await;
+            return Ok((child, note));
         };
         if let Some(child) = self.children.lock().await.get(id).cloned() {
-            return Ok(child);
+            // Its worktree, removed when it changed nothing, is not there to go on in.
+            if !child.cwd.is_dir() {
+                return Err(format!(
+                    "`{id}` worked in {}, which is gone; start a new subagent instead",
+                    child.cwd.display()
+                ));
+            }
+            return Ok((child, None));
         }
         // A subagent of this conversation from before it was loaded again. It runs as the agent it was started
         // as, whatever the call says: continuing an `explore` subagent must not give it tools to write with.
@@ -419,14 +473,21 @@ impl Session {
         let agent = agent(data.agent.as_deref().ok_or_else(|| {
             format!("`{id}` does not say which agent it ran as; start a new subagent instead")
         })?)?;
+        // It works where it worked before: in its worktree, if it had one.
+        if !data.cwd.is_dir() {
+            return Err(format!(
+                "`{id}` worked in {}, which is gone; start a new subagent instead",
+                data.cwd.display()
+            ));
+        }
         let mut items = data.items;
         codezal_providers::history::close_dangling_calls(&mut items);
         let child = self
-            .make_child(eng, data.id, items, data.title, agent)
+            .make_child(eng, data.id, items, data.title, agent, data.cwd)
             .await;
         // Its own total goes on from what it had, as the parent's does when it is loaded.
         child.state.lock().await.spent = data.spent;
-        Ok(child)
+        Ok((child, None))
     }
 
     /// Runs `prompt` in a new subagent session of this one, as the built-in read-only agent and out of the
@@ -454,7 +515,14 @@ impl Session {
             tracing::error!("session {id}: cannot write title: {e:#}");
         }
         let child = self
-            .make_child(eng, id, vec![], Some(title.to_string()), agent)
+            .make_child(
+                eng,
+                id,
+                vec![],
+                Some(title.to_string()),
+                agent,
+                self.cwd.clone(),
+            )
             .await;
         {
             let parent = self.state.lock().await;
@@ -498,7 +566,25 @@ impl Session {
         if args.prompt.trim().is_empty() {
             return ToolOutput::error("the prompt is empty");
         }
-        let child = match self.child_for(eng, &args).await {
+        // In the background only where the client starts a turn for its answer; elsewhere (`codezal exec`, which
+        // ends with its turn) it runs here, and the model is told why it waited.
+        let asked_background = args.background == Some(true);
+        let parent = if asked_background && client.wakes() {
+            if self.background.running() >= background::MAX_RUNNING {
+                return ToolOutput::error(format!(
+                    "{} subagents already work in the background, the most there may be; wait for one to finish \
+                     or run this one in the foreground",
+                    background::MAX_RUNNING
+                ));
+            }
+            match eng.session(&self.id) {
+                Some(p) => Some(Arc::downgrade(&p)),
+                None => return ToolOutput::error("the session is not open"),
+            }
+        } else {
+            None
+        };
+        let (child, mut before) = match self.child_for(eng, &args).await {
             Ok(c) => c,
             Err(e) => return ToolOutput::error(e),
         };
@@ -527,7 +613,12 @@ impl Session {
                 }
             }
         }
-        let Ok(start) = child.begin_turn_with(cancel.child_token()) else {
+        // A background run outlives the turn, so the turn's stop does not reach it; closing the session does.
+        let stop = match parent {
+            Some(_) => self.wake.closing(),
+            None => cancel.child_token(),
+        };
+        let Ok(start) = child.begin_turn_with(stop.clone()) else {
             return ToolOutput::error(format!(
                 "subagent {} is already working on another task",
                 child.id
@@ -546,46 +637,113 @@ impl Session {
                 ..Default::default()
             }),
         });
+        let spent_before = child.state.lock().await.spent;
+        if let Some(parent) = parent {
+            self.background.started(&c.call_id, stop, &child);
+            let (eng, call_id, cwd) = (eng.clone(), c.call_id.clone(), self.cwd.clone());
+            let description = args.description.trim().to_string();
+            let named = footer(&child.id);
+            let prompt = format!("{}{}", background::TOLD, args.prompt);
+            tokio::spawn(async move {
+                let client: Arc<dyn Client> = Arc::new(background::Behind);
+                let result = run_child(&child, &eng, &client, start, prompt).await;
+                let spent = child.state.lock().await.spent - spent_before;
+                let out = outcome(&eng, &cwd, &child, result, before).await;
+                // A session closed meanwhile is told nothing; the answer stays in the subagent's session.
+                let Some(parent) = parent.upgrade() else {
+                    return;
+                };
+                parent.add_spent(&eng, spent).await;
+                let failed = if out.is_error {
+                    " (it did not finish)"
+                } else {
+                    ""
+                };
+                parent.background.finished(
+                    &call_id,
+                    format!(
+                        "{BACKGROUND_NOTE}{description}{failed}. Its answer follows; the subagent wrote it, not \
+                         the user.]\n{}",
+                        out.text
+                    ),
+                );
+            });
+            return ToolOutput::ok(format!(
+                "The subagent works in the background. Its answer will come to you as a message when it \
+                 finishes; go on meanwhile, and do not wait or poll for it.\n\n{}",
+                named
+            ));
+        }
+        if asked_background {
+            before = Some(
+                before.map_or(String::new(), |b| format!("{b} "))
+                    + "It ran in the foreground: this client cannot be told when a background subagent finishes.",
+            );
+        }
         let child_client: Arc<dyn Client> = Arc::new(ChildClient {
             inner: client.clone(),
             session_id: self.id.clone(),
             call_id: c.call_id.clone(),
             lock: self.permission_lock.clone(),
         });
-        let spent_before = child.state.lock().await.spent;
         let result = run_child(&child, eng, &child_client, start, args.prompt).await;
         // What the subagent's calls cost is the parent's too; a continued subagent adds only this run's.
         let spent = child.state.lock().await.spent - spent_before;
         self.add_spent(eng, spent).await;
-        let answer = final_answer(&child.state.lock().await.items);
-        let footer = footer(&child.id);
-        let problem = match result {
-            Ok(r) => {
-                if let (Some(u), Ok(mut all)) = (r.usage, self.child_usage.lock()) {
-                    all.push(u);
-                }
-                match r.stop_reason {
-                    StopReason::EndTurn | StopReason::MaxTokens => None,
-                    StopReason::Cancelled => Some("The subagent was cancelled.".to_string()),
-                    StopReason::MaxTurnRequests => Some(format!(
-                        "The subagent stopped after {} model calls without finishing.",
-                        child.step_limit(eng)
-                    )),
-                    StopReason::Refusal => Some("The model refused the subagent's task.".into()),
-                    #[allow(unreachable_patterns)]
-                    other => Some(format!("The subagent stopped: {other:?}.")),
-                }
-            }
-            Err(e) => Some(format!("The subagent failed: {}", e.message)),
-        };
-        match problem {
-            None if answer.is_empty() => ToolOutput::ok(format!(
-                "(The subagent finished without an answer.)\n\n{footer}"
-            )),
-            None => ToolOutput::ok(format!("{answer}\n\n{footer}")),
-            Some(p) if answer.is_empty() => ToolOutput::error(format!("{p}\n\n{footer}")),
-            Some(p) => ToolOutput::error(format!("{p} Its last message:\n\n{answer}\n\n{footer}")),
+        if let (Ok(r), Ok(mut all)) = (&result, self.child_usage.lock()) {
+            all.extend(r.usage.clone());
         }
+        outcome(eng, &self.cwd, &child, result, before).await
+    }
+}
+
+/// What a subagent's run gives its parent: its last answer, what became of its worktree, and how it stopped if it
+/// did not finish, ending with the line that names its session.
+async fn outcome(
+    eng: &Engine,
+    parent_cwd: &Path,
+    child: &Session,
+    result: Result<PromptResponse, RpcError>,
+    before: Option<String>,
+) -> ToolOutput {
+    let mut answer = final_answer(&child.state.lock().await.items);
+    // Where its changes are when it worked in a worktree, said after the answer, which may speak of them.
+    let after = if child.cwd == parent_cwd {
+        None
+    } else {
+        worktree::after_run(parent_cwd, &child.cwd).await
+    };
+    let told: Vec<String> = before.into_iter().chain(after).collect();
+    if !told.is_empty() {
+        let told = format!("[{}]", told.join(" "));
+        answer = if answer.is_empty() {
+            told
+        } else {
+            format!("{answer}\n\n{told}")
+        };
+    }
+    let footer = footer(&child.id);
+    let problem = match result {
+        Ok(r) => match r.stop_reason {
+            StopReason::EndTurn | StopReason::MaxTokens => None,
+            StopReason::Cancelled => Some("The subagent was cancelled.".to_string()),
+            StopReason::MaxTurnRequests => Some(format!(
+                "The subagent stopped after {} model calls without finishing.",
+                child.step_limit(eng)
+            )),
+            StopReason::Refusal => Some("The model refused the subagent's task.".into()),
+            #[allow(unreachable_patterns)]
+            other => Some(format!("The subagent stopped: {other:?}.")),
+        },
+        Err(e) => Some(format!("The subagent failed: {}", e.message)),
+    };
+    match problem {
+        None if answer.is_empty() => ToolOutput::ok(format!(
+            "(The subagent finished without an answer.)\n\n{footer}"
+        )),
+        None => ToolOutput::ok(format!("{answer}\n\n{footer}")),
+        Some(p) if answer.is_empty() => ToolOutput::error(format!("{p}\n\n{footer}")),
+        Some(p) => ToolOutput::error(format!("{p} Its last message:\n\n{answer}\n\n{footer}")),
     }
 }
 

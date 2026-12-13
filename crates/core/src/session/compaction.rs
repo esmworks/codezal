@@ -468,7 +468,13 @@ impl Session {
         // Counted with the longest words it may have: plan mode's and those about waiting.
         let tools = self.declared_tools(
             eng,
-            offered(&self.registry(), provider, eng.config.web_search),
+            offered(
+                &self.registry(),
+                provider,
+                eng.config.web_search,
+                eng.config.search_engine.as_ref(),
+                eng.config.advisor_model.is_some(),
+            ),
             window,
         );
         crate::compact::overhead_tokens(&self.system_prompt(eng, true, true), &tools)

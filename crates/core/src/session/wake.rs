@@ -1,5 +1,5 @@
 //! Waking a session that has no turn running, for news the model should hear: a background command that ended on
-//! its own, or the alarm the model set with `schedule_wakeup`.
+//! its own, a background subagent's answer, or the alarm the model set with `schedule_wakeup`.
 //!
 //! The agent cannot start a turn itself: a client shows a turn while its request runs, and stops it by the
 //! session. So a waiter per session tells the client (`_codezal/session/wakeup`) when the session is idle and has
@@ -52,6 +52,7 @@ pub(crate) fn is_news(text: &str) -> bool {
         || text.starts_with(ENDED_NOTE)
         || text.starts_with(super::goal::GOAL_NOTE)
         || text.starts_with(super::guard::CHECK_NOTE)
+        || text.starts_with(crate::subagent::BACKGROUND_NOTE)
 }
 
 /// The `_meta` of a `user_message_chunk` that holds news.
@@ -268,6 +269,11 @@ impl Wake {
         self.quiet.store(false, Ordering::Release);
     }
 
+    /// What stops work that lives as long as the session: it is cancelled when the session closes.
+    pub(crate) fn closing(&self) -> CancellationToken {
+        self.closed.child_token()
+    }
+
     /// The person wrote: the session may be woken again.
     pub(crate) fn person_wrote(&self) {
         self.woken_in_row.store(0, Ordering::Release);
@@ -350,14 +356,14 @@ impl Session {
         ToolOutput::ok(out)
     }
 
-    /// Whether there is news the model has not heard: the alarm went off, or a background command ended on its
-    /// own.
+    /// Whether there is news the model has not heard: the alarm went off, a background command ended on its own,
+    /// or a background subagent finished.
     pub(crate) fn has_news(&self) -> bool {
-        self.wake.rang() || self.jobs.has_news()
+        self.wake.rang() || self.jobs.has_news() || self.background.has_news()
     }
 
-    /// The news for the model, taken so it is told once: the alarm that went off and the background commands that
-    /// ended, stopped ones included.
+    /// The news for the model, taken so it is told once: the alarm that went off, the background commands that
+    /// ended, stopped ones included, and the answers of background subagents.
     pub(crate) fn take_news(&self) -> Option<String> {
         let mut notes = Vec::new();
         notes.extend(self.wake.take_rung());
@@ -365,6 +371,7 @@ impl Session {
         if !ended.is_empty() {
             notes.push(ended_note(&ended));
         }
+        notes.extend(self.background.take());
         (!notes.is_empty()).then(|| notes.join("\n"))
     }
 
@@ -382,6 +389,7 @@ impl Session {
         let session = Arc::downgrade(self);
         let poke = self.wake.poke.clone();
         let ended = self.jobs.news();
+        let answered = self.background.news();
         let closed = self.wake.closed.clone();
         let id = self.id.clone();
         let mut due = self.wake.due();
@@ -395,6 +403,7 @@ impl Session {
                     _ = closed.cancelled() => break,
                     _ = poke.notified() => false,
                     _ = ended.notified() => true,
+                    _ = answered.notified() => true,
                     _ = tokio::time::sleep_until(until), if due.is_some() => true,
                 };
                 let Some(s) = session.upgrade() else { break };

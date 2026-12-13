@@ -12,7 +12,7 @@ os.makedirs(iso + "/home/.codezal", exist_ok=True); os.makedirs(iso + "/work", e
 for name in ("a", "b"):
     open(f"{iso}/work/{name}.txt", "w").write(f"file {name}\n")
 json.dump({"model": "fake-model", "defaultMode": "ask", "provider": {"apiType": "openai", "baseUrl": f"http://127.0.0.1:{port}/v1", "apiKeyEnv": "FAKE_KEY"}}, open(iso + "/home/.codezal/config.json", "w"))
-env = {"PATH": os.environ["PATH"], "HOME": iso + "/home", "CODEZAL_HOME": iso + "/home/.codezal", "FAKE_KEY": "test-key", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
+env = {"PATH": os.environ["PATH"], "CODEZAL_AUTO_TITLE": "0", "HOME": iso + "/home", "CODEZAL_HOME": iso + "/home/.codezal", "FAKE_KEY": "test-key", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(iso + "/work")

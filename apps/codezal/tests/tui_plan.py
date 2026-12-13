@@ -83,6 +83,7 @@ with open(os.path.join(codezal_home, "config.json"), "w") as f:
     )
 env = {
     "PATH": os.environ["PATH"],
+    "CODEZAL_AUTO_TITLE": "0",
     "HOME": home,
     "CODEZAL_HOME": codezal_home,
     "FAKE_KEY": "k",

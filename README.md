@@ -623,9 +623,30 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   (`anthropic`) and OpenAI Responses (`_openai-responses`) APIs have one, and the tool is offered on their own
   endpoints (`api.anthropic.com`, `api.openai.com`). Other services speaking those APIs often leave the search out,
   so they get the tool only with `"webSearch": true` in the config; `"webSearch": false` turns it off everywhere.
-  Chat Completions providers (`openai`) never get it. Each search is a model request and a search the provider
-  charges for (Anthropic: at most five searches a call), so it is asked about in every mode but full access, and
-  "always allow" covers later searches. The tokens it uses are not counted in the session's usage.
+  Chat Completions providers (`openai`) have no search of their own, so they get the tool only from a search engine
+  in the config (below). Each search is a model request and a search the provider charges for (Anthropic: at
+  most five searches a call), so it is asked about in every mode but full access, and "always allow" covers later
+  searches. The tokens it uses are not counted in the session's usage.
+
+  A search engine in the config takes the provider's place, for every provider, including those without a search;
+  `"webSearch": false` still turns searching off. The model then gets a numbered list of pages (title, address,
+  snippet; at most ten) instead of an answer, and reads a page with `web_fetch`:
+
+  ```json
+  "searchEngine": {"engine": "searxng", "url": "http://localhost:8888"}
+  "searchEngine": {"engine": "brave"}
+  ```
+
+  A SearXNG instance must have `json` in `search.formats` of its `settings.yml`; most public instances leave it
+  out. Brave's Search API takes its key from `BRAVE_SEARCH_API_KEY` or `BRAVE_API_KEY`, from the variable
+  `apiKeyEnv` names, or from what `apiKeyCommand` prints. Only your own `config.json` can name an engine, not a
+  project's settings, which could otherwise send every search to a server of their own.
+- **Advisor.** With `"advisorModel": "provider::model"` in the config (or a model of the provider in use), the
+  model gets an `advisor` tool that asks that model, usually a stronger one, for advice on its work. The call has
+  no arguments: the session's conversation goes to the advisor as a transcript, with the agent's instructions
+  (AGENTS.md and the rest), fitted to the advisor's context window, oldest parts shortened first. The advisor has
+  no tools; its answer is the call's result, and its tokens are counted in the session's cost. Only your own
+  config names the model, since the whole conversation goes there; unset, there is no advisor.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
@@ -640,6 +661,22 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   all, and Esc twice stops that one subagent, waiting or working, while the turn and the others go on; it answers
   as cancelled with what it wrote so far. Its permission questions are asked one at a time. Its session
   is saved but not listed.
+
+  With `"isolation": "worktree"` a subagent works in a git worktree of its own, under `.codezal/worktrees/` at the
+  repository's root (ignored by the repository through a `.gitignore` there), on a branch `codezal/subagent-…`
+  made from the last commit: changes not committed yet are not in it. Its answer names the branch and the files it
+  changed; nothing is brought over by itself, so the model merges with its ordinary tools, which ask as the mode
+  says. A worktree whose subagent changed nothing is removed with its branch. A follow-up with the `session_id`
+  works in the same worktree. A worktree is not made in plan mode or in a review, and needs a repository with a
+  commit.
+
+  With `"background": true` the call returns at once and the subagent works while the turn goes on or ends; at
+  most four run in the background per session. When one finishes, its answer comes to the model as news,
+  `[Background subagent finished: …]`, which wakes the session as a background command's end does (in a client
+  that wakes; elsewhere, as in `codezal exec`, the subagent runs in the foreground and the model is told so). No
+  one can be asked for it, so what would need permission is refused and it says what is left. Its work is not
+  shown under the call; its session holds it. It stops when the session is closed, when the session is stopped
+  while no turn runs, when the session goes to plan mode, or alone with `_codezal/session/stop_subagent`.
 
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
   Markdown files under `.agents/agents/` or `.claude/agents/` (from the working folder up to the repository root)
@@ -739,7 +776,11 @@ put back); the last two replay the history as `session/update`s before they answ
 (`{sessionId, index}` → `{sessionId, text}`) starts a branch with the conversation before that message, for the
 client to open with `session/load`; `session/list` names the session a branch came from in
 `_meta.codezal.branchOf`. `_codezal/session/rename` (`{sessionId, title}`) gives a session a title in place of
-the one taken from its first message, and says so in a `session_info_update`. `_codezal/session/goal` (`{sessionId, action}`, action
+the one taken from its first message, and says so in a `session_info_update`. A new session is titled by its
+first message's first line at once; after the model's first answer, the session's model writes a title of a few
+words from that message and the answer, sent in another `session_info_update` unless the session was renamed
+meanwhile. That is one more small model call per session; `"autoTitle": false` in the config leaves the first
+line, and an unattended client (`codezal exec`) never asks for it. `_codezal/session/goal` (`{sessionId, action}`, action
 `pause`, `resume` or `stop`) changes the goal without a turn; `session_info_update`'s `_meta.codezal.goal`
 (`{text, iter, maxIter, paused}`, or null with `goalEnded`: `done`, `blocked`, `maxIter` or `stopped`) tells each
 change, and the goal again when a session is opened. `_codezal/session/side` (`{sessionId}` → `{sessionId}`) starts a side chat: a

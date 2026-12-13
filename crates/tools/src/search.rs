@@ -572,6 +572,7 @@ mod tests {
     fn ctx(cwd: &Path) -> ToolContext {
         ToolContext {
             sandbox: None,
+            search: Default::default(),
             cwd: cwd.to_path_buf(),
             cancel: CancellationToken::new(),
             reaper: None,
