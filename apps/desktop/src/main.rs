@@ -20,6 +20,7 @@ mod attach;
 mod away;
 mod cards;
 mod choices;
+mod compose;
 mod context;
 mod cursors;
 mod detached;

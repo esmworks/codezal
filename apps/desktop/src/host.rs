@@ -58,6 +58,7 @@ pub struct Host {
     pub away: crate::away::State,
     pub steer: crate::steer::State,
     pub rail: crate::rail::State,
+    pub compose: crate::compose::State,
     pub suggest: crate::suggest::State,
     /// Find in the chat shown.
     pub find: crate::find::Find,
@@ -166,6 +167,7 @@ impl Host {
             .as_deref()
             .and_then(|p| Some(p.parent()?.join("desktop-quota.json")));
         s.cards.quota.load(quota);
+        s.compose.history.load(crate::compose::history::path());
         for c in &s.record.chats {
             s.pool
                 .sessions
@@ -206,6 +208,7 @@ impl Host {
             away: Default::default(),
             steer: Default::default(),
             rail: Default::default(),
+            compose: Default::default(),
             suggest: Default::default(),
             find: Default::default(),
             open_in: Default::default(),
@@ -1059,6 +1062,7 @@ impl ComposerHost for Host {
         if typed.is_empty() && self.attach.files.is_empty() {
             return;
         }
+        crate::compose::history::sent(self, &typed);
         let labels = crate::attach::take(self);
         let text = crate::attach::joined(&typed, labels);
         if self.live && self.opening {
@@ -1108,7 +1112,7 @@ impl ComposerHost for Host {
         crate::suggest::changed(self);
     }
     fn composer_on_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-        crate::suggest::key(self, ev, tx)
+        crate::compose::key(self, ev, tx)
     }
     fn composer_active_option(&self) -> Option<String> {
         crate::suggest::active(self)
