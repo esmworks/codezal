@@ -454,8 +454,8 @@ impl AcpClient {
         } else {
             json!({"interactive": false})
         };
-        if draws.pictures {
-            codezal["pictures"] = true.into();
+        if let (true, Some(c)) = (draws.pictures, codezal.as_object_mut()) {
+            c.insert("pictures".into(), true.into());
         }
         let terminals = draws.terminals;
         self.request(
