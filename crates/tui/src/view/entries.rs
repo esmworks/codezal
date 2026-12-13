@@ -495,10 +495,11 @@ pub(super) fn steps_lines(
     took: Option<Duration>,
 ) -> Vec<Line<'static>> {
     let dim = fg(theme().dim);
+    // What the model wrote along the way stays in sight on its own, so it is not a step the line counts.
     let steps = entries
         .iter()
         .filter(|e| {
-            matches!(e, Entry::Tool { .. } | Entry::Thought(_) | Entry::Agent(_))
+            matches!(e, Entry::Tool { .. } | Entry::Thought(_))
                 && !matches!(
                     e,
                     Entry::Tool {

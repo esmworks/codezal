@@ -991,6 +991,21 @@ impl TimelineHost for Host {
     fn session_directory(&self, _session: &str) -> Option<&str> {
         Some(&self.cwd)
     }
+    /// The compact timeline, except that what the agent writes between its calls stands on its own rows: it is
+    /// written for the person to follow the work, and folded into the turn's group it would leave sight as soon as
+    /// the next call starts.
+    fn timeline_detail(&self) -> session_view::detail::Detail {
+        use session_view::detail::{Activity, Category, Placement};
+        let mut d = session_view::detail::Detail::default();
+        d.set(
+            Category::Commentary,
+            Activity {
+                placement: Placement::Separate,
+                expanded: false,
+            },
+        );
+        d
+    }
     /// Text shows whole instead of being paced in; a headless capture asks for it, since its clock does not run.
     fn reduced_motion(&self) -> bool {
         std::env::args().any(|a| a == "--reduced-motion")

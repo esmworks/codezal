@@ -77,12 +77,7 @@ pub fn items(
         if opened {
             explore(entries, work.clone(), open, false, &mut out);
         } else {
-            let answered = entries
-                .get(work.end..end)
-                .unwrap_or_default()
-                .iter()
-                .any(|e| matches!(e, Entry::Agent(_)));
-            out.extend(kept(entries, work.clone(), answered).map(Item::One));
+            out.extend(kept(entries, work.clone()).map(Item::One));
         }
         explore(entries, work.end..end, open, false, &mut out);
         // Each plan the model sent is the whole list as it stood; a finished turn shows the last one only.
@@ -182,24 +177,20 @@ fn work(entries: &[Entry], turn: Range<usize>) -> Option<Range<usize>> {
     (steps >= 2 && !running).then_some(work)
 }
 
-/// What a closed turn's work keeps in sight: everything but the calls that went well, the thoughts, earlier plans
-/// and the text written along the way. Its last text stays too when no answer follows the work, as when the turn
-/// was stopped or ended with a call, so the turn never loses what it said last; and so does a plan offered to be
-/// carried out. A subagent stays as well, since its row is what opens its work, which one click should reach.
-fn kept(entries: &[Entry], work: Range<usize>, answered: bool) -> impl Iterator<Item = usize> + '_ {
-    let last = |want: fn(&Entry) -> bool| {
-        work.clone()
-            .rev()
-            .find(|&i| entries.get(i).is_some_and(want))
-    };
-    let plan = last(|e| matches!(e, Entry::Plan(_)));
-    let said = last(|e| matches!(e, Entry::Agent(_))).filter(|_| !answered);
+/// What a closed turn's work keeps in sight: everything but the calls that went well, the thoughts and earlier
+/// plans. What the model wrote along the way stays, since it is written for the person to read: how the work went,
+/// what was found, why a step was taken. A subagent stays as well, since its row is what opens its work, which one
+/// click should reach.
+fn kept(entries: &[Entry], work: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+    let plan = work
+        .clone()
+        .rev()
+        .find(|&i| entries.get(i).is_some_and(|e| matches!(e, Entry::Plan(_))));
     work.filter(move |&i| match entries.get(i) {
         Some(Entry::Tool {
             status, subagent, ..
         }) => *subagent || *status == ToolCallStatus::Failed,
         Some(Entry::Thought(_)) | None => false,
-        Some(Entry::Agent(t)) => t.contains("<proposed_plan>") || Some(i) == said,
         Some(Entry::Plan(_)) => Some(i) == plan,
         Some(_) => true,
     })
@@ -236,7 +227,7 @@ pub fn key(entries: &[Entry], item: &Item) -> Option<String> {
 
 /// What a turn's work did, counted, the work that changes things first: "2 edits, 5 commands, 8 reads".
 pub fn work_counts(entries: &[Entry]) -> String {
-    let mut n = [0usize; 9];
+    let mut n = [0usize; 8];
     for e in entries {
         let slot = match e {
             Entry::Tool { subagent: true, .. } => 3,
@@ -250,8 +241,9 @@ pub fn work_counts(entries: &[Entry]) -> String {
                 Some(ToolKind::Think) => continue,
                 _ => 2,
             },
-            Entry::Agent(_) => 7,
-            Entry::Thought(_) => 8,
+            // What the model wrote along the way stays in sight on its own.
+            Entry::Agent(_) => continue,
+            Entry::Thought(_) => 7,
             _ => continue,
         };
         if let Some(count) = n.get_mut(slot) {
@@ -266,7 +258,6 @@ pub fn work_counts(entries: &[Entry]) -> String {
         ("read", "reads"),
         ("search", "searches"),
         ("fetch", "fetches"),
-        ("message", "messages"),
         ("thought", "thoughts"),
     ];
     n.iter()
@@ -596,7 +587,8 @@ pub(crate) mod tests {
         // While the turn runs, nothing is folded.
         let running = items(&entries, &none, false, Some(true));
         assert!(!running.iter().any(|i| matches!(i, Item::Steps { .. })));
-        // Once it ended: the message, the work on one line, what stays in sight, the answer.
+        // Once it ended: the message, the work on one line, what stays in sight (what the model said along the
+        // way, the failed call, the error), the answer.
         let done = items(&entries, &none, false, Some(false));
         assert_eq!(
             done,
@@ -606,6 +598,7 @@ pub(crate) mod tests {
                     range: 1..9,
                     open: false
                 },
+                Item::One(4),
                 Item::One(6),
                 Item::One(7),
                 Item::One(9),
@@ -613,7 +606,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             work_counts(&entries[1..9]),
-            "1 edit, 2 commands, 2 reads, 1 message, 1 thought"
+            "1 edit, 2 commands, 2 reads, 1 thought"
         );
         // An earlier turn is finished even while a later one runs; a view that never folds never does.
         let mut two = entries.clone();

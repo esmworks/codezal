@@ -1437,28 +1437,30 @@ mod tests {
                 .len(),
             9
         );
-        // Ended: the message, the steps' line, the failed call and the error, the answer.
+        // Ended: the message, the steps' line, what was said along the way, the failed call and the error, the
+        // answer.
         let rows = cache.update(&entries, 80, false, &none, Some(false), &HashMap::new());
-        assert_eq!(rows, [4, 2, 3, 2, 2]);
+        assert_eq!(rows.len(), 6);
         assert_eq!(
             texts(&cache.drawn[1].lines),
-            ["▸ 7 steps · 1 edit, 2 commands, 2 reads, 1 message, 1 thought"]
+            ["▸ 6 steps · 1 edit, 2 commands, 2 reads, 1 thought"]
         );
-        assert!(texts(&cache.drawn[2].lines)[0].starts_with("✗ $ cargo test"));
+        assert_eq!(texts(&cache.drawn[2].lines)[0].trim(), "now the fix");
+        assert!(texts(&cache.drawn[3].lines)[0].starts_with("✗ $ cargo test"));
         let key = Some(Target::Toggle("steps:a".into()));
         assert_eq!(cache.targets(0, 0, 6), [None, None, None, None, key, None]);
         // Opened: the line, then each step, the reads together.
         let open = HashSet::from(["steps:a".to_string()]);
         let rows = cache.update(&entries, 80, false, &open, Some(false), &HashMap::new());
         assert_eq!(rows.len(), 10);
-        assert!(texts(&cache.drawn[1].lines)[0].starts_with("▾ 7 steps"));
+        assert!(texts(&cache.drawn[1].lines)[0].starts_with("▾ 6 steps"));
         assert!(texts(&cache.drawn[3].lines)[0].starts_with("▸ Explored 2 files"));
         // Run in this TUI, the turn's time follows, kept by its message's place.
         let took = HashMap::from([(0, Duration::from_secs(72))]);
         cache.update(&entries, 80, false, &none, Some(false), &took);
         assert_eq!(
             texts(&cache.drawn[1].lines),
-            ["▸ 7 steps · 1 edit, 2 commands, 2 reads, 1 message, 1 thought · 1m 12s"]
+            ["▸ 6 steps · 1 edit, 2 commands, 2 reads, 1 thought · 1m 12s"]
         );
     }
 
