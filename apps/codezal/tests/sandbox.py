@@ -5,7 +5,7 @@ Usage: sandbox.py <codezal binary> <scratch dir>. Exits non-zero with a message 
 A command that writes only in the project runs unasked. One that also writes into Codezal's folder runs in the
 sandbox first, which refuses that write; the person is then asked, saying why, whether it may run outside the
 sandbox. Rejected, the write stays undone; allowed, the command runs again and the write is made. A deletion that
-may reach outside the project is still asked about before it runs.
+may reach outside the project, and a command reading a file outside it, are still asked about before they run.
 """
 
 import json
@@ -27,9 +27,12 @@ CALLS = {
     "refused": ("bash", {"command": f"echo ran > first.txt; echo x > {CODEZAL}/refused.txt"}),
     "allowed": ("bash", {"command": f"echo x > {CODEZAL}/allowed.txt"}),
     "far": ("bash", {"command": 'rm -rf "$HOME"'}),
+    # The sandbox does not shut reading, so a command naming a file outside the project is asked about.
+    "peek": ("bash", {"command": "cat ../home/keep.txt"}),
 }
 TURNS = list(CALLS)
-ANSWER = {"refused": "reject", "allowed": "allow", "far": "reject"}
+TOLD = {}
+ANSWER = {"refused": "reject", "allowed": "allow", "far": "reject", "peek": "reject"}
 
 
 def text(m):
@@ -47,6 +50,7 @@ class Provider(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         msgs = body["messages"]
         if msgs[-1]["role"] == "tool":
+            TOLD[msgs[-1].get("tool_call_id", "")] = text(msgs[-1])
             return self.stream([{"content": "done"}], "stop")
         word = text(msgs[-1]).strip()
         name, args = CALLS[word]
@@ -142,11 +146,13 @@ for word in TURNS:
     check(results[word].get("stopReason") == "end_turn", f"the {word} turn ended with {results[word]}")
 check(asked["inside"] == [], f"the command inside the project was asked: {asked['inside']}")
 check(os.path.exists(os.path.join(project, "inside.txt")), "the command inside the project did not run")
-for word in ("refused", "allowed", "far"):
+for word in ("refused", "allowed", "far", "peek"):
     check(len(asked[word]) == 1, f"{word} was asked {len(asked[word])} times")
 for word in ("refused", "allowed"):
     reason = ((asked[word][0]["toolCall"].get("_meta") or {}).get("codezal") or {}).get("askReason", "")
     check("sandbox refused" in reason, f"{word} was asked without saying why: {asked[word][0]}")
+check("declined" in TOLD.get("c-refused", ""), f"the model was not told the rerun was declined: {TOLD}")
+check("second run" in TOLD.get("c-allowed", ""), f"the model was not told the command ran again: {TOLD}")
 check(os.path.exists(os.path.join(project, "first.txt")), "the allowed part of the refused command did not run")
 check(not os.path.exists(os.path.join(CODEZAL, "refused.txt")), "the sandbox let a write into Codezal's folder")
 check(os.path.exists(os.path.join(CODEZAL, "allowed.txt")), "the command allowed outside the sandbox did not run")

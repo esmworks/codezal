@@ -346,12 +346,13 @@ impl Session {
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
         // In sandbox mode a command runs unasked, in the sandbox, and so does a change to a file inside the project
-        // and a fetch when commands may reach the network too. What every mode asks about is still asked.
+        // and a fetch when commands may reach the network too. The sandbox shuts writing, not reading, so a call
+        // naming a place outside the project is asked about as in `ask`: what it reads goes to the model provider.
+        // What every mode asks about is still asked.
         let command = tool.kind() == ToolKind::Execute;
         if mode == MODE_SANDBOX && !allowed && !reaches_out && !undecided {
             let inside = req.outside.is_empty() && !req.unknown;
-            allowed = command
-                || (inside && tool.kind() == ToolKind::Edit)
+            allowed = (inside && (command || tool.kind() == ToolKind::Edit))
                 || (tool.kind() == ToolKind::Fetch && eng.config.sandbox.network);
         }
         // A command the person was asked about and allowed runs as they saw it, outside the sandbox.

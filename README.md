@@ -477,9 +477,11 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `ask`.
   `sandbox` (macOS only, for now) runs commands without asking inside the system's sandbox (`sandbox-exec`). A
   command there may write in the project and its git folder (a worktree's too), the temporary folders and the
-  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are. Edits
-  inside the project run unasked too, and so does `fetch` while commands may use the network; anything else is
-  asked about as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says
+  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are, nor
+  change the repository's settings and hooks (`.git/config`, `.git/hooks`), which `git` runs outside the sandbox.
+  The sandbox shuts writing, not reading, so a command naming a path outside the project is asked about as in
+  `ask`. Edits inside the project run unasked too, and so does `fetch` while commands may use the network; anything
+  else is asked about as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says
   "Operation not permitted"), you are asked whether to run it again outside the sandbox, with that reason shown; a
   command you were asked about and allowed runs outside it. More folders to write in, and whether commands may
   reach the network (they may unless told otherwise; this machine stays reachable either way), go in the config:
@@ -488,7 +490,9 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   { "sandbox": { "writableRoots": ["~/.gradle", "/opt/build-cache"], "network": false } }
   ```
 
-  A repository's own config may not choose this mode or change these settings.
+  A command started in the background is not asked about when the sandbox refuses it; its output shows the
+  refusal. Nor is a connection shut with the network off, which programs report as their own connection error
+  (`curl: (7) Couldn't connect`), not as the sandbox's. A repository's own config may not choose this mode or change these settings.
   `plan` is for working out what to do before anything is changed. The model is told to look around, ask about
   choices that are yours, and end with a plan between `<proposed_plan>` lines. `write` and `edit` are refused, as
   is the to-do list. A shell command runs unasked only when every command in it only reads (`ls`, `cat`, `rg`,

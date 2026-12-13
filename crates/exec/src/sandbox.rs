@@ -16,6 +16,12 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 pub struct Sandbox {
     /// Folders written to with everything under them.
     pub writable: Vec<PathBuf>,
+    /// Paths inside writable folders that are not written, nor anything under them: a repository's settings and
+    /// hooks, which `git` (codezal's own calls to it among them) runs from outside the sandbox.
+    pub kept: Vec<PathBuf>,
+    /// Paths that may not be made, moved, removed or written, though what is under them may be: the `.git` entries
+    /// that say which repository is used, so another cannot be put in their place.
+    pub fixed: Vec<PathBuf>,
     /// Folders neither read nor written (codezal's own); a writable folder inside one stays writable.
     pub denied: Vec<PathBuf>,
     /// Whether commands may reach other machines; this one's own addresses are always reachable.
@@ -30,7 +36,8 @@ impl Sandbox {
 
     /// The sandbox for commands run in `cwd`: writable are `cwd`, the git folders of its repository (a worktree's
     /// shared one too, so that commits work), the temporary folders, common package caches and `extra`; denied is
-    /// `codezal_home`.
+    /// `codezal_home`. The repository's settings, hooks and submodules' folders stay as they are, and so does which
+    /// repository `cwd` is in: a setting such as `core.fsmonitor` names a program that `git status` runs.
     pub fn for_folder(
         cwd: &Path,
         user_home: Option<&Path>,
@@ -39,7 +46,17 @@ impl Sandbox {
         network: bool,
     ) -> Sandbox {
         let mut writable = vec![cwd.to_path_buf()];
-        writable.extend(git_folders(cwd));
+        let git = git_folders(cwd);
+        let kept = git
+            .iter()
+            .flat_map(|g| ["config", "config.worktree", "hooks", "modules"].map(|n| g.join(n)))
+            .collect();
+        let root = cwd.ancestors().find(|a| a.join(".git").exists());
+        let mut fixed = vec![cwd.join(".git")];
+        if let Some(root) = root.filter(|r| *r != cwd) {
+            fixed.push(root.join(".git"));
+        }
+        writable.extend(git);
         writable.extend(
             ["/private/tmp", "/private/var/folders", "/dev"]
                 .iter()
@@ -64,14 +81,16 @@ impl Sandbox {
         writable.extend(extra.iter().cloned());
         Sandbox {
             writable,
+            kept,
+            fixed,
             denied: vec![codezal_home.to_path_buf()],
             network,
         }
     }
 
     /// The Seatbelt profile. A later rule wins over an earlier one: everything is allowed, then writing is shut,
-    /// the writable folders are opened, codezal's folder is shut for reading and writing, and writable folders
-    /// inside it are opened again.
+    /// the writable folders are opened, the kept and fixed paths are shut again, codezal's folder is shut for
+    /// reading and writing, and writable folders inside it are opened again.
     pub fn profile(&self) -> String {
         let writable = variants(&self.writable);
         let denied = variants(&self.denied);
@@ -82,6 +101,14 @@ impl Sandbox {
         ];
         if !writable.is_empty() {
             lines.push(format!("(allow file-write* {})", subpaths(&writable)));
+        }
+        let kept = variants(&self.kept);
+        if !kept.is_empty() {
+            lines.push(format!("(deny file-write* {})", subpaths(&kept)));
+        }
+        let fixed = variants(&self.fixed);
+        if !fixed.is_empty() {
+            lines.push(format!("(deny file-write* {})", literals(&fixed)));
         }
         if !denied.is_empty() {
             lines.push(format!(
@@ -126,31 +153,28 @@ pub fn refused(output: &str) -> bool {
     output.contains("Operation not permitted") || output.contains("operation not permitted")
 }
 
-/// The git folders of the repository `cwd` is in, when they lie outside it: the repository's root folder for a
-/// subfolder, and for a worktree its own folder under the shared `.git` and that shared folder.
+/// The git folders of the repository `cwd` is in: its `.git` folder, or for a worktree its own folder under the
+/// shared `.git` and that shared folder.
 fn git_folders(cwd: &Path) -> Vec<PathBuf> {
     let Some(root) = cwd.ancestors().find(|a| a.join(".git").exists()) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if root != cwd {
-        out.push(root.join(".git"));
-    }
     let dot_git = root.join(".git");
-    if dot_git.is_file() {
-        if let Some(own) = std::fs::read_to_string(&dot_git).ok().and_then(|t| {
-            t.trim()
-                .strip_prefix("gitdir:")
-                .map(|p| root.join(p.trim()))
-        }) {
-            if let Some(shared) = std::fs::read_to_string(own.join("commondir"))
-                .ok()
-                .map(|c| own.join(c.trim()))
-            {
-                out.push(shared);
-            }
-            out.push(own);
+    if dot_git.is_dir() {
+        out.push(dot_git);
+    } else if let Some(own) = std::fs::read_to_string(&dot_git).ok().and_then(|t| {
+        t.trim()
+            .strip_prefix("gitdir:")
+            .map(|p| root.join(p.trim()))
+    }) {
+        if let Some(shared) = std::fs::read_to_string(own.join("commondir"))
+            .ok()
+            .map(|c| own.join(c.trim()))
+        {
+            out.push(shared);
         }
+        out.push(own);
     }
     out
 }
@@ -159,7 +183,7 @@ fn git_folders(cwd: &Path) -> Vec<PathBuf> {
 fn variants(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for p in paths {
-        let real = std::fs::canonicalize(p).ok();
+        let real = resolved(p);
         for v in real.into_iter().chain([p.clone()]) {
             if v.is_absolute() && !out.contains(&v) {
                 out.push(v);
@@ -167,6 +191,34 @@ fn variants(paths: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// `path` with its links and `..` resolved, also when it does not exist yet (a `.git` that is not to be made): its
+/// nearest existing folder resolved, with the rest of the path after it.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|a| {
+        let real = std::fs::canonicalize(a).ok()?;
+        let rest = path.strip_prefix(a).ok()?;
+        // A `..` left in the rest would be read past a link; such a path is kept as written only.
+        rest.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            // Joining an empty rest would add a trailing `/`, which no rule matches.
+            .then(|| {
+                if rest.as_os_str().is_empty() {
+                    real
+                } else {
+                    real.join(rest)
+                }
+            })
+    })
+}
+
+fn literals(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| format!("(literal {})", quoted(&p.to_string_lossy())))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn subpaths(paths: &[PathBuf]) -> String {
@@ -190,12 +242,17 @@ mod tests {
     fn the_profile_shuts_writing_and_codezals_folder_and_opens_the_project() {
         let s = Sandbox {
             writable: vec![PathBuf::from("/w/proj"), PathBuf::from("/h/.codezal/x")],
+            kept: vec![PathBuf::from("/w/proj/.git/config")],
+            fixed: vec![PathBuf::from("/w/proj/.git")],
             denied: vec![PathBuf::from("/h/.codezal")],
             network: true,
         };
         let p = s.profile();
         assert!(p.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
         assert!(p.contains("(allow file-write* (subpath \"/w/proj\") (subpath \"/h/.codezal/x\"))"));
+        assert!(p.contains(
+            "(deny file-write* (subpath \"/w/proj/.git/config\"))\n(deny file-write* (literal \"/w/proj/.git\"))"
+        ));
         assert!(p.contains("(deny file-read* file-write* (subpath \"/h/.codezal\"))"));
         assert!(p.contains("(allow file-read* file-write* (subpath \"/h/.codezal/x\"))"));
         assert!(!p.contains("network"));
@@ -205,12 +262,24 @@ mod tests {
     fn without_the_network_only_this_machine_is_reached() {
         let s = Sandbox {
             writable: vec![],
+            kept: vec![],
+            fixed: vec![],
             denied: vec![],
             network: false,
         };
         assert!(s.profile().ends_with(
             "(deny network-outbound (remote ip \"*:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))\n"
         ));
+    }
+
+    #[test]
+    fn a_path_not_made_yet_is_resolved_through_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let through = dir.path().join("a/../.git");
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        assert_eq!(resolved(&through), Some(real.join(".git")));
+        assert_eq!(resolved(&dir.path().join("a")), Some(real.join("a")));
     }
 
     #[test]
@@ -229,7 +298,6 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
         let found = git_folders(&wt.join("src"));
-        assert!(found.contains(&wt.join(".git")), "{found:?}");
         assert!(found.contains(&own.join("../..")), "{found:?}");
         assert!(found.contains(&own), "{found:?}");
     }
@@ -278,6 +346,75 @@ mod tests {
         assert!(!dir.path().join("outside.txt").exists(), "{}", out.output);
         assert!(!out.output.contains("sk-secret"), "{}", out.output);
         assert!(refused(&out.output), "{}", out.output);
+    }
+
+    /// A repository in the sandbox takes commits, but neither its settings, its hooks nor the `.git` entry that
+    /// says which repository it is can be changed; a folder without one cannot be given one. The folders are named
+    /// through `..`, as a working folder may be.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_repository_takes_commits_but_keeps_its_settings() {
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target).unwrap();
+        let dir = tempfile::tempdir_in(&target).unwrap();
+        let repo = dir.path().join("repo");
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.invalid"]);
+        git(&["config", "user.name", "t"]);
+        let run = |cwd: &Path, command: &str| {
+            let s = Sandbox::for_folder(cwd, None, &dir.path().join("codezal"), &[], true);
+            let command = command.to_string();
+            let cwd = cwd.to_path_buf();
+            async move {
+                crate::run(
+                    crate::CommandSpec {
+                        command: &command,
+                        cwd: &cwd,
+                        env: std::env::vars().collect(),
+                        timeout: std::time::Duration::from_secs(20),
+                        max_output: 64 * 1024,
+                        sandbox: Some(&s),
+                    },
+                    tokio_util::sync::CancellationToken::new(),
+                    None,
+                )
+                .await
+                .unwrap()
+                .output
+            }
+        };
+        let out = run(
+            &repo,
+            "echo a > a.txt && git add a.txt && git commit -qm a && echo committed; \
+             echo '[core] fsmonitor = touch /tmp/x' >> .git/config; touch .git/hooks/pre-commit; \
+             mv .git .old; echo 'gitdir: /tmp' > .git",
+        )
+        .await;
+        let profile =
+            Sandbox::for_folder(&repo, None, &dir.path().join("codezal"), &[], true).profile();
+        assert!(out.contains("committed"), "{out}\n{profile}");
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+        assert!(!config.contains("fsmonitor"), "{out}");
+        assert!(!repo.join(".git/hooks/pre-commit").exists(), "{out}");
+        assert!(
+            repo.join(".git").is_dir() && !repo.join(".old").exists(),
+            "{out}"
+        );
+        let out = run(&plain, "mkdir .git; echo 'gitdir: /tmp' > .git").await;
+        assert!(!plain.join(".git").exists(), "{out}");
+        assert!(refused(&out), "{out}");
     }
 
     #[test]

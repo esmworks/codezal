@@ -21,6 +21,14 @@ use super::{Session, ToolCallItem, CANCELLED_RESULT};
 /// How many calls that only read run at once; more wait for one of them to finish.
 const MAX_ALONGSIDE: usize = 8;
 
+/// Added to a command's output when the sandbox refused part of it and running it outside was declined.
+const SANDBOX_KEPT_NOTE: &str = "\n\n[The sandbox refused part of this command (\"Operation not permitted\" above) \
+and the user declined to run it outside the sandbox. The parts the sandbox allowed have already run.]";
+/// Put before the output of a command run again outside the sandbox.
+const SANDBOX_AGAIN_NOTE: &str = "[The sandbox refused part of this command, so with the user's leave it ran again \
+from the start outside the sandbox; what its first run in the sandbox did is not undone. This is the second run's \
+output.]\n\n";
+
 /// A call that has been allowed and runs once awaited.
 pub(super) struct Ready {
     pub(super) tool: Arc<dyn Tool>,
@@ -281,6 +289,7 @@ impl Session {
     }
 
     /// Runs a command in the sandbox; when the sandbox refused part of it, asks whether it may run again outside.
+    /// Runs a command in the sandbox; when the sandbox refuses part of it, asks whether it may run again outside.
     async fn run_sandboxed(
         &self,
         client: &Arc<dyn Client>,
@@ -292,15 +301,20 @@ impl Session {
         if !codezal_exec::sandbox_refused(&out.text) || r.ctx.cancel.is_cancelled() {
             return out;
         }
+        // Either way the model is told what ran, since the parts the sandbox let through have already run once.
         if !self
             .ask_outside_sandbox(client, r.tool.as_ref(), c, &r.args, cancel)
             .await
         {
+            let mut out = out;
+            out.text.push_str(SANDBOX_KEPT_NOTE);
             return out;
         }
         let mut ctx = r.ctx;
         ctx.sandbox = None;
-        r.tool.run(r.args, &ctx).await
+        let mut again = r.tool.run(r.args, &ctx).await;
+        again.text = format!("{SANDBOX_AGAIN_NOTE}{}", again.text);
+        again
     }
 
     async fn run_one(
