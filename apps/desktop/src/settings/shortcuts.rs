@@ -35,12 +35,14 @@ pub fn view(p: &Pal) -> Vec<El> {
         shortcut(p, "new-chat", words::new_chat(), &["⌘", "N"]),
         shortcut(p, "add-project", words::add_project(), &["⌘", "O"]),
         shortcut(p, "search", words::search_chats(), &["⌘", "K"]),
+        shortcut(p, "sidebar", words::sidebar(), &["⌘", "B"]),
         shortcut(p, "settings", words::open_settings(), &["⌘", ","]),
         shortcut(p, "panel", words::side_panel(), &["⌘", "G"]),
         shortcut(p, "changes", words::show_changes(), &["⇧", "⌘", "G"]),
         shortcut(p, "terminal", words::terminal(), &["⌘", "J"]),
     ];
     let chat = vec![
+        shortcut(p, "find", words::find_in_chat(), &["⌘", "F"]),
         shortcut(p, "send", words::send(), &["⏎"]),
         shortcut(p, "newline", words::newline(), &["⇧", "⏎"]),
     ];

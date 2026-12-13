@@ -227,6 +227,14 @@ pub fn open_settings() -> &'static str {
     pick("Ayarlar", "Settings")
 }
 
+pub fn sidebar() -> &'static str {
+    pick("Kenar çubuğunu aç / kapat", "Open or close the sidebar")
+}
+
+pub fn find_in_chat() -> &'static str {
+    pick("Sohbette bul", "Find in chat")
+}
+
 pub fn side_panel() -> &'static str {
     pick("Sağ paneli aç / kapat", "Open or close the side panel")
 }
