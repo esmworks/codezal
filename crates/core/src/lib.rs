@@ -16,6 +16,7 @@ pub mod convert;
 pub mod folders;
 pub mod hooks;
 pub mod mcp_auth;
+pub mod mcp_clients;
 pub mod mcp_file;
 pub mod memory;
 pub mod memory_mcp;

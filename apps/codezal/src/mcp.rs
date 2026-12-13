@@ -38,8 +38,25 @@ pub enum McpCommand {
     /// Remove a server added with `codezal mcp add`.
     Remove { name: String },
     /// Sign in to an HTTP server that asks for it, in the browser; the token is kept in mcp-auth.json in
-    /// codezal's home, and sessions use and renew it.
-    Login { name: String },
+    /// codezal's home, and sessions use and renew it. A server that does not let codezal register itself takes an
+    /// OAuth app of yours (`--client-id`), registered there with the redirect address this prints; it is kept in
+    /// mcp-clients.json for the next sign-in. Its secret, if it has one, is asked for here, or read from
+    /// CODEZAL_MCP_CLIENT_SECRET.
+    Login {
+        name: String,
+        /// The client id of your OAuth app for the server.
+        #[arg(long)]
+        client_id: Option<String>,
+        /// What to ask the server for, in place of everything it offers (your app may be given less).
+        #[arg(long)]
+        scope: Option<String>,
+        /// The host of the app's redirect address: 127.0.0.1 (the default) or localhost.
+        #[arg(long)]
+        host: Option<String>,
+        /// The port of the app's redirect address, in place of the default one.
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Forget the sign-in to a server.
     Logout { name: String },
 }
@@ -70,6 +87,8 @@ pub async fn run(command: McpCommand) -> Result<()> {
         }
         McpCommand::Remove { name } => {
             if codezal_core::mcp_file::remove(&home, &name)? {
+                codezal_core::mcp_clients::remove(&home, &name)?;
+                codezal_core::mcp_auth::logout(&home, &name)?;
                 println!("Removed `{name}`.");
                 Ok(())
             } else {
@@ -79,9 +98,16 @@ pub async fn run(command: McpCommand) -> Result<()> {
                 )
             }
         }
-        McpCommand::Login { name } => {
+        McpCommand::Login {
+            name,
+            client_id,
+            scope,
+            host,
+            port,
+        } => {
+            let app = own_app(&home, &name, client_id, scope, host, port)?;
             let config = codezal_core::Config::load(&home)?;
-            codezal_core::mcp_auth::login(&home, &config, &name).await
+            codezal_core::mcp_auth::login(&home, &config, &name, app).await
         }
         McpCommand::Logout { name } => {
             if codezal_core::mcp_auth::logout(&home, &name)? {
@@ -155,6 +181,58 @@ fn entry(
     }
 }
 
+/// The OAuth app the flags give for `name`, or the one kept with its scope, host or port changed; none when the
+/// flags say nothing of one. Signing in keeps it, once the server is found.
+fn own_app(
+    home: &Path,
+    name: &str,
+    client_id: Option<String>,
+    scope: Option<String>,
+    host: Option<String>,
+    port: Option<u16>,
+) -> Result<Option<codezal_core::mcp_clients::Client>> {
+    use codezal_core::mcp_clients::{self, Client};
+    let app = match client_id {
+        Some(client_id) => Client {
+            url: None,
+            client_id,
+            client_secret: client_secret()?,
+            scope,
+            host,
+            port,
+        },
+        None if scope.is_none() && host.is_none() && port.is_none() => return Ok(None),
+        None => {
+            let Some(mut app) = mcp_clients::get(home, name) else {
+                bail!("--scope, --host and --port are for an OAuth app of yours; give its --client-id");
+            };
+            app.scope = scope.or(app.scope);
+            app.host = host.or(app.host);
+            app.port = port.or(app.port);
+            app
+        }
+    };
+    app.checked().map(Some)
+}
+
+/// The secret of the person's app: from CODEZAL_MCP_CLIENT_SECRET, else asked for on the terminal, where an empty
+/// answer means the app has none.
+fn client_secret() -> Result<Option<String>> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if let Ok(secret) = std::env::var("CODEZAL_MCP_CLIENT_SECRET") {
+        return Ok(Some(secret).filter(|s| !s.trim().is_empty()));
+    }
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    let mut out = std::io::stderr();
+    write!(out, "The app's client secret (Enter if it has none): ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(Some(answer.trim().to_string()).filter(|s| !s.is_empty()))
+}
+
 fn list(home: &Path, cwd: &Path) {
     let listed = codezal_core::mcp_file::list(home, cwd);
     if listed.is_empty() {
@@ -162,10 +240,14 @@ fn list(home: &Path, cwd: &Path) {
         return;
     }
     let signed_in = codezal_core::mcp_auth::signed_in(home);
+    let own_apps = codezal_core::mcp_clients::named(home);
     for l in listed {
         let mut line = format!("{}  {}", l.name, l.what);
         if signed_in.contains(&l.name) {
             line.push_str("  (signed in)");
+        }
+        if own_apps.contains(&l.name) {
+            line.push_str("  (your OAuth app)");
         }
         println!("{line}");
         println!("    from {}", l.from);

@@ -11,3 +11,9 @@ pub use rpc::*;
 
 /// Protocol version spoken on the wire.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The port an MCP server's sign-in comes back to when it is done with an OAuth app of the person's own: such an
+/// app is registered with that exact address, `http://127.0.0.1:<port>/callback` (or `localhost` in place of the
+/// address, for a service that allows plain `http` only there). One fixed port, as most services match the
+/// address whole.
+pub const MCP_CALLBACK_PORT: u16 = 33418;

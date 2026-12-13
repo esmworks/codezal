@@ -95,11 +95,17 @@ pub mod method {
     pub const PROVIDERS_REMOVE: &str = "_codezal/providers/remove";
     pub const MODELS: &str = "_codezal/models";
     /// The MCP servers a session in `{cwd?}` could use, Codezal's own: `{servers}`, each `{name, from, what,
-    /// notUsed, secrets, signedIn, removable}`. `secrets` names a server's variables and headers; their values are
-    /// never sent. `removable` marks one added with `MCP_ADD`, which `MCP_REMOVE` takes away.
+    /// notUsed, secrets, signedIn, ownApp, removable}`. `secrets` names a server's variables and headers; their
+    /// values are never sent. `ownApp` marks one signed in to with an OAuth app of the person's own. `removable`
+    /// marks one added with `MCP_ADD`, which `MCP_REMOVE` takes away.
     pub const MCP_LIST: &str = "_codezal/mcp/list";
-    /// Adds an MCP server for new sessions: `{name, command?: [program, args...], url?, env?, headers?, replace?}`.
+    /// Adds an MCP server for new sessions: `{name, command?: [program, args...], url?, env?, headers?, replace?,
+    /// oauthClient?}`. `oauthClient`, for a server at a url that does not let codezal register itself, is the
+    /// person's own OAuth app, `{clientId, clientSecret?, scope?, host?, port?}`, registered with the address
+    /// `http://<host, 127.0.0.1>:<port, MCP_CALLBACK_PORT>/callback`; or `{sameAs, scope?}`, the app kept for
+    /// another server. It is kept apart from the server's entry and never sent back.
     pub const MCP_ADD: &str = "_codezal/mcp/add";
+    /// Removes an MCP server added with `MCP_ADD`, with its OAuth app and its sign-in: `{name}`.
     pub const MCP_REMOVE: &str = "_codezal/mcp/remove";
     /// Forgets the sign-in kept for an MCP server: `{name}` gives `{signedOut}`.
     pub const MCP_LOGOUT: &str = "_codezal/mcp/logout";

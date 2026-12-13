@@ -1,7 +1,7 @@
 //! Signing in to MCP servers over HTTP that ask for it, as MCP's authorization asks: OAuth 2.1 with PKCE, the
 //! authorization server found through the server's protected resource metadata (RFC 9728) and its own metadata
-//! (RFC 8414), codezal registered as a client on its own (RFC 7591), and every request naming the server it is
-//! for (RFC 8707).
+//! (RFC 8414), codezal registered as a client on its own (RFC 7591), or the person's own OAuth app where the server
+//! does not allow that (`mcp_clients`), and every request naming the server it is for (RFC 8707).
 //!
 //! The sign-in happens in `codezal mcp login`, which has a terminal and can open the browser; a session only uses
 //! the kept token, and renews it when it has run out. Tokens are kept in `mcp-auth.json` in codezal's home,
@@ -43,6 +43,9 @@ struct Kept {
     /// Seconds since 1970 when the access token runs out, when the server said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<u64>,
+    /// Whether the token endpoint takes the secret in an `Authorization: Basic` header, not in the form.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    basic: bool,
 }
 
 fn read(home: &Path) -> BTreeMap<String, Kept> {
@@ -166,16 +169,20 @@ pub async fn header(
         let Some(refresh) = kept.refresh_token.clone() else {
             bail!("the sign-in has run out; sign in again with `codezal mcp login {name}`");
         };
-        let mut form = vec![
+        let form = vec![
             ("grant_type", "refresh_token".to_string()),
             ("refresh_token", refresh),
             ("client_id", kept.client_id.clone()),
             ("resource", kept.resource.clone()),
         ];
-        if let Some(secret) = &kept.client_secret {
-            form.push(("client_secret", secret.clone()));
-        }
-        let got = token(http, &kept.token_endpoint, &form).await.map_err(|e| {
+        let got = token(
+            http,
+            &kept.token_endpoint,
+            form,
+            secret_of(&kept.client_id, kept.client_secret.as_deref(), kept.basic),
+        )
+        .await
+        .map_err(|e| {
             anyhow!("renewing the sign-in failed ({e:#}); sign in again with `codezal mcp login {name}`")
         })?;
         kept.access_token = got.access_token;
@@ -204,12 +211,61 @@ fn form_body(pairs: &[(&str, String)]) -> Result<String> {
     Ok(u.query().unwrap_or_default().to_string())
 }
 
-async fn token(http: &reqwest::Client, endpoint: &str, form: &[(&str, String)]) -> Result<Token> {
-    let resp = http
+/// How a token request carries the client's secret.
+enum Secret<'a> {
+    None,
+    /// In the form, as `client_secret`.
+    Form(&'a str),
+    /// In an `Authorization: Basic` header, with the client id (RFC 6749 section 2.3.1).
+    Basic(&'a str, &'a str),
+}
+
+fn secret_of<'a>(id: &'a str, secret: Option<&'a str>, basic: bool) -> Secret<'a> {
+    match secret {
+        None => Secret::None,
+        Some(s) if basic => Secret::Basic(id, s),
+        Some(s) => Secret::Form(s),
+    }
+}
+
+/// Whether a server whose metadata lists `methods` wants the secret in a header: only when it does not take it in
+/// the form, which is what servers that list nothing take.
+fn wants_basic(methods: Option<&[String]>) -> bool {
+    methods.is_some_and(|m| {
+        !m.iter().any(|x| x == "client_secret_post") && m.iter().any(|x| x == "client_secret_basic")
+    })
+}
+
+async fn token(
+    http: &reqwest::Client,
+    endpoint: &str,
+    mut form: Vec<(&str, String)>,
+    secret: Secret<'_>,
+) -> Result<Token> {
+    let mut req = http
         .post(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
-        .header("accept", "application/json")
-        .body(form_body(form)?)
+        .header("accept", "application/json");
+    match secret {
+        Secret::None => {}
+        Secret::Form(s) => form.push(("client_secret", s.to_string())),
+        Secret::Basic(id, s) => {
+            // Both halves are form-encoded first, as the RFC asks.
+            let enc = |v: &str| {
+                form_body(&[("x", v.to_string())]).map(|b| b.trim_start_matches("x=").to_string())
+            };
+            let pair = format!("{}:{}", enc(id)?, enc(s)?);
+            req = req.header(
+                "authorization",
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(pair)
+                ),
+            );
+        }
+    }
+    let resp = req
+        .body(form_body(&form)?)
         .timeout(HTTP_TIME)
         .send()
         .await
@@ -281,6 +337,8 @@ struct Found {
     registration: Option<String>,
     scope: Option<String>,
     resource: String,
+    /// How the token endpoint takes a client's secret, when its metadata says.
+    auth_methods: Option<Vec<String>>,
 }
 
 /// Refuses authorization server metadata that names another issuer than the one it was looked up for (RFC 8414
@@ -312,9 +370,9 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
         .send()
         .await
         .with_context(|| format!("reaching {url}"))?;
-    if resp.status().is_success() {
-        bail!("the server answered without a sign-in; it does not need one");
-    }
+    // A server may answer this without a sign-in and want one only for its tools (Google's do); its metadata says
+    // so, and only a server without any needs none.
+    let answered = resp.status().is_success();
     let challenge = resp
         .headers()
         .get("www-authenticate")
@@ -331,6 +389,9 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
             resource_meta = Some(v);
             break;
         }
+    }
+    if answered && resource_meta.is_none() {
+        bail!("the server answered without a sign-in; it does not need one");
     }
     let canonical_url = canonical(url)?;
     // A server that publishes no metadata is taken as its own authorization server, as MCP's first authorization
@@ -400,6 +461,15 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
                 registration: field(&m, "registration_endpoint"),
                 scope,
                 resource,
+                auth_methods: m
+                    .get("token_endpoint_auth_methods_supported")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    }),
             }
         }
         None => Found {
@@ -408,6 +478,7 @@ async fn discover(http: &reqwest::Client, url: &str) -> Result<Found> {
             registration: Some(format!("{origin}/register")),
             scope,
             resource,
+            auth_methods: None,
         },
     };
     Ok(Found {
@@ -472,9 +543,21 @@ fn open_browser(url: &str) -> bool {
 }
 
 /// Waits on `listener` for the browser to come back with the authorization code for `state`.
-async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<String> {
+/// Waits on the address's port on the IPv4 loopback and, for `localhost`, on the IPv6 one too, which a browser
+/// may try first for that name.
+async fn callback(
+    v4: tokio::net::TcpListener,
+    v6: Option<tokio::net::TcpListener>,
+    state: &str,
+) -> Result<String> {
     loop {
-        let (mut sock, _) = listener.accept().await?;
+        let (mut sock, _) = match &v6 {
+            Some(v6) => tokio::select! {
+                r = v4.accept() => r?,
+                r = v6.accept() => r?,
+            },
+            None => v4.accept().await?,
+        };
         let mut buf = vec![0u8; 8192];
         let n = sock.read(&mut buf).await.unwrap_or(0);
         buf.truncate(n);
@@ -528,9 +611,108 @@ async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<Stri
     }
 }
 
-/// Signs in to the HTTP server `name` of the config: finds where, registers codezal there, has the person sign in
-/// in the browser, and keeps the token.
-pub async fn login(home: &Path, config: &crate::Config, name: &str) -> Result<()> {
+/// Registers codezal at the server's registration `endpoint` (RFC 7591) as a client that comes back to `redirect`:
+/// its id, and its secret if it was given one.
+async fn register(
+    http: &reqwest::Client,
+    endpoint: &str,
+    redirect: &str,
+) -> Result<(String, Option<String>)> {
+    let resp = http
+        .post(endpoint)
+        .json(&json!({
+            "client_name": "Codezal",
+            "redirect_uris": [redirect],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }))
+        .timeout(HTTP_TIME)
+        .send()
+        .await
+        .with_context(|| format!("registering codezal at {endpoint}"))?;
+    if !resp.status().is_success() {
+        bail!(
+            "{endpoint} did not register codezal (HTTP {})",
+            resp.status()
+        );
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .context("the registration answer is not JSON")?;
+    Ok((
+        v.get("client_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("the registration answer has no client_id"))?
+            .to_string(),
+        v.get("client_secret")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    ))
+}
+
+/// The address the browser is sent to, to sign in.
+fn authorize_url(
+    found: &Found,
+    client_id: &str,
+    redirect: &str,
+    scope: Option<&str>,
+    verifier: &str,
+    state: &str,
+) -> Result<Url> {
+    let mut auth = Url::parse(&found.authorization)
+        .with_context(|| format!("`{}` is not a URL", found.authorization))?;
+    {
+        let mut q = auth.query_pairs_mut();
+        q.append_pair("response_type", "code")
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect)
+            .append_pair("code_challenge", &challenge(verifier))
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", state)
+            .append_pair("resource", &found.resource);
+        if let Some(scope) = scope {
+            q.append_pair("scope", scope);
+        }
+    }
+    Ok(auth)
+}
+
+/// How codezal comes to be a client of the server's authorization server.
+#[derive(Debug, PartialEq)]
+enum Way<'a> {
+    /// With the person's own app, which wins where the server would also register codezal.
+    Own(&'a crate::mcp_clients::Client),
+    /// By registering itself at this endpoint.
+    Register(&'a str),
+}
+
+fn way<'a>(
+    own: Option<&'a crate::mcp_clients::Client>,
+    found: &'a Found,
+    name: &str,
+) -> Result<Way<'a>> {
+    match (own, &found.registration) {
+        (Some(app), _) => Ok(Way::Own(app)),
+        (None, Some(endpoint)) => Ok(Way::Register(endpoint)),
+        (None, None) => bail!(
+            "the authorization server does not let codezal register itself. Make an OAuth app of yours there with \
+             the redirect address {}, then run `codezal mcp login {name} --client-id <its id>`",
+            crate::mcp_clients::Client::default().redirect()
+        ),
+    }
+}
+
+/// Signs in to the HTTP server `name` of the config: finds where, registers codezal there or takes the person's own
+/// app (`app`, kept for the server from now on, or the one kept for it before), has the person sign in in the
+/// browser, and keeps the token.
+pub async fn login(
+    home: &Path,
+    config: &crate::Config,
+    name: &str,
+    app: Option<crate::mcp_clients::Client>,
+) -> Result<()> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let cwd = std::env::current_dir()?;
     let (project, _) = crate::project_mcp::servers(&cwd, home, &env);
@@ -549,73 +731,80 @@ pub async fn login(home: &Path, config: &crate::Config, name: &str) -> Result<()
     {
         bail!("`{name}` sends its own Authorization header; remove it to sign in instead");
     }
+    let own = match app {
+        Some(mut app) => {
+            app.url = Some(url.clone());
+            let app = app.checked()?;
+            crate::mcp_clients::set(home, name, app.clone())?;
+            eprintln!(
+                "Signing in with your OAuth app; it must be registered with the redirect address {}",
+                app.redirect()
+            );
+            Some(app)
+        }
+        None => crate::mcp_clients::get_for(home, name, url),
+    };
     let http = codezal_providers::http_client();
     let found = discover(&http, url).await?;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let redirect = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr()?.port()
-    );
-    let (client_id, client_secret) = match &found.registration {
-        Some(endpoint) => {
-            let resp = http
-                .post(endpoint)
-                .json(&json!({
-                    "client_name": "Codezal",
-                    "redirect_uris": [redirect],
-                    "grant_types": ["authorization_code", "refresh_token"],
-                    "response_types": ["code"],
-                    "token_endpoint_auth_method": "none",
-                }))
-                .timeout(HTTP_TIME)
-                .send()
+    // An app of the person's own is registered with one address, so the port is that one; codezal registering
+    // itself takes any free port.
+    let (v4, v6, redirect) = match &own {
+        Some(app) => {
+            let port = app.port();
+            let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port))
                 .await
-                .with_context(|| format!("registering codezal at {endpoint}"))?;
-            if !resp.status().is_success() {
-                bail!(
-                    "{endpoint} did not register codezal (HTTP {})",
-                    resp.status()
-                );
-            }
-            let v: Value = resp.json().await.context("the registration answer is not JSON")?;
-            (
-                v.get("client_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| anyhow!("the registration answer has no client_id"))?
-                    .to_string(),
-                v.get("client_secret")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            )
+                .with_context(|| {
+                    format!(
+                        "port {port}, which the app's address {} names, is taken; close what holds it, or give \
+                         the app another port and sign in with --port",
+                        app.redirect()
+                    )
+                })?;
+            let v6 = if app.host() == "localhost" {
+                tokio::net::TcpListener::bind(("::1", port)).await.ok()
+            } else {
+                None
+            };
+            (v4, v6, app.redirect())
         }
-        None => bail!(
-            "the authorization server does not let codezal register itself, and codezal has no client id for it"
-        ),
+        None => {
+            let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let redirect = format!("http://127.0.0.1:{}/callback", v4.local_addr()?.port());
+            (v4, None, redirect)
+        }
     };
+    let (client_id, client_secret, basic) = match way(own.as_ref(), &found, name)? {
+        Way::Own(app) => (
+            app.client_id.clone(),
+            app.client_secret.clone(),
+            wants_basic(found.auth_methods.as_deref()),
+        ),
+        Way::Register(endpoint) => {
+            let (id, secret) = register(&http, endpoint, &redirect).await?;
+            (id, secret, false)
+        }
+    };
+    let scope = own
+        .as_ref()
+        .and_then(|a| a.scope.clone())
+        .or_else(|| found.scope.clone());
     let verifier = random(48)?;
     let state = random(16)?;
-    let mut auth = Url::parse(&found.authorization)
-        .with_context(|| format!("`{}` is not a URL", found.authorization))?;
-    {
-        let mut q = auth.query_pairs_mut();
-        q.append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect)
-            .append_pair("code_challenge", &challenge(&verifier))
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("state", &state)
-            .append_pair("resource", &found.resource);
-        if let Some(scope) = &found.scope {
-            q.append_pair("scope", scope);
-        }
-    }
+    let auth = authorize_url(
+        &found,
+        &client_id,
+        &redirect,
+        scope.as_deref(),
+        &verifier,
+        &state,
+    )?;
     eprintln!("Sign in to `{name}` in your browser. If it does not open, open this address:\n\n  {auth}\n");
     open_browser(auth.as_str());
-    let code = tokio::time::timeout(SIGN_IN_TIME, callback(listener, &state))
+    let code = tokio::time::timeout(SIGN_IN_TIME, callback(v4, v6, &state))
         .await
         .map_err(|_| anyhow!("no sign-in within {} minutes", SIGN_IN_TIME.as_secs() / 60))??;
-    let mut form = vec![
+    let form = vec![
         ("grant_type", "authorization_code".to_string()),
         ("code", code),
         ("redirect_uri", redirect),
@@ -623,10 +812,13 @@ pub async fn login(home: &Path, config: &crate::Config, name: &str) -> Result<()
         ("code_verifier", verifier),
         ("resource", found.resource.clone()),
     ];
-    if let Some(secret) = &client_secret {
-        form.push(("client_secret", secret.clone()));
-    }
-    let got = token(&http, &found.token, &form).await?;
+    let got = token(
+        &http,
+        &found.token,
+        form,
+        secret_of(&client_id, client_secret.as_deref(), basic),
+    )
+    .await?;
     keep(
         home,
         name,
@@ -639,6 +831,7 @@ pub async fn login(home: &Path, config: &crate::Config, name: &str) -> Result<()
             access_token: got.access_token,
             refresh_token: got.refresh_token,
             expires_at: got.expires_in.map(|s| now() + s),
+            basic,
         },
     )?;
     println!("Signed in to `{name}`; new sessions use it.");
@@ -742,7 +935,7 @@ mod tests {
     async fn only_the_answer_for_this_sign_in_ends_the_wait() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let wait = tokio::spawn(async move { callback(listener, "s1").await });
+        let wait = tokio::spawn(async move { callback(listener, None, "s1").await });
         for target in [
             "/callback?code=evil&state=other",
             "/callback?error=access_denied",
@@ -853,5 +1046,205 @@ mod tests {
         assert_eq!(b.unwrap().as_deref(), Some("Bearer a2"));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(read(home.path())["kb"].refresh_token.as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn the_secret_goes_in_a_header_only_where_the_form_is_not_taken() {
+        let m = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!wants_basic(None));
+        assert!(!wants_basic(Some(&m(&[
+            "client_secret_post",
+            "client_secret_basic"
+        ]))));
+        assert!(wants_basic(Some(&m(&["none", "client_secret_basic"]))));
+        assert!(!wants_basic(Some(&m(&["none"]))));
+    }
+
+    /// A token endpoint that answers one request with a token and hands back what it was sent.
+    async fn recording_token_endpoint() -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let body = r#"{"access_token":"t"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        (format!("http://{addr}/token"), seen)
+    }
+
+    #[tokio::test]
+    async fn a_secret_is_sent_where_the_endpoint_takes_it() {
+        let http = reqwest::Client::new();
+        let form = || vec![("grant_type", "authorization_code".to_string())];
+        let (endpoint, seen) = recording_token_endpoint().await;
+        token(
+            &http,
+            &endpoint,
+            form(),
+            secret_of("my id", Some("s3cret"), true),
+        )
+        .await
+        .unwrap();
+        let sent = seen.await.unwrap();
+        // base64 of "my+id:s3cret", the halves form-encoded.
+        let basic = base64::engine::general_purpose::STANDARD.encode("my+id:s3cret");
+        assert!(
+            sent.contains(&format!("authorization: basic {}", basic.to_lowercase())),
+            "{sent}"
+        );
+        assert!(!sent.contains("client_secret"), "{sent}");
+        let (endpoint, seen) = recording_token_endpoint().await;
+        token(
+            &http,
+            &endpoint,
+            form(),
+            secret_of("id", Some("s3cret"), false),
+        )
+        .await
+        .unwrap();
+        let sent = seen.await.unwrap();
+        assert!(
+            sent.contains("client_secret=s3cret") && !sent.contains("authorization: basic"),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn an_own_app_signs_in_with_its_id_address_and_scope() {
+        let found = Found {
+            authorization: "https://accounts.example/auth".into(),
+            token: "https://accounts.example/token".into(),
+            registration: None,
+            scope: Some("everything".into()),
+            resource: "https://mail.example/mcp".into(),
+            auth_methods: None,
+        };
+        let app = crate::mcp_clients::Client {
+            client_id: "app".into(),
+            scope: Some("mail.read".into()),
+            host: Some("localhost".into()),
+            ..Default::default()
+        };
+        let url = authorize_url(
+            &found,
+            &app.client_id,
+            &app.redirect(),
+            app.scope.as_deref(),
+            "v",
+            "s",
+        )
+        .unwrap();
+        let q: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], "app");
+        assert_eq!(
+            q["redirect_uri"],
+            format!(
+                "http://localhost:{}/callback",
+                codezal_protocol::MCP_CALLBACK_PORT
+            )
+        );
+        assert_eq!(q["scope"], "mail.read");
+        assert_eq!(q["resource"], "https://mail.example/mcp");
+    }
+
+    #[test]
+    fn an_own_app_wins_over_registering_and_none_of_either_says_what_to_do() {
+        let found = |registration: Option<&str>| Found {
+            authorization: "https://a.example/auth".into(),
+            token: "https://a.example/token".into(),
+            registration: registration.map(str::to_string),
+            scope: None,
+            resource: "https://s.example/mcp".into(),
+            auth_methods: None,
+        };
+        let app = crate::mcp_clients::Client {
+            client_id: "mine".into(),
+            ..Default::default()
+        };
+        let open = found(Some("https://a.example/register"));
+        assert_eq!(way(Some(&app), &open, "s").unwrap(), Way::Own(&app));
+        assert_eq!(
+            way(None, &open, "s").unwrap(),
+            Way::Register("https://a.example/register")
+        );
+        let closed = found(None);
+        assert_eq!(way(Some(&app), &closed, "s").unwrap(), Way::Own(&app));
+        let why = way(None, &closed, "s").unwrap_err().to_string();
+        assert!(
+            why.contains("--client-id") && why.contains("/callback"),
+            "{why}"
+        );
+    }
+
+    /// A server on this computer that answers MCP's `initialize` without a sign-in, as Google's do, and publishes
+    /// its metadata, or none.
+    async fn open_server(metadata: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let me = base.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let body = if line.starts_with("POST /mcp") {
+                    Some(json!({"jsonrpc": "2.0", "id": 0, "result": {}}))
+                } else if !metadata {
+                    None
+                } else if line.contains("/.well-known/oauth-protected-resource") {
+                    Some(
+                        json!({"resource": format!("{me}/mcp"), "authorization_servers": [me.clone()]}),
+                    )
+                } else if line.contains("/.well-known/oauth-authorization-server") {
+                    Some(
+                        json!({"issuer": me.clone(), "authorization_endpoint": format!("{me}/auth"),
+                        "token_endpoint": format!("{me}/token"),
+                        "token_endpoint_auth_methods_supported": ["client_secret_basic"]}),
+                    )
+                } else {
+                    None
+                };
+                let reply = match body {
+                    Some(b) => {
+                        let b = b.to_string();
+                        format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len())
+                    }
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                };
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_unsigned_is_signed_in_to_when_its_metadata_says_so() {
+        let http = reqwest::Client::new();
+        let base = open_server(true).await;
+        let found = discover(&http, &format!("{base}/mcp")).await.unwrap();
+        assert_eq!(found.token, format!("{base}/token"));
+        assert_eq!(found.registration, None);
+        assert!(wants_basic(found.auth_methods.as_deref()));
+        let base = open_server(false).await;
+        let why = discover(&http, &format!("{base}/mcp"))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(why.contains("does not need one"), "{why}");
     }
 }
