@@ -7,6 +7,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod documents;
 pub mod history;
+pub mod mask;
 pub mod models;
 pub mod responses;
 pub mod sse;
@@ -438,9 +439,12 @@ pub(crate) async fn post_for_json(
         .await
         .map_err(|e| ProviderError::Network(e.to_string()))?;
     serde_json::from_str(&text).map_err(|e| {
-        ProviderError::Protocol(format!(
-            "the provider's answer is not JSON ({e}): {}",
-            text.chars().take(500).collect::<String>()
+        ProviderError::Protocol(mask::mask(
+            &format!(
+                "the provider's answer is not JSON ({e}): {}",
+                text.chars().take(500).collect::<String>()
+            ),
+            &secrets(headers),
         ))
     })
 }
@@ -461,7 +465,10 @@ async fn post(
             req = req.header(k.as_str(), v.as_str());
         }
         let (err, retry_after): (ProviderError, Option<Duration>) = match req.send().await {
-            Err(e) => (ProviderError::Network(e.to_string()), None),
+            Err(e) => (
+                ProviderError::Network(mask::mask(&e.to_string(), &secrets(&headers))),
+                None,
+            ),
             Ok(resp) if resp.status().is_success() => return Ok(resp),
             Ok(resp) => {
                 let status = resp.status().as_u16();
@@ -472,7 +479,7 @@ async fn post(
                     .and_then(|v| v.parse::<u64>().ok())
                     .map(Duration::from_secs);
                 let text = resp.text().await.unwrap_or_default();
-                let message = error_message(&text);
+                let message = mask::mask(&error_message(&text), &secrets(&headers));
                 let err = if status == 401 || status == 403 {
                     ProviderError::Auth { status, message }
                 } else {
@@ -491,6 +498,20 @@ async fn post(
         tracing::warn!("provider request failed ({err}); retrying in {wait:?}");
         tokio::time::sleep(wait).await;
     }
+}
+
+/// The values of the headers that carry a credential, to be masked if an error echoes them.
+fn secrets(headers: &BTreeMap<String, String>) -> Vec<&str> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_lowercase();
+            ["auth", "key", "token", "secret"]
+                .iter()
+                .any(|w| k.contains(w))
+        })
+        .map(|(_, v)| v.as_str())
+        .collect()
 }
 
 /// Pulls a readable message out of an error body, which is usually `{"error":{"message":...}}`.
@@ -565,6 +586,36 @@ pub(crate) fn join(base: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_error_that_echoes_the_key_does_not_show_it() {
+        let key = "gw-0123456789abcdefghij";
+        let e = testing::endpoint(vec![(
+            401,
+            serde_json::json!({"error": {"message": format!("Invalid key {key}; also seen: sk-proj-abcdefghijkl")}}),
+        )])
+        .await;
+        let headers = BTreeMap::from([
+            ("authorization".to_string(), format!("Bearer {key}")),
+            ("x-title".to_string(), "codezal desktop app".to_string()),
+        ]);
+        let err = post_json(
+            &reqwest::Client::new(),
+            &e.base,
+            &headers,
+            None,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            matches!(err, ProviderError::Auth { status: 401, .. }),
+            "{text}"
+        );
+        assert!(!text.contains(key) && !text.contains("sk-proj"), "{text}");
+        assert!(text.ends_with("Invalid key •••; also seen: •••"), "{text}");
+    }
 
     #[test]
     fn debug_hides_header_values() {

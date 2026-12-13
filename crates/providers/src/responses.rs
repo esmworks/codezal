@@ -299,7 +299,7 @@ impl ResponsesDecoder {
                 self.done = true;
                 return Err(ProviderError::Http {
                     status: 500,
-                    message: msg.into(),
+                    message: crate::mask::mask(msg, &[]),
                 });
             }
             _ => {}

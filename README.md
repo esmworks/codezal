@@ -31,7 +31,7 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
   summary, keeps the request being worked on word for word, and carries the list of files read and changed.
 - **Your provider, your keys, nothing else.** OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, with
   prompt caching where the provider offers it. No telemetry; besides them it asks only npm, at each start and hourly, for a newer codezal (see Updating). Keys stay out of
-  session files, and
+  session files and out of error messages that echo them, and
   commands run with variables that look like secrets removed from their environment.
 - **Guards that explain themselves.** In `ask` mode, "always allow" covers the command's leading words, which the
   question shows, and reads outside the project are asked about because they go to the provider. A recursive or

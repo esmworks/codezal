@@ -450,7 +450,7 @@ impl AnthropicDecoder {
                 };
                 return Err(ProviderError::Http {
                     status,
-                    message: msg.into(),
+                    message: crate::mask::mask(msg, &[]),
                 });
             }
             _ => {}

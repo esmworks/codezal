@@ -233,11 +233,12 @@ impl ChatDecoder {
         if let Some(err) = v.get("error") {
             return Err(ProviderError::Http {
                 status: 500,
-                message: err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stream error")
-                    .into(),
+                message: crate::mask::mask(
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("stream error"),
+                    &[],
+                ),
             });
         }
         if let Some(choice) = v.get("choices").and_then(|c| c.get(0)) {
