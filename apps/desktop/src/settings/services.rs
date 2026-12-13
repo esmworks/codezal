@@ -3,13 +3,17 @@
 //! with the sessions opened after it is added, so the one opened ahead for the home screen is opened again.
 //!
 //! Signing in to a server stays in the terminal (`codezal mcp login <name>`): codezal asks for it there.
+//!
+//! Above the form sits the catalog of known services (`catalog`), each added with one press.
 
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use serde_json::{Map, Value, json};
 use session_view::palette::Pal;
 
 use super::calls::Call;
-use super::view::{button, line, note, section, style};
+use super::catalog::{self, Filter};
+use super::logos::{Logos, logo};
+use super::view::{button, marked_line, note, section, style};
 use super::words;
 use crate::host::Host;
 
@@ -21,6 +25,8 @@ pub struct Server {
     pub not_used: Option<String>,
     pub secrets: Vec<String>,
     pub signed_in: bool,
+    /// Signed in to with an OAuth app of the person's own, which codezal keeps for it.
+    pub own_app: bool,
     pub removable: bool,
 }
 
@@ -38,6 +44,19 @@ pub struct State {
     pub values: TextEdit,
     pub sending: bool,
     pub note: Option<String>,
+    /// What the catalog shows when nothing is searched for.
+    pub filter: Filter,
+    pub find: TextEdit,
+    /// The catalog service being added, while its request runs.
+    pub adding: Option<String>,
+    /// The catalog service whose API key or OAuth app is being written, and the key or the app's secret.
+    pub keying: Option<String>,
+    pub key: TextEdit,
+    /// The client id of the person's OAuth app being written.
+    pub client_id: TextEdit,
+    pub catalog_error: Option<String>,
+    /// The catalog's logos, decoded the first time the page opens.
+    pub logos: Option<Logos>,
 }
 
 pub fn servers(v: &Value) -> Vec<Server> {
@@ -59,6 +78,7 @@ pub fn servers(v: &Value) -> Vec<Server> {
                     .map(str::to_owned)
                     .collect(),
                 signed_in: s["signedIn"].as_bool().unwrap_or(false),
+                own_app: s["ownApp"].as_bool().unwrap_or(false),
                 removable: s["removable"].as_bool().unwrap_or(false),
             })
         })
@@ -69,6 +89,16 @@ pub fn enter(s: &mut Host) {
     let st = &mut s.settings.services;
     st.loading = true;
     st.removing = None;
+    // A key half written is not kept past leaving the page.
+    st.keying = None;
+    st.key = TextEdit::new("");
+    st.client_id = TextEdit::new("");
+    st.catalog_error = None;
+    if st.logos.is_none()
+        && let Some(waker) = s.waker.clone()
+    {
+        s.settings.services.logos = Some(Logos::load(waker));
+    }
     let cwd = s.cwd.clone();
     super::call(s, Call::McpList { cwd });
 }
@@ -90,9 +120,15 @@ pub fn listed(s: &mut Host, r: Result<Value, String>) {
 pub fn changed(s: &mut Host, added: bool, r: Result<Value, String>) {
     let st = &mut s.settings.services;
     st.sending = false;
+    let from_catalog = st.adding.take().is_some();
     match r {
         Ok(_) => {
-            if added {
+            if from_catalog {
+                st.keying = None;
+                st.key = TextEdit::new("");
+                st.client_id = TextEdit::new("");
+                st.catalog_error = None;
+            } else if added {
                 st.name = TextEdit::new("");
                 st.target = TextEdit::new("");
                 st.values = TextEdit::new("");
@@ -102,6 +138,7 @@ pub fn changed(s: &mut Host, added: bool, r: Result<Value, String>) {
             s.choices.stale = true;
             enter(s);
         }
+        Err(e) if from_catalog => st.catalog_error = Some(e),
         Err(e) => st.error = Some(e),
     }
 }
@@ -203,9 +240,18 @@ fn server_row(s: &Host, p: &Pal, sv: &Server) -> El {
     } else {
         rune::el()
     };
-    line(
+    let known = catalog::of(&sv.what);
+    let mark = logo(
+        p,
+        st.logos.as_ref(),
+        known.map(|e| e.id.as_str()),
+        known.map_or(&sv.name, |e| &e.name),
+        32.0,
+    );
+    marked_line(
         p,
         &format!("server-{}", sv.name),
+        Some(mark),
         &sv.name,
         Some(&about.join(" · ")),
         control,
@@ -307,6 +353,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         let rows = st.list.iter().map(|sv| server_row(s, p, sv)).collect();
         out.push(section(p, "servers", words::servers(), rows));
     }
+    out.push(catalog::view(s, p));
     out.push(section(
         p,
         "add-server",

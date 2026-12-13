@@ -5,9 +5,12 @@
 mod add_provider;
 mod archive;
 pub mod calls;
+mod catalog;
+mod catalog_words;
 mod connection;
 mod diagnostics;
 mod general;
+mod logos;
 mod memory;
 pub mod model;
 mod personal;

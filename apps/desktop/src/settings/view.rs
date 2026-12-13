@@ -202,8 +202,8 @@ pub fn view(s: &Host, p: &Pal) -> El {
         )
 }
 
-/// A titled card of rows, a thin line between each two.
-pub fn section(p: &Pal, key: &str, title: &str, rows: Vec<El>) -> El {
+/// A card of rows, a thin line between each two.
+pub fn card(p: &Pal, key: &str, rows: Vec<El>) -> El {
     let mut card = col()
         .key(format!("card-{key}"))
         .w_full()
@@ -217,6 +217,11 @@ pub fn section(p: &Pal, key: &str, title: &str, rows: Vec<El>) -> El {
         }
         card = card.child(r);
     }
+    card
+}
+
+/// A titled card of rows.
+pub fn section(p: &Pal, key: &str, title: &str, rows: Vec<El>) -> El {
     col()
         .key(format!("section-{key}"))
         .w_full()
@@ -226,11 +231,23 @@ pub fn section(p: &Pal, key: &str, title: &str, rows: Vec<El>) -> El {
                 .font(style(14.0, 600.0))
                 .color(p.text),
         )
-        .child(card)
+        .child(card(p, key, rows))
 }
 
 /// One setting: its name and a line about it on the left, its control on the right.
 pub fn line(p: &Pal, key: &str, label: &str, about: Option<&str>, control: El) -> El {
+    marked_line(p, key, None, label, about, control)
+}
+
+/// A line led by a mark, such as a service's logo.
+pub fn marked_line(
+    p: &Pal,
+    key: &str,
+    mark: Option<El>,
+    label: &str,
+    about: Option<&str>,
+    control: El,
+) -> El {
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(label.to_owned())
             .font(style(14.0, 500.0))
@@ -246,15 +263,28 @@ pub fn line(p: &Pal, key: &str, label: &str, about: Option<&str>, control: El) -
                 .w_full(),
         );
     }
-    row()
+    let mut line = row()
         .key(format!("row-{key}"))
         .w_full()
         .px(18.0)
         .py(14.0)
         .gap(20.0)
-        .center_y()
-        .child(words)
-        .child(control)
+        .center_y();
+    if let Some(mark) = mark {
+        // The mark sits closer to its words than the control does.
+        line = line.child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(14.0)
+                .center_y()
+                .child(mark)
+                .child(words),
+        );
+    } else {
+        line = line.child(words);
+    }
+    line.child(control)
 }
 
 /// An on/off switch for a row.

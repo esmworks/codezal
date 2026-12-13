@@ -1,10 +1,10 @@
 //! The settings screen's words, Turkish when that is the locale and English otherwise, as the rest of the window.
 
-fn tr() -> bool {
+pub(super) fn tr() -> bool {
     opencode_i18n::locale().id() == "tr"
 }
 
-fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
+pub(super) fn pick(tr_text: &'static str, en: &'static str) -> &'static str {
     if tr() { tr_text } else { en }
 }
 
@@ -747,7 +747,7 @@ pub fn server_remove_confirm() -> &'static str {
 }
 
 pub fn add_server() -> &'static str {
-    pick("Sunucu ekle", "Add a server")
+    pick("Başka bir sunucu ekle", "Add another server")
 }
 
 pub fn server_name() -> &'static str {
