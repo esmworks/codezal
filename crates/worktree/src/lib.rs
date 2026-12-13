@@ -90,7 +90,10 @@ pub fn in_project(path: &str) -> String {
     if after_mark.is_empty() {
         project.to_owned()
     } else {
-        format!("{project}{}{after_mark}", std::path::MAIN_SEPARATOR)
+        // Joined as the path itself is spelt: Windows takes both, and a path keyed by its text is matched only
+        // when spelt the same way, as git's `C:/p/src` and the system's `C:\p\src` are not.
+        let separator = rest.chars().next().unwrap_or(std::path::MAIN_SEPARATOR);
+        format!("{project}{separator}{after_mark}")
     }
 }
 
@@ -346,10 +349,12 @@ pub(crate) mod tests {
     /// A repository on `main` with one commit; the folder holding it is kept alive by the first value.
     pub(crate) fn repo() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        // Links resolved, as git writes paths.
-        let root = tmp.path().canonicalize().unwrap().join("p");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        run(&root, &["init", "-q", "-b", "main"]);
+        let made = tmp.path().join("p");
+        std::fs::create_dir_all(made.join("src")).unwrap();
+        run(&made, &["init", "-q", "-b", "main"]);
+        // The folder as git writes it, which the worktrees' paths are made from: links resolved, and on Windows a
+        // drive path rather than the `\\?\` one `canonicalize` gives, which git cannot make a worktree at.
+        let root = PathBuf::from(run(&made, &["rev-parse", "--show-toplevel"]));
         run(&root, &["config", "user.name", "t"]);
         run(&root, &["config", "user.email", "t@example.com"]);
         run(&root, &["config", "commit.gpgsign", "false"]);
@@ -440,6 +445,20 @@ pub(crate) mod tests {
             .contains("not kept by git"));
         assert_eq!(run(&root, &["worktree", "list"]).lines().count(), 1);
         assert_eq!(run(&root, &["branch", "--list", "codezal/*"]), "");
+    }
+
+    #[test]
+    fn a_path_keeps_its_own_separators() {
+        // A backslash marks a worktree only on Windows.
+        #[cfg(windows)]
+        assert_eq!(
+            in_project(r"C:\p\.codezal\worktrees\abc\src\a.rs"),
+            r"C:\p\src\a.rs"
+        );
+        assert_eq!(
+            in_project("C:/p/.codezal/worktrees/abc/src/a.rs"),
+            "C:/p/src/a.rs"
+        );
     }
 
     #[test]
