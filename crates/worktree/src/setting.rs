@@ -94,7 +94,11 @@ mod tests {
     #[test]
     fn a_value_this_version_does_not_know_means_always() {
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join("worktrees.json"), r#"{"use": "sometimes"}"#).unwrap();
+        std::fs::write(
+            home.path().join("worktrees.json"),
+            r#"{"use": "sometimes"}"#,
+        )
+        .unwrap();
         assert_eq!(Use::load(home.path()), Use::Always);
     }
 }

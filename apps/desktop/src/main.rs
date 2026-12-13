@@ -59,6 +59,7 @@ mod turn_files;
 mod update;
 mod welcome;
 mod words;
+mod worktree;
 
 use std::time::Duration;
 
@@ -222,7 +223,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | open_in::tick(s)
         | notify::tick(s, tx)
         | update::tick(s)
-        | steer::tick(s, tx);
+        | steer::tick(s, tx)
+        | worktree::poll(s, tx);
     choices::tick(s);
     prompts::tick(s);
     away::tick(s, tx);

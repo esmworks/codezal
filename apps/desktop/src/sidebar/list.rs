@@ -29,9 +29,15 @@ pub fn folder_name(path: &str) -> &str {
 
 /// The folders a tool makes a worktree for one task under, as each system spells the path.
 #[cfg(not(windows))]
-const WORKTREES: &[&str] = &["/.claude/worktrees/", "/.worktrees/"];
+const WORKTREES: &[&str] = &[
+    "/.codezal/worktrees/",
+    "/.claude/worktrees/",
+    "/.worktrees/",
+];
 #[cfg(windows)]
 const WORKTREES: &[&str] = &[
+    "/.codezal/worktrees/",
+    "\\.codezal\\worktrees\\",
     "/.claude/worktrees/",
     "/.worktrees/",
     "\\.claude\\worktrees\\",

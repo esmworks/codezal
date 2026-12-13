@@ -179,7 +179,10 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
             p,
             "chats",
             super::picked::words::chats(),
-            vec![super::picked::auto_title(s, p)],
+            vec![
+                super::picked::auto_title(s, p),
+                crate::worktree::setting_line(s, p),
+            ],
         ),
     ];
     out.extend(super::picked::error(s, p));

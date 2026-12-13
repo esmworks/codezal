@@ -194,7 +194,9 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
                 .px(10.0)
                 .pt(6.0)
                 .pb(2.0)
-                .child(project_chip(s, p)),
+                .gap(4.0)
+                .child(project_chip(s, p))
+                .children(crate::worktree::home_box(s, p)),
         )
         .child(crate::attach::drop_target(
             session_view::composer::composer(s, p),

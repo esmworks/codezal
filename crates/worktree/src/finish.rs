@@ -50,7 +50,9 @@ impl std::fmt::Display for Refused {
                 write!(f, "{} changed files are not committed yet", files.len())
             }
             Refused::Conflict(why) => write!(f, "the work conflicts with the base: {why}"),
-            Refused::BaseRefused(why) => write!(f, "the base's checkout did not take the work: {why}"),
+            Refused::BaseRefused(why) => {
+                write!(f, "the base's checkout did not take the work: {why}")
+            }
             Refused::Failed(why) => write!(f, "{why}"),
         }
     }
@@ -238,7 +240,10 @@ mod tests {
         let st = state(&made.dir).unwrap();
         assert_eq!((st.ahead, st.behind), (1, 0));
         assert_eq!(merge(&made.dir), Ok(1));
-        assert_eq!(std::fs::read_to_string(root.join("new.txt")).unwrap(), "work\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "work\n"
+        );
         assert!(!made.root.exists());
         assert_eq!(branches(&root), "");
         assert_eq!(run(&root, &["log", "--oneline"]).lines().count(), 2);
@@ -252,7 +257,10 @@ mod tests {
         commit(&root, "other.txt", "meanwhile\n");
         assert_eq!(merge(&made.dir), Ok(1));
         let log = run(&root, &["log", "--format=%s"]);
-        assert_eq!(log.lines().collect::<Vec<_>>(), ["new.txt", "other.txt", "start"]);
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            ["new.txt", "other.txt", "start"]
+        );
     }
 
     #[test]
@@ -276,7 +284,10 @@ mod tests {
         assert!(matches!(merge(&made.dir), Err(Refused::Conflict(_))));
         assert!(made.root.exists());
         assert_eq!(run(&made.root, &["status", "--porcelain"]), "");
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "mine\n"
+        );
     }
 
     #[test]
@@ -286,7 +297,10 @@ mod tests {
         commit(&made.root, "a.txt", "theirs\n");
         std::fs::write(root.join("a.txt"), "typing\n").unwrap();
         assert!(matches!(merge(&made.dir), Err(Refused::BaseRefused(_))));
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "typing\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "typing\n"
+        );
         assert!(made.root.exists());
     }
 
@@ -326,6 +340,9 @@ mod tests {
         std::fs::write(root.join(".codezal/worktree-links"), "target\n").unwrap();
         let made = make(&root).unwrap();
         discard(&made.dir).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("target/keep")).unwrap(), "built");
+        assert_eq!(
+            std::fs::read_to_string(root.join("target/keep")).unwrap(),
+            "built"
+        );
     }
 }

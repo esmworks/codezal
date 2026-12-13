@@ -24,6 +24,8 @@ codezal-providers = { path = "../../crates/providers" }
 codezal-store = { path = "../../crates/store" }
 # The folder kept before and after each turn, to list the files its commands changed too.
 codezal-snapshot = { path = "../../crates/snapshot" }
+# A new chat's own git worktree, made before its session opens and finished from the composer.
+codezal-worktree = { path = "../../crates/worktree" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

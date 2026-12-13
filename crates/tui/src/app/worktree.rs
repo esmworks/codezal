@@ -50,7 +50,8 @@ impl Worktrees {
 }
 
 /// The prompt that asks the agent to commit what it left uncommitted, so the work can be merged.
-const COMMIT: &str = "Commit all the changes in this folder with a message that says what the work was. Do not \
+const COMMIT: &str =
+    "Commit all the changes in this folder with a message that says what the work was. Do not \
 merge, rebase or push.";
 
 impl App {
@@ -68,7 +69,8 @@ impl App {
     /// is not in a repository with a commit stays as it is without a word: there is nothing to keep apart.
     async fn enter_worktree(&mut self) {
         let project = PathBuf::from(&self.worktrees.project);
-        let made = match tokio::task::spawn_blocking(move || codezal_worktree::make(&project)).await {
+        let made = match tokio::task::spawn_blocking(move || codezal_worktree::make(&project)).await
+        {
             Ok(Ok(made)) => made,
             Ok(Err(why)) => {
                 if !why.contains("git repository") && !why.contains("commit to start from") {
@@ -216,8 +218,9 @@ impl App {
                     format!("{n} commits brought back; the worktree is removed")
                 }
             }),
-            Finish::Keep => codezal_worktree::set_aside(&dir)
-                .map(|branch| format!("the worktree is removed; its work stays on branch {branch}")),
+            Finish::Keep => codezal_worktree::set_aside(&dir).map(|branch| {
+                format!("the worktree is removed; its work stays on branch {branch}")
+            }),
             Finish::Discard => codezal_worktree::discard(&dir)
                 .map(|()| "the worktree and its branch are thrown away".to_owned())
                 .map_err(Refused::Failed),

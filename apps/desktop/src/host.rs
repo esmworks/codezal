@@ -82,6 +82,8 @@ pub struct Host {
     /// The composer's mode, model and thinking for the chat it sends to, and the session opened ahead on the home
     /// screen.
     pub choices: crate::choices::State,
+    /// Whether new chats get a worktree of their own, and where the open chat's stands.
+    pub worktree: crate::worktree::State,
     /// The model list that opens from the composer.
     pub models: crate::models::State,
     pub cards: crate::cards::State,
@@ -223,6 +225,7 @@ impl Host {
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
             choices: crate::choices::State::default(),
+            worktree: crate::worktree::State::load(),
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
             detached: crate::detached::Detached::default(),
@@ -275,6 +278,7 @@ impl Host {
 
     /// An empty conversation in the current folder; the first message opens its session.
     pub fn new_session(&mut self) {
+        crate::worktree::leave(self);
         self.leave();
         crate::compose::drafts::restore(self, DRAFT);
         self.handoff.moving = None;
@@ -290,7 +294,9 @@ impl Host {
 
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
+        let cwd = &crate::worktree::usable(cwd);
         self.sidebar.unread.remove(id);
+        crate::worktree::leave(self);
         self.leave();
         crate::subagent::back(self);
         crate::compose::drafts::restore(self, id);
@@ -428,6 +434,9 @@ impl Host {
                 });
             }
             None if !self.opening => {
+                if crate::worktree::moving(self, &text) {
+                    return;
+                }
                 if let Some(session) = crate::choices::take_ahead(self) {
                     // The session opened ahead for the home screen becomes this chat.
                     self.fold = crate::handoff::fold(self, &session);
@@ -748,6 +757,7 @@ impl Host {
                     // A new one: the message that asked for it is sent into it below, after the model picked for
                     // it before it was there.
                     crate::models::apply_wanted(self, &session);
+                    crate::worktree::opened(self, &session);
                     self.fold = crate::handoff::fold(self, &session);
                     self.session = Some(session);
                 }
@@ -775,6 +785,7 @@ impl Host {
                 found,
             } => {
                 crate::review::ended(self, &session, matches!(how, crate::fold::Ended::Done));
+                crate::worktree::turn_ended(self, &session);
                 if self.pool.agent_of(&session).is_none() {
                     crate::settings::usage::look(self);
                 }

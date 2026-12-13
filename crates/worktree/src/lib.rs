@@ -93,7 +93,9 @@ fn main_checkout(dir: &Path) -> Result<PathBuf, String> {
 pub fn make(cwd: &Path) -> Result<Made, String> {
     let top = git(cwd, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
-        .map_err(|_| "a worktree needs a git repository, and this folder is not in one".to_string())?;
+        .map_err(|_| {
+            "a worktree needs a git repository, and this folder is not in one".to_string()
+        })?;
     git(&top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).map_err(|_| {
         "a worktree needs a commit to start from, and this repository has none yet".to_string()
     })?;
@@ -102,7 +104,10 @@ pub fn make(cwd: &Path) -> Result<Made, String> {
     // Inside another chat's worktree, the new one starts from that one's base, not from its unfinished work.
     let (from, base) = match find(&top) {
         Some(info) => {
-            let from = git(&project, &["rev-parse", &format!("refs/heads/{}", info.base)])?;
+            let from = git(
+                &project,
+                &["rev-parse", &format!("refs/heads/{}", info.base)],
+            )?;
             (from, info.base)
         }
         None => {
@@ -125,7 +130,10 @@ pub fn make(cwd: &Path) -> Result<Made, String> {
     let (name, root) = fresh_name(&folder, &project);
     let branch = format!("{BRANCH_PREFIX}{name}");
     let shown = root.to_string_lossy().into_owned();
-    git(&project, &["worktree", "add", "-q", "-b", &branch, &shown, &from])?;
+    git(
+        &project,
+        &["worktree", "add", "-q", "-b", &branch, &shown, &from],
+    )?;
     if let Err(e) = git(
         &project,
         &["config", &format!("branch.{branch}.{BASE_KEY}"), &base],
@@ -158,7 +166,12 @@ fn fresh_name(folder: &Path, project: &Path) -> (String, PathBuf) {
         let taken = root.exists()
             || git(
                 project,
-                &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{BRANCH_PREFIX}{name}")],
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{BRANCH_PREFIX}{name}"),
+                ],
             )
             .is_ok();
         if !taken {
@@ -191,7 +204,12 @@ fn link(project: &Path, root: &Path) {
     }
     let exclude = git(
         root,
-        &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        ],
     )
     .map(PathBuf::from)
     .ok();
@@ -247,7 +265,10 @@ fn symlink(from: &Path, to: &Path) -> std::io::Result<()> {
 fn unlink(project: &Path, root: &Path) {
     for p in link_list(project) {
         let to = root.join(&p);
-        if to.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        if to
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
             let _ = std::fs::remove_file(&to).or_else(|_| std::fs::remove_dir(&to));
         }
     }
@@ -316,14 +337,20 @@ pub(crate) mod tests {
         assert_eq!(made.base, "main");
         assert!(made.branch.starts_with(BRANCH_PREFIX));
         assert!(!made.uncommitted);
-        assert_eq!(std::fs::read_to_string(made.root.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            std::fs::read_to_string(made.root.join("a.txt")).unwrap(),
+            "one\n"
+        );
         // The project's own status stays clean.
         assert_eq!(run(&root, &["status", "--porcelain"]), "");
         let info = find(&made.dir).unwrap();
         assert_eq!(info.project, root);
         assert_eq!(info.base, "main");
         assert_eq!(info.branch, made.branch);
-        assert_eq!(project_of(&made.dir.to_string_lossy()), root.to_string_lossy());
+        assert_eq!(
+            project_of(&made.dir.to_string_lossy()),
+            root.to_string_lossy()
+        );
     }
 
     #[test]
@@ -339,7 +366,10 @@ pub(crate) mod tests {
         std::fs::write(root.join("a.txt"), "changed\n").unwrap();
         let made = make(&root).unwrap();
         assert!(made.uncommitted);
-        assert_eq!(std::fs::read_to_string(made.root.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            std::fs::read_to_string(made.root.join("a.txt")).unwrap(),
+            "one\n"
+        );
     }
 
     #[test]
@@ -351,7 +381,10 @@ pub(crate) mod tests {
         let second = make(&first.root).unwrap();
         assert!(second.root.starts_with(root.join(FOLDER)));
         assert_eq!(second.base, "main");
-        assert_eq!(std::fs::read_to_string(second.root.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            std::fs::read_to_string(second.root.join("a.txt")).unwrap(),
+            "one\n"
+        );
     }
 
     #[test]
@@ -386,7 +419,10 @@ pub(crate) mod tests {
             std::fs::read_to_string(made.root.join("target/debug/x")).unwrap(),
             "built"
         );
-        assert_eq!(std::fs::read_to_string(made.root.join(".env")).unwrap(), "KEY=1");
+        assert_eq!(
+            std::fs::read_to_string(made.root.join(".env")).unwrap(),
+            "KEY=1"
+        );
         assert!(!made.root.join("missing").exists());
         assert_eq!(run(&made.root, &["status", "--porcelain"]), "");
     }
@@ -396,7 +432,17 @@ pub(crate) mod tests {
         let (_t, root) = repo();
         assert_eq!(find(&root), None);
         let other = root.parent().unwrap().join("other");
-        run(&root, &["worktree", "add", "-q", "-b", "mine", other.to_str().unwrap()]);
+        run(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "mine",
+                other.to_str().unwrap(),
+            ],
+        );
         assert_eq!(find(&other), None);
     }
 }
