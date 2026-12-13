@@ -1,0 +1,8 @@
+# Linked from the main checkout into every chat worktree: local notes git does not keep, and the build
+# folders, so a new worktree does not rebuild every dependency from nothing.
+PRD.md
+TASKS.md
+docs
+.env
+target
+apps/desktop/target
