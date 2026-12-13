@@ -53,6 +53,19 @@ pub struct State {
     pub agents: Vec<crate::agents::Choice>,
 }
 
+impl Provider {
+    /// The spares this page may remove: only those kept in codezal's key file, where Remove takes them out. A
+    /// provider whose keys come from its `apiKeyCommand` reads as `env` and lists that command's other lines as
+    /// spares, which are not codezal's to remove.
+    fn removable_spares(&self) -> &[String] {
+        if self.key == "saved" {
+            &self.spares
+        } else {
+            &[]
+        }
+    }
+}
+
 /// Reads codezal's list of providers.
 pub fn providers(v: &Value) -> Vec<Provider> {
     v["providers"]
@@ -372,7 +385,7 @@ fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
         control,
     );
     let mut out = col().w_full().child(head);
-    for (i, hint) in pr.spares.iter().enumerate() {
+    for (i, hint) in pr.removable_spares().iter().enumerate() {
         out = out.child(spare_row(s, p, pr, i, hint));
     }
     if typing {
@@ -436,10 +449,11 @@ mod tests {
             {"providerId": "openai", "key": null},
             {"providerId": "lab", "name": "Lab", "key": "none", "added": true},
             {"providerId": "deepseek", "key": "saved", "spareKeys": ["…0002", "…0003"]},
+            {"providerId": "cmd", "key": "env", "spareKeys": ["…0005"]},
             {"name": "no id"}
         ], "authFile": "/h/auth.json"});
         let list = super::providers(&v);
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
         assert!(list[0].active && list[0].key == "env" && !list[0].added);
         assert_eq!(
             (list[1].name.as_str(), list[1].key.as_str()),
@@ -448,5 +462,9 @@ mod tests {
         assert!(list[2].added && list[2].key == "free");
         assert!(list[0].spares.is_empty());
         assert_eq!(list[3].spares, ["…0002", "…0003"]);
+        assert_eq!(list[3].removable_spares(), ["…0002", "…0003"]);
+        // Keys a command prints are listed, but Remove would take another key out of the key file.
+        assert_eq!(list[4].spares, ["…0005"]);
+        assert!(list[4].removable_spares().is_empty());
     }
 }

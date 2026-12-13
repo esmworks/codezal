@@ -73,7 +73,7 @@ pub struct Config {
     /// off, the title is the first message's first line. `CODEZAL_AUTO_TITLE=0` turns it off too, for tests whose
     /// scripted provider counts the calls a turn makes.
     pub auto_title: bool,
-    /// Which of the settings a client may pick ([`picked`]) this file names; those stay as it says.
+    /// Which of the settings a client may pick this file names; those stay as it says ([`InFile`]).
     pub in_file: InFile,
     /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
     /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.

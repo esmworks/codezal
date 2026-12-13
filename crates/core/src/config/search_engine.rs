@@ -1,6 +1,7 @@
 //! The `searchEngine` part of the config file: a search engine `web_search` uses in place of the provider's own
-//! search ([`codezal_tools::websearch::route`]). Only the person's own config names one: a repository's settings
-//! could otherwise send every search, and what it asks, to a server of its own.
+//! search ([`codezal_tools::websearch::route`]). Only the person's own config names one, or a SearXNG address they
+//! pick in a client ([`super::picked`]): a repository's settings could otherwise send every search, and what it
+//! asks, to a server of its own.
 
 use std::sync::Arc;
 

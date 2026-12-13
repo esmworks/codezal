@@ -641,14 +641,16 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
 
   A SearXNG instance must have `json` in `search.formats` of its `settings.yml`; most public instances leave it
   out. Brave's Search API takes its key from `BRAVE_SEARCH_API_KEY` or `BRAVE_API_KEY`, from the variable
-  `apiKeyEnv` names, or from what `apiKeyCommand` prints. Only your own `config.json` can name an engine, not a
-  project's settings, which could otherwise send every search to a server of their own.
+  `apiKeyEnv` names, or from what `apiKeyCommand` prints. Only your own `config.json`, or a SearXNG address picked
+  under Settings › Connection in the desktop app (kept in `~/.codezal/state.json`), can name an engine, not a
+  project's settings, which could otherwise send every search to a server of their own; `config.json` wins.
 - **Advisor.** With `"advisorModel": "provider::model"` in the config (or a model of the provider in use), the
   model gets an `advisor` tool that asks that model, usually a stronger one, for advice on its work. The call has
   no arguments: the session's conversation goes to the advisor as a transcript, with the agent's instructions
   (AGENTS.md and the rest), fitted to the advisor's context window, oldest parts shortened first. The advisor has
   no tools; its answer is the call's result, and its tokens are counted in the session's cost. Only your own
-  config names the model, since the whole conversation goes there; unset, there is no advisor.
+  config, or a pick under Settings › Model in the desktop app, names the model, since the whole conversation goes
+  there; unset, there is no advisor.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the
