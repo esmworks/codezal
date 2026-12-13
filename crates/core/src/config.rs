@@ -270,32 +270,39 @@ pub fn save_last_agent(home: &Path, name: Option<&str>) -> std::io::Result<()> {
 
 /// Sets `key` in `state.json` to `value`, or takes it out, keeping the rest of the file.
 fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()> {
-    save_state_value(home, key, value.map(|v| Value::String(v.into())))
+    update_state(home, |state| match value {
+        Some(v) => {
+            state.insert(key.to_string(), Value::String(v.into()));
+        }
+        None => {
+            state.remove(key);
+        }
+    })
 }
 
-/// [`save_state`] for any JSON value.
-pub(crate) fn save_state_value(
+/// Changes `state.json` with `change`, keeping the rest of the file. One change at a time: requests are answered
+/// side by side and each reads the whole file first, so two at once, a model picked while a setting is, would
+/// otherwise each put back the file without the other's change.
+pub(crate) fn update_state(
     home: &Path,
-    key: &str,
-    value: Option<Value>,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
 ) -> std::io::Result<()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(home)?;
     let path = home.join("state.json");
     let mut state = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    match (value, state.as_object_mut()) {
-        (Some(v), Some(map)) => {
-            map.insert(key.to_string(), v);
-        }
-        (None, Some(map)) => {
-            map.remove(key);
-        }
-        // `state` was made an object above.
-        (_, None) => {}
-    }
+        .and_then(|v| match v {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    change(&mut state);
+    let state = Value::Object(state);
     let tmp = home.join(format!(".state.json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, format!("{state:#}\n"))?;
     std::fs::rename(&tmp, path)

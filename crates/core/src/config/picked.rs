@@ -19,6 +19,8 @@ pub const AUTO_TITLE: &str = "autoTitle";
 pub const ADVISOR_MODEL: &str = "advisorModel";
 pub const SEARXNG_URL: &str = "searxngUrl";
 pub const DEFAULT_MODE: &str = "defaultMode";
+/// Where in `state.json` the picks are kept.
+const SETTINGS: &str = "settings";
 
 /// Which of these settings the config file names (for titles, `CODEZAL_AUTO_TITLE=0` too); those stay as it says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,7 +58,7 @@ fn read(home: &Path) -> Map<String, Value> {
     std::fs::read_to_string(home.join("state.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("settings")?.as_object().cloned())
+        .and_then(|v| v.get(SETTINGS)?.as_object().cloned())
         .unwrap_or_default()
 }
 
@@ -97,14 +99,23 @@ fn checked(key: &str, value: Value) -> Result<Option<Value>, String> {
 /// Picks `value` for setting `key`, keeping the other picks and the rest of `state.json`.
 pub fn save(home: &Path, key: &str, value: Value) -> Result<(), String> {
     let value = checked(key, value)?;
-    let mut map = read(home);
-    match value {
-        Some(v) => map.insert(key.to_string(), v),
-        None => map.remove(key),
-    };
-    let all = (!map.is_empty()).then_some(Value::Object(map));
-    super::save_state_value(home, "settings", all)
-        .map_err(|e| format!("cannot change state.json: {e}"))
+    super::update_state(home, |state| {
+        let mut picks = state
+            .get(SETTINGS)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        match value {
+            Some(v) => picks.insert(key.to_string(), v),
+            None => picks.remove(key),
+        };
+        if picks.is_empty() {
+            state.remove(SETTINGS);
+        } else {
+            state.insert(SETTINGS.to_string(), Value::Object(picks));
+        }
+    })
+    .map_err(|e| format!("cannot change state.json: {e}"))
 }
 
 impl Engine {
@@ -317,5 +328,29 @@ mod tests {
         let e = engine(home.path(), "{}");
         assert_eq!(e.default_mode(), MODE_ASK);
         assert_eq!(e.picked_settings()[DEFAULT_MODE]["modes"], json!(modes()));
+    }
+
+    #[test]
+    fn picks_made_at_once_all_stay() {
+        let home = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let home = home.path();
+                s.spawn(move || {
+                    if i % 2 == 0 {
+                        save(home, ADVISOR_MODEL, json!(format!("p::m{i}"))).unwrap();
+                        save(home, AUTO_TITLE, json!(false)).unwrap();
+                    } else {
+                        super::super::save_last_model(home, &format!("p::last{i}")).unwrap();
+                        save(home, SEARXNG_URL, json!("http://localhost:1")).unwrap();
+                    }
+                });
+            }
+        });
+        let e = engine(home.path(), "{}");
+        assert!(e.advisor_model().is_some());
+        assert!(!e.auto_title());
+        assert!(e.search_engine().is_some());
+        assert!(super::super::Stored::load(home.path()).last_model.is_some());
     }
 }
