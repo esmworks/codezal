@@ -89,7 +89,12 @@ pub(crate) fn add(params: &mut Value, text: String, way: AddsToPrompt) {
         AddsToPrompt::Acp => {
             set(
                 meta,
-                &["claudeCode", "options", "env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+                &[
+                    "claudeCode",
+                    "options",
+                    "env",
+                    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+                ],
                 json!("1"),
             );
             fields.insert(
@@ -97,7 +102,11 @@ pub(crate) fn add(params: &mut Value, text: String, way: AddsToPrompt) {
                 json!({"mode": "append", "content": [{"type": "text", "text": text}]}),
             );
         }
-        AddsToPrompt::Antigravity => set(meta, &["antigravity", "systemPrompt", "append"], json!(text)),
+        AddsToPrompt::Antigravity => set(
+            meta,
+            &["antigravity", "systemPrompt", "append"],
+            json!(text),
+        ),
     }
 }
 
@@ -195,7 +204,10 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p
         };
-        let says = write("says", "#!/bin/sh\nprintf '\\n# Memory\\nfor %s\\n' \"$4\"\n");
+        let says = write(
+            "says",
+            "#!/bin/sh\nprintf '\\n# Memory\\nfor %s\\n' \"$4\"\n",
+        );
         assert_eq!(
             section(&says, "/p").await.as_deref(),
             Some("# Memory\nfor /p")

@@ -305,7 +305,8 @@ pub(crate) fn indexes(home: &Path, cwd: &Path) -> String {
 }
 
 /// Shared by every agent the user runs through Codezal, said to another agent.
-const SHARED: &str = "This memory is shared by every agent the user runs through Codezal. Keep notes here and \
+const SHARED: &str =
+    "This memory is shared by every agent the user runs through Codezal. Keep notes here and \
      nowhere else: not in a memory of your own, which the other agents never read.";
 
 /// The system prompt's part on memory: how to keep it, where it is, and both indexes.

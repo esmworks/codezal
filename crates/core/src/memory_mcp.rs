@@ -231,10 +231,22 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
                 json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
                 call(2, "memory_save", save),
-                call(3, "memory_read", json!({"scope": "global", "file": "speaks-turkish.md"})),
+                call(
+                    3,
+                    "memory_read",
+                    json!({"scope": "global", "file": "speaks-turkish.md"}),
+                ),
                 json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}),
-                call(5, "memory_remove", json!({"scope": "global", "file": "speaks-turkish.md"})),
-                call(6, "memory_read", json!({"scope": "global", "file": "../x.md"})),
+                call(
+                    5,
+                    "memory_remove",
+                    json!({"scope": "global", "file": "speaks-turkish.md"}),
+                ),
+                call(
+                    6,
+                    "memory_read",
+                    json!({"scope": "global", "file": "../x.md"}),
+                ),
             ],
         );
         // The notification has no answer.
@@ -275,7 +287,11 @@ mod tests {
             &[
                 json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                 json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-                call(3, "memory_save", json!({"scope": "global", "name": "n", "type": "user"})),
+                call(
+                    3,
+                    "memory_save",
+                    json!({"scope": "global", "name": "n", "type": "user"}),
+                ),
                 json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}),
             ],
         );
