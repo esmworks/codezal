@@ -33,28 +33,36 @@ fn note(why: Left) -> String {
 }
 
 /// Keeps the newest pictures of `items` that fit in one request, at most `max_count` when the model has a limit,
-/// and puts a note in place of the rest.
+/// and puts a note in place of the rest. The pictures of the newest message or tool result that has any are kept
+/// whatever their size, within the count: they are what the model is asked about now, and one picture as large as
+/// a message may hold already passes the room.
 pub fn fit_images(items: &mut [Item], max_count: Option<usize>) {
+    let newest = items.iter().rposition(|it| match it {
+        Item::User { content, .. } => content.iter().any(|p| matches!(p, Part::Image { .. })),
+        Item::ToolResult { images, .. } => images.iter().any(|p| matches!(p, Part::Image { .. })),
+        _ => false,
+    });
     let (mut count, mut bytes) = (0usize, 0usize);
-    let mut left = |p: &Part| -> Option<String> {
+    let mut left = |p: &Part, current: bool| -> Option<String> {
         let Part::Image { data, .. } = p else {
             return None;
         };
         if let Some(m) = max_count.filter(|m| count >= *m) {
             return Some(note(Left::TooMany(m)));
         }
-        if bytes + data.len() > MAX_REQUEST_IMAGE_BYTES {
+        if !current && bytes + data.len() > MAX_REQUEST_IMAGE_BYTES {
             return Some(note(Left::NoRoom));
         }
         count += 1;
         bytes += data.len();
         None
     };
-    for item in items.iter_mut().rev() {
+    for (at, item) in items.iter_mut().enumerate().rev() {
+        let current = Some(at) == newest;
         match item {
             Item::User { content, .. } => {
                 for p in content.iter_mut().rev() {
-                    if let Some(text) = left(p) {
+                    if let Some(text) = left(p, current) {
                         *p = Part::Text { text };
                     }
                 }
@@ -62,7 +70,7 @@ pub fn fit_images(items: &mut [Item], max_count: Option<usize>) {
             Item::ToolResult { output, images, .. } => {
                 let mut notes = Vec::new();
                 images.reverse();
-                images.retain(|p| match left(p) {
+                images.retain(|p| match left(p, current) {
                     Some(text) => {
                         notes.push(text);
                         false
@@ -125,6 +133,21 @@ mod tests {
             panic!()
         };
         assert_eq!(images.len(), 1);
+    }
+
+    #[test]
+    fn the_newest_message_keeps_its_pictures_whatever_their_size() {
+        let mb = 1024 * 1024;
+        let mut items = vec![shot(mb), user(vec![image(3 * mb), image(2 * mb)])];
+        fit_images(&mut items, None);
+        let Item::User { content, .. } = &items[1] else {
+            panic!()
+        };
+        assert!(content.iter().all(|p| matches!(p, Part::Image { .. })));
+        let Item::ToolResult { images, .. } = &items[0] else {
+            panic!()
+        };
+        assert!(images.is_empty());
     }
 
     #[test]

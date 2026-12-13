@@ -495,6 +495,9 @@ async fn post(
     let sets = keys::sets(cfg);
     let mut at = keys::first(&cfg.id, &sets);
     let mut attempt = 0;
+    // Each key is moved to at most once a call: a rest shorter than a round (`Retry-After: 0`) would otherwise
+    // have the keys take turns without end. After that the usual retries, with their waits, go on.
+    let mut moved = 0;
     loop {
         let key = sets.get(at).copied().unwrap_or(&cfg.headers);
         let headers = request_headers(key, session);
@@ -530,7 +533,7 @@ async fn post(
             }
         };
         // A key at its limit, or refused, rests, and the next key that is not resting is tried at once.
-        if sets.len() > 1 {
+        if moved + 1 < sets.len() {
             if let Some(long) = keys::rest_for(&err, retry_after) {
                 keys::rest(&cfg.id, key, long);
                 if let Some(next) = keys::next(&cfg.id, &sets, at) {
@@ -541,6 +544,7 @@ async fn post(
                         sets.len()
                     );
                     at = next;
+                    moved += 1;
                     continue;
                 }
             }
@@ -719,6 +723,29 @@ mod tests {
             })
             .collect();
         assert_eq!(used, ['1', '2', '2', '2', '3']);
+    }
+
+    #[tokio::test]
+    async fn keys_that_are_all_limited_do_not_take_turns_without_end() {
+        let limited = serde_json::json!({"error": {"message": "Rate limit reached"}});
+        let e = testing::endpoint(vec![(429, limited); 6]).await;
+        let keys = [
+            "sk-both-a-0000000001".to_string(),
+            "sk-both-b-0000000002".to_string(),
+        ];
+        let cfg = ProviderConfig::with_keys("all-limited-test", ApiType::Chat, &e.base, &keys);
+        let err = post_for_json(
+            &reqwest::Client::new(),
+            &e.base,
+            &cfg,
+            None,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ProviderError::Http { status: 429, .. }));
+        // One move to the second key, then the usual retries on it.
+        assert_eq!(e.heads.lock().unwrap().len(), 1 + RETRIES as usize);
     }
 
     #[test]
