@@ -124,6 +124,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 out.push(SessionUpdate::AgentMessageChunk {
                     content: ContentBlock::text(text.clone()),
                     message_id: None,
+                    meta: None,
                 })
             }
             Item::Assistant { .. } => {}
@@ -131,12 +132,14 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 out.push(SessionUpdate::AgentThoughtChunk {
                     content: ContentBlock::text(text.clone()),
                     message_id: None,
+                    meta: None,
                 })
             }
             Item::Reasoning { .. } => {}
             Item::Summary { .. } => out.push(SessionUpdate::AgentMessageChunk {
                 content: ContentBlock::text(item.summary_message().unwrap_or_default()),
                 message_id: None,
+                meta: None,
             }),
             Item::ToolCall {
                 call_id,

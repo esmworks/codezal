@@ -494,6 +494,7 @@ mod tests {
         let chunk = |t: &str| SessionUpdate::AgentMessageChunk {
             content: ContentBlock::text(t.to_owned()),
             message_id: None,
+            meta: None,
         };
         // Its copied history, told as it opens, is not the panel's.
         assert!(intercept(&mut s, update("side", chunk("old"))).is_none());

@@ -87,6 +87,7 @@ pub struct Host {
     pub cards: crate::cards::State,
     /// The commands another agent left running in the background, by chat.
     pub detached: crate::detached::Detached,
+    pub subagents: crate::subagent::Subagents,
     pub search: crate::search::State,
     /// The row under each of the person's messages.
     pub prompts: crate::prompts::State,
@@ -225,6 +226,7 @@ impl Host {
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
             detached: crate::detached::Detached::default(),
+            subagents: crate::subagent::Subagents::default(),
             search: crate::search::State::default(),
             prompts: crate::prompts::State::default(),
             handoff: Default::default(),
@@ -290,6 +292,7 @@ impl Host {
     pub fn open_session(&mut self, id: &str, cwd: &str) {
         self.sidebar.unread.remove(id);
         self.leave();
+        crate::subagent::back(self);
         crate::compose::drafts::restore(self, id);
         self.handoff.moving = None;
         // A chat started with another agent is opened by that agent, started now if it does not run. The session
@@ -685,6 +688,7 @@ impl Host {
                 if !replayed {
                     self.detached.note(&n.session_id, &n.update);
                 }
+                crate::subagent::note(self, &n.session_id, &n.update);
                 if crate::away::update(self, &n) {
                     return;
                 }
@@ -852,7 +856,10 @@ impl Host {
                 session,
                 call,
                 updates,
-            } => self.panel.background.history_in(&session, &call, updates),
+            } => {
+                crate::subagent::history_in(self, &call, &updates);
+                self.panel.background.history_in(&session, &call, updates);
+            }
             Incoming::Sessions(list) => {
                 self.relisting = false;
                 if let Some(id) = self.wanted.take() {
@@ -977,16 +984,48 @@ impl TimelineHost for Host {
     }
     fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
         let fold = &self.fold;
-        (fold.transcript.session == session).then(|| f(&fold.transcript))
+        if fold.transcript.session == session {
+            return Some(f(&fold.transcript));
+        }
+        crate::subagent::child(self, session).map(|c| f(&c.fold.transcript))
     }
     fn is_session_live(&self, session: &str) -> bool {
+        if let Some(c) = crate::subagent::child(self, session) {
+            return c.stands == crate::subagent::Stands::Runs;
+        }
         self.live && session == self.session_id()
     }
     /// Only a turn the window runs is busy. The view's own reading takes a chat ending on the person's message as
     /// waiting for the reply, so a turn that failed before any output, or a chat reopened after one, read as
     /// working for good.
     fn timeline_busy(&self, transcript: &Transcript) -> bool {
+        if let Some(c) = crate::subagent::child(self, &transcript.session) {
+            return c.stands == crate::subagent::Stands::Runs && transcript.busy();
+        }
         self.live && transcript.busy()
+    }
+    /// A subagent's row opens its page (see [`crate::subagent`]).
+    fn can_open_subagent(&self) -> bool {
+        true
+    }
+    fn resolve_subagent<'a>(
+        &'a self,
+        _parent: &str,
+        session: Option<&'a str>,
+        _title: &str,
+    ) -> Option<&'a str> {
+        crate::subagent::opens(self, session)
+    }
+    fn open_subagent(
+        &mut self,
+        _parent: &str,
+        child: &str,
+        _title: &str,
+        _agent: &str,
+        tx: &mut Tx,
+    ) {
+        crate::subagent::show(self, child);
+        tx.instant();
     }
     fn session_directory(&self, _session: &str) -> Option<&str> {
         Some(&self.cwd)

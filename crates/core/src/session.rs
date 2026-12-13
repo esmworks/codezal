@@ -975,17 +975,17 @@ impl Session {
                             segment.push_str(&t);
                             let shown = if said == Some(Said::Update) { format!("\n\n{t}") } else { t };
                             said = Some(Said::Text);
-                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None });
+                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None, meta: None, });
                         }
                         // Kept in the history as the thinking block it came in, so neither `text` nor `segment`.
                         Some(Ok(ModelEvent::Update(t))) if t.trim() != INTERRUPTED_UPDATE => {
                             let shown = if said == Some(Said::Text) { format!("\n\n{t}") } else { t };
                             said = Some(Said::Update);
-                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None });
+                            self.notify(client, SessionUpdate::AgentMessageChunk { content: ContentBlock::text(shown), message_id: None, meta: None, });
                         }
                         Some(Ok(ModelEvent::Update(_))) => {}
                         Some(Ok(ModelEvent::ReasoningDelta(t))) => {
-                            self.notify(client, SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(t), message_id: None });
+                            self.notify(client, SessionUpdate::AgentThoughtChunk { content: ContentBlock::text(t), message_id: None, meta: None, });
                         }
                         Some(Ok(ModelEvent::Reasoning { text, signature, redacted })) => {
                             flush(&mut body, &mut segment);

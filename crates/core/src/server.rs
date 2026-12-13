@@ -436,6 +436,7 @@ async fn handle(
                     update: SessionUpdate::AgentMessageChunk {
                         content: ContentBlock::text(skipped_note(&skipped)),
                         message_id: None,
+                        meta: None,
                     },
                 });
             }

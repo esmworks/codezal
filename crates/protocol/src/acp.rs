@@ -347,11 +347,16 @@ pub enum SessionUpdate {
         content: ContentBlock,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        /// What the agent adds of its own, such as `claudeCode.parentToolUseId` on a subagent's words.
+        #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     AgentThoughtChunk {
         content: ContentBlock,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     ToolCall(ToolCall),
     ToolCallUpdate(ToolCallUpdate),
@@ -802,6 +807,7 @@ mod tests {
         let u = SessionUpdate::AgentMessageChunk {
             content: ContentBlock::text("hi"),
             message_id: None,
+            meta: None,
         };
         assert_eq!(
             serde_json::to_value(&u).unwrap(),

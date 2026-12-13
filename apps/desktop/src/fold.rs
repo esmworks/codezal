@@ -365,6 +365,10 @@ impl Fold {
     }
 
     pub fn apply(&mut self, update: &SessionUpdate, now: i64) {
+        // A subagent's own work is shown on its page (see `crate::subagent`), not among the chat's.
+        if crate::subagent::parent_call(update).is_some() {
+            return;
+        }
         self.touch();
         match update {
             SessionUpdate::UserMessageChunk {
@@ -431,6 +435,7 @@ impl Fold {
             SessionUpdate::AgentMessageChunk {
                 content,
                 message_id,
+                ..
             } => {
                 self.cursors.saw("agent_message", message_id.as_deref());
                 let text = block_text(content);
@@ -449,6 +454,7 @@ impl Fold {
             SessionUpdate::AgentThoughtChunk {
                 content,
                 message_id,
+                ..
             } => {
                 self.cursors.saw("agent_thought", message_id.as_deref());
                 let text = block_text(content);
@@ -473,6 +479,12 @@ impl Fold {
                     .insert(call.tool_call_id.clone(), (call.kind, call.title.clone()));
                 let raw = call.raw_input.clone().unwrap_or(Value::Null);
                 let (name, input) = crate::tool::shape(call.kind, &call.title, &raw);
+                // A subagent's row names its page by the call, which the window keeps its work under.
+                let metadata = if crate::subagent::starts_one(call.meta.as_ref()) {
+                    json!({ "sessionID": call.tool_call_id })
+                } else {
+                    json!({})
+                };
                 if let Some(a) = self.reply(now) {
                     finish_reasoning(a, now);
                     a.parts.push(Part::Tool {
@@ -482,7 +494,7 @@ impl Fold {
                         title: call.title.clone(),
                         input,
                         files: Vec::new(),
-                        metadata: json!({}),
+                        metadata,
                     });
                 }
                 let update = ToolCallUpdate {

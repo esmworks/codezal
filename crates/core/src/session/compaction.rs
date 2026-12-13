@@ -177,6 +177,7 @@ impl Session {
             SessionUpdate::AgentMessageChunk {
                 content: ContentBlock::text(text),
                 message_id: None,
+                meta: None,
             },
         );
         Ok(PromptResponse {
@@ -400,6 +401,7 @@ impl Session {
                         "[Earlier conversation summarised to free context: about {before} → {after} tokens]"
                     )),
                     message_id: None,
+                    meta: None,
                 },
             );
         }
@@ -457,6 +459,7 @@ impl Session {
                     "[Output of earlier tool calls cleared to free context: about {before} → {after} tokens]"
                 )),
                 message_id: None,
+                meta: None,
             },
         );
         Some(Compacted::Done { before, after })

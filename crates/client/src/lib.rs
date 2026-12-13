@@ -457,7 +457,8 @@ impl AcpClient {
                     // a client that does not branch them passes the news over.
                     "session": {"cursors": {}},
                     "_meta": if terminals {
-                        json!({"codezal": codezal, "terminal_output": true, "terminal_output_delta": true})
+                        // A subagent's words then come too, marked like its calls with the call that started it.
+                        json!({"codezal": codezal, "terminal_output": true, "terminal_output_delta": true, "subagent-transcript": true})
                     } else {
                         json!({"codezal": codezal})
                     },

@@ -7,7 +7,8 @@
 //! that entry of `agents` in codezal's config file names, or that subscription, and offers only what that agent
 //! says it has; without it, the one picked last under Settings › Connection. With `--snap FILE` it draws one frame without a
 //! window; `--settle` waits first for what `--prompt` or `--session` started, and `--replay FILE` draws recorded
-//! updates (one ACP `session/update` a line) without an agent. The theme follows the system unless `--theme` says,
+//! updates (one ACP `session/update` a line) without an agent, with `--subagent CALL` the page of the subagent that
+//! call started. The theme follows the system unless `--theme` says,
 //! and the language follows the system's unless `--lang` names one.
 
 // A release started from Explorer would otherwise open a console window beside its own. A debug build keeps the
@@ -49,6 +50,7 @@ mod settings;
 mod side;
 mod sidebar;
 mod steer;
+mod subagent;
 mod suggest;
 mod theme;
 mod tool;
@@ -159,11 +161,16 @@ fn replay(s: &mut Host, path: &str) -> Result<(), String> {
         let update = serde_json::from_value(v.get("update").cloned().unwrap_or(v))
             .map_err(|e| format!("{line}: {e}"))?;
         at += 400;
+        s.now_ms = at;
+        subagent::note(s, "replay", &update);
         fold.apply(&update, at);
     }
     fold.end(fold::Ended::Done, at + 400);
     s.session = Some("replay".into());
     s.fold = fold;
+    if let Some(call) = arg("--subagent") {
+        subagent::show(s, &call);
+    }
     s.status = None;
     s.settled = true;
     Ok(())
@@ -218,7 +225,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     choices::tick(s);
     prompts::tick(s);
     away::tick(s, tx);
-    let changed = cards::tick(s, tx) | changed;
+    let changed = cards::tick(s, tx) | subagent::tick(s, tx) | changed;
     if changed {
         tx.instant();
     }
@@ -350,27 +357,33 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
 
 /// An open chat: its timeline above the composer, and the cards beside it when the chat area has `room` for them.
 fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
-    let session = s.session_id();
+    // A subagent's page stands where its chat does, with its bar in the composer's place.
+    let page = subagent::open(s);
+    let session = page.unwrap_or(s.session_id());
     let body = s
         .with_transcript(session, |t| {
             session_view::timeline_area(s, p, session, Some(t), Vec::new(), None)
         })
         .unwrap_or_else(|| session_view::timeline_area(s, p, session, None, Vec::new(), None));
-    let chat = col()
-        .key("chat")
-        .w_full()
-        .max_w(860.0)
-        .h_full()
-        .child(body)
-        .children(review::card(s, p))
-        .children(goal::strip(s, p))
-        .child(attach::drop_target(composer_dock(s, p)));
-    let title = s
-        .fold
-        .title
-        .clone()
-        .or_else(|| sidebar::title(s, session))
-        .unwrap_or_default();
+    let chat = col().key("chat").w_full().max_w(860.0).h_full().child(body);
+    let chat = match page {
+        Some(call) => chat.child(subagent::view::dock(s, p, call)),
+        None => chat
+            .children(review::card(s, p))
+            .children(goal::strip(s, p))
+            .child(attach::drop_target(composer_dock(s, p))),
+    };
+    let title = match page {
+        Some(call) => subagent::child(s, call)
+            .map(|c| c.title.clone())
+            .unwrap_or_default(),
+        None => s
+            .fold
+            .title
+            .clone()
+            .or_else(|| sidebar::title(s, session))
+            .unwrap_or_default(),
+    };
     // With the column away, the title starts past the window's buttons and the column's.
     let left = if s.sidebar.saved.hidden {
         sidebar::TOGGLE_LEFT + 28.0 + 12.0
@@ -394,7 +407,7 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .children(find::bar(s, p))
+        .children(page.is_none().then(|| find::bar(s, p)).flatten())
         .children(side::button(s, p))
         .child(open_in::button(s, p))
         .child(panel::toggle(p, s.panel.open));
@@ -419,7 +432,8 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
                         .pr(rail::STRIP)
                         .center()
                         .child(chat)
-                        .children(rail::view(s, p))
+                        // The map is of the chat's turns, not the subagent's.
+                        .children(page.is_none().then(|| rail::view(s, p)).flatten())
                         .children(side::panel(s, p, height)),
                 )
                 .children(cards::shown(s, room).then(|| cards::column(s, p))),
@@ -446,7 +460,7 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return false;
         }
     }
-    if find::key(s, ev, tx) {
+    if subagent::key(s, ev, tx) || find::key(s, ev, tx) {
         return true;
     }
     if ev.mods.cmd && matches!(ev.key, Key::Command('g' | 'G')) {
