@@ -873,6 +873,7 @@ impl Host {
             }
             Incoming::Permission { request, reply } => {
                 let id = request.tool_call.tool_call_id.clone();
+                self.cards.work.asked(&id);
                 let action = request
                     .tool_call
                     .title
@@ -1181,6 +1182,7 @@ impl DockHost for Host {
         let Some((reply, options)) = self.permissions.remove(id) else {
             return;
         };
+        self.cards.work.answered(id);
         let kind = match decision {
             "always" => "allow_always",
             "once" => "allow_once",

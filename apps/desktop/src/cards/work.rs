@@ -35,6 +35,13 @@ fn waited_on(c: &ToolCall) -> bool {
     c.kind == Some(ToolKind::Execute) && !behind && !child
 }
 
+/// Marks a command running from now, unless it already runs.
+fn start(run: &mut Run) {
+    if !matches!(run, Run::Since(_)) {
+        *run = Run::Since(Instant::now());
+    }
+}
+
 /// Whether an update shows output of its call's terminal: the command it names runs.
 fn shows_output(meta: Option<&Value>) -> bool {
     meta.is_some_and(|m| {
@@ -42,13 +49,23 @@ fn shows_output(meta: Option<&Value>) -> bool {
     })
 }
 
+/// How a command the turn waits on stands, as far as its running goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Run {
+    /// Told of, not running yet: an agent may tell of a call as the model begins to write it.
+    Told,
+    /// Waiting for leave to run.
+    Asked,
+    /// Running since then.
+    Since(Instant),
+}
+
 #[derive(Default)]
 pub struct Work {
-    /// The commands the turn waits on, in every chat, by their call: when each began to run, once it has. A call
-    /// is told of while the model still writes it and while it waits for leave; neither is the command running,
-    /// and counting them would name a command that runs a moment. A chat left while one runs and opened again
-    /// keeps its time.
-    since: HashMap<String, Option<Instant>>,
+    /// The commands the turn waits on, in every chat, by their call. The time is counted from when a command
+    /// runs, not from when it was told of: writing it and waiting for leave are not running, and counting them
+    /// would name a command that runs a moment. A chat left while one runs and opened again keeps its time.
+    since: HashMap<String, Run>,
     /// The clock when the times were last drawn.
     beat: f64,
 }
@@ -59,25 +76,49 @@ impl Work {
         match update {
             SessionUpdate::ToolCall(c) if waited_on(c) => {
                 // An agent may tell of a call again as its input completes: its time runs from when it first ran.
-                let seen = self.since.entry(c.tool_call_id.clone()).or_insert(None);
-                if c.status == Some(ToolCallStatus::InProgress) && seen.is_none() {
-                    *seen = Some(Instant::now());
+                let run = self
+                    .since
+                    .entry(c.tool_call_id.clone())
+                    .or_insert(Run::Told);
+                if c.status == Some(ToolCallStatus::InProgress) && *run != Run::Asked {
+                    start(run);
                 }
             }
-            SessionUpdate::ToolCallUpdate(u) => match u.status {
-                Some(ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+            SessionUpdate::ToolCallUpdate(u) => {
+                if matches!(
+                    u.status,
+                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                ) {
                     self.since.remove(&u.tool_call_id);
+                    return;
                 }
-                // Another agent (Claude Code's) leaves a call pending while it runs, until a beat of its progress
-                // says it runs or its terminal shows output.
-                st if st == Some(ToolCallStatus::InProgress) || shows_output(u.meta.as_ref()) => {
-                    if let Some(t @ None) = self.since.get_mut(&u.tool_call_id) {
-                        *t = Some(Instant::now());
-                    }
+                let Some(run) = self.since.get_mut(&u.tool_call_id) else {
+                    return;
+                };
+                // Saying it runs, or showing its output, is running whatever it waited for. Another agent (Claude
+                // Code's) leaves a call pending until it is done and shows no output of a quiet command, so its
+                // command runs once its input is complete: the update that completes it, unless leave is asked.
+                let runs =
+                    u.status == Some(ToolCallStatus::InProgress) || shows_output(u.meta.as_ref());
+                if runs || (u.raw_input.is_some() && *run == Run::Told) {
+                    start(run);
                 }
-                _ => {}
-            },
+            }
             _ => {}
+        }
+    }
+
+    /// Leave is asked to run call `call`: it does not run until it is given.
+    pub fn asked(&mut self, call: &str) {
+        if let Some(run) = self.since.get_mut(call) {
+            *run = Run::Asked;
+        }
+    }
+
+    /// Leave to run call `call` was answered: given, it runs now; refused, it ends with its call.
+    pub fn answered(&mut self, call: &str) {
+        if let Some(run @ Run::Asked) = self.since.get_mut(call) {
+            *run = Run::Since(Instant::now());
         }
     }
 
@@ -96,7 +137,9 @@ impl Work {
                 Part::Tool {
                     id, title, status, ..
                 } => {
-                    let since = (*self.since.get(id)?)?;
+                    let Run::Since(since) = *self.since.get(id)? else {
+                        return None;
+                    };
                     matches!(status, ToolStatus::Running | ToolStatus::Pending).then_some((
                         id.as_str(),
                         title.as_str(),
@@ -302,7 +345,7 @@ mod tests {
     fn running(w: &Work) -> Vec<&str> {
         w.since
             .iter()
-            .filter(|x| x.1.is_some())
+            .filter(|x| matches!(x.1, Run::Since(_)))
             .map(|x| x.0.as_str())
             .collect()
     }
@@ -371,7 +414,7 @@ mod tests {
         }
         assert!(lines(&s).is_empty(), "most commands end within a moment");
         let before = Instant::now() - std::time::Duration::from_secs_f64(LONG + 1.0);
-        s.cards.work.since.insert("a".into(), Some(before));
+        s.cards.work.since.insert("a".into(), Run::Since(before));
         assert_eq!(lines(&s).len(), 1);
     }
 
@@ -414,6 +457,37 @@ mod tests {
         let mut w = Work::default();
         w.note(&u);
         w.note(&status("a", ToolCallStatus::InProgress));
+        assert_eq!(running(&w), ["a"]);
+    }
+
+    fn completed_input(id: &str) -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: id.into(),
+            raw_input: Some(json!({"command": "sleep 8"})),
+            ..Default::default()
+        })
+    }
+
+    /// As Claude Code's adapter tells of a quiet command that waits for leave: the call as the model begins to
+    /// write it, its complete input, the ask, and after the answer nothing until the call is done.
+    #[test]
+    fn a_command_waiting_for_leave_runs_from_the_answer() {
+        let mut w = Work::default();
+        w.note(&call("a", json!({}), None));
+        assert_eq!(w.since["a"], Run::Told);
+        w.note(&completed_input("a"));
+        assert_eq!(
+            running(&w),
+            ["a"],
+            "with no ask it runs once its input is complete"
+        );
+
+        let mut w = Work::default();
+        w.note(&call("a", json!({}), None));
+        w.asked("a");
+        w.note(&completed_input("a"));
+        assert!(running(&w).is_empty(), "waiting for leave is not running");
+        w.answered("a");
         assert_eq!(running(&w), ["a"]);
     }
 }
