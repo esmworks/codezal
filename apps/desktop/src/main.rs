@@ -409,9 +409,12 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(
+                    // The map of the chat's turns stands in a strip on the left that the chat keeps clear.
                     el().grow(1.0)
                         .min_w(0.0)
                         .h_full()
+                        .pl(rail::STRIP)
+                        .pr(rail::STRIP)
                         .center()
                         .child(chat)
                         .children(rail::view(s, p))

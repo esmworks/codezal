@@ -57,6 +57,7 @@ pub struct Host {
     /// The chats left while their turn runs.
     pub away: crate::away::State,
     pub steer: crate::steer::State,
+    pub rail: crate::rail::State,
     pub suggest: crate::suggest::State,
     /// Find in the chat shown.
     pub find: crate::find::Find,
@@ -204,6 +205,7 @@ impl Host {
             attach: Default::default(),
             away: Default::default(),
             steer: Default::default(),
+            rail: Default::default(),
             suggest: Default::default(),
             find: Default::default(),
             open_in: Default::default(),
