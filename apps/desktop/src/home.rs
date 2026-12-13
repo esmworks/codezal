@@ -196,7 +196,9 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
                 .pb(2.0)
                 .child(project_chip(s, p)),
         )
-        .child(session_view::composer::composer(s, p));
+        .child(crate::attach::drop_target(
+            session_view::composer::composer(s, p),
+        ));
     let [intro, tests] = words::suggestions();
     let picks = row()
         .key("suggestions")

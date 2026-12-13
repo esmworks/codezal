@@ -289,13 +289,16 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         };
         window = window.child(panel::view(s, p, width));
     }
-    if s.sidebar.dropping {
+    if s.attach.over_composer {
+        window = window.child(drop_hint(p, attach::drop_words()));
+    } else if s.sidebar.dropping {
         window = window.child(drop_hint(p, words::drop_folder()));
     } else if s.attach.dropping {
         window = window.child(drop_hint(p, attach::drop_words()));
     }
     window
-        // A folder dragged in from the file manager becomes a project; files alone go to the composer.
+        // A folder dragged in from the file manager becomes a project; files alone go to the composer, and so does
+        // anything let go on the composer itself, which takes it first.
         .on_drop_files(|s: &mut Host, paths, tx: &mut Tx| {
             if sidebar::has_folder(paths) {
                 sidebar::dropped(s, paths, tx);
@@ -359,7 +362,7 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
         .child(body)
         .children(review::card(s, p))
         .children(goal::strip(s, p))
-        .child(composer_dock(s, p));
+        .child(attach::drop_target(composer_dock(s, p)));
     let title = s
         .fold
         .title

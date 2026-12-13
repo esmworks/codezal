@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use opencode_kit::model::Attachment;
-use rune::{FileDialogOptions, Tx};
+use rune::{El, FileDialogOptions, Tx};
 use serde_json::{Value, json};
 use session_view::composer::attachments as kit;
 
@@ -23,6 +23,8 @@ pub struct State {
     pub out: Vec<Attachment>,
     /// A drag from the file manager carrying files for the composer is over the window.
     pub dropping: bool,
+    /// A drag from the file manager is over the composer itself, which takes folders too.
+    pub over_composer: bool,
 }
 
 /// Whether the chat's agent takes pictures in a prompt. One that has not described itself yet is taken to: Codezal's
@@ -74,9 +76,26 @@ pub fn takes_drop(s: &Host, paths: &[PathBuf]) -> bool {
 /// path is typed.
 pub fn dropped(s: &mut Host, paths: &[PathBuf], tx: &mut Tx) {
     s.attach.dropping = false;
+    s.attach.over_composer = false;
+    s.sidebar.dropping = false;
     paste_files(s, paths);
     s.edit.focused = true;
     tx.instant();
+}
+
+/// Makes the composer take a drag from the file manager of anything: a picture is attached, any other file's path
+/// and a folder's are typed. Elsewhere on the window a folder becomes a project, but one let go on the composer is
+/// meant for the message.
+pub fn drop_target(composer: El) -> El {
+    composer
+        .on_drop_files(|s: &mut Host, paths, tx: &mut Tx| dropped(s, paths, tx))
+        .accepts_drag(|s: &Host, paths| takes_drop(s, paths))
+        .on_drop_hover(|s: &mut Host, over, tx: &mut Tx| {
+            if s.attach.over_composer != over {
+                s.attach.over_composer = over;
+                tx.instant();
+            }
+        })
 }
 
 /// The words over the window while files for the composer are dragged over it.
@@ -260,6 +279,17 @@ mod tests {
         s.panel.full = true;
         assert!(!takes_drop(&s, &paths));
         assert!(!takes_drop(&Host::for_test("."), &[]));
+    }
+
+    #[test]
+    fn a_folder_let_go_on_the_composer_is_typed_and_not_made_a_project() {
+        let dir = std::env::temp_dir();
+        let mut s = Host::for_test(".");
+        let paths = [dir.clone()];
+        assert!(takes_drop(&s, &paths));
+        paste_files(&mut s, &paths);
+        assert_eq!(s.edit.text, dir.display().to_string());
+        assert!(s.attach.files.is_empty());
     }
 
     #[test]
