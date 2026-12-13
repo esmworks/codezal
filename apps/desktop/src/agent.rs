@@ -49,6 +49,9 @@ pub enum Ask {
         text: String,
         /// Pictures that go out after the words.
         images: Vec<opencode_kit::model::Attachment>,
+        /// The chat's folder, kept before and after the turn to list the files it changed; none for a side
+        /// chat, which shares its chat's folder and turn.
+        cwd: Option<String>,
     },
     /// Adds a message to the turn running in `session`; `shown` is where the timeline shows it.
     Steer {
@@ -247,6 +250,8 @@ pub enum Incoming {
         how: Ended,
         /// What the turn used, as the agent counts it; none when it says nothing.
         usage: Option<codezal_protocol::Usage>,
+        /// The files the turn changed that its edit tools did not tell of, as the list under it draws them.
+        found: Vec<Value>,
     },
     /// The answer to [`Ask::Steer`], with the message it was for.
     Steered {
@@ -501,7 +506,10 @@ fn forward(
     done: &mpsc::UnboundedSender<Incoming>,
 ) -> bool {
     match e {
-        Event::Update(n) => post.send(Incoming::Update(n)),
+        Event::Update(n) => {
+            crate::turn_files::saw(&n);
+            post.send(Incoming::Update(n))
+        }
         Event::Permission { request, reply } => post.send(Incoming::Permission { request, reply }),
         Event::Question { request, reply } => post.send(Incoming::Question { request, reply }),
         // News for an idle session starts a turn for it at once, as the terminal UI does when it is idle.
@@ -518,6 +526,7 @@ fn forward(
                     session: session_id,
                     usage: usage(&r),
                     how: ended(&client, r),
+                    found: Vec::new(),
                 });
             });
         }
@@ -625,18 +634,28 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
             session,
             text,
             images,
+            cwd,
         } => {
             let prompt = crate::attach::prompt(&text, &images);
+            let watch = match &cwd {
+                Some(cwd) => crate::turn_files::begin(&session, cwd).await,
+                None => None,
+            };
             let r = client
                 .request(
                     method::SESSION_PROMPT,
                     json!({ "sessionId": session, "prompt": prompt }),
                 )
                 .await;
+            let found = match watch {
+                Some(w) => crate::turn_files::finish(w).await,
+                None => Vec::new(),
+            };
             Incoming::Ended {
                 session,
                 usage: usage(&r),
                 how: ended(client, r),
+                found,
             }
         }
         Ask::Steer {
@@ -742,7 +761,10 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                 .request(method::SESSION_DELETE, json!({ "sessionId": session }))
                 .await
             {
-                Ok(_) => Incoming::Changed,
+                Ok(_) => {
+                    crate::turn_files::forget(&session);
+                    Incoming::Changed
+                }
                 Err(e) => Incoming::Refused(e.message),
             }
         }

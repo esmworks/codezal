@@ -1,0 +1,17 @@
+[package]
+name = "codezal-snapshot"
+description = "Snapshots of a repository's files in a git store of codezal's own, to go back to and to compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

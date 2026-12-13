@@ -12,6 +12,7 @@ repository = "https://github.com/esmworks/codezal"
 codezal-protocol = { path = "crates/protocol" }
 codezal-exec = { path = "crates/exec" }
 codezal-store = { path = "crates/store" }
+codezal-snapshot = { path = "crates/snapshot" }
 codezal-providers = { path = "crates/providers" }
 codezal-tools = { path = "crates/tools" }
 codezal-core = { path = "crates/core" }

@@ -128,6 +128,7 @@ fn send(s: &mut Host) {
                 session: id,
                 text: question,
                 images: Vec::new(),
+                cwd: None,
             });
         }
         _ => side.waiting = Some(question),
@@ -197,6 +198,7 @@ pub fn intercept(s: &mut Host, m: Incoming) -> Option<Incoming> {
                         session,
                         text,
                         images: Vec::new(),
+                        cwd: None,
                     });
                 }
                 None
@@ -211,6 +213,7 @@ pub fn intercept(s: &mut Host, m: Incoming) -> Option<Incoming> {
             session,
             how,
             usage,
+            found,
         } => match parent(s, &session) {
             Some(p) => {
                 if let Some(side) = s.side.chats.get_mut(&p) {
@@ -225,6 +228,7 @@ pub fn intercept(s: &mut Host, m: Incoming) -> Option<Incoming> {
                 session,
                 how,
                 usage,
+                found,
             }),
         },
         Incoming::Permission { request, reply } => {
@@ -518,6 +522,7 @@ mod tests {
             session: "side".into(),
             how: Ended::Failed("no".into()),
             usage: None,
+            found: Vec::new(),
         };
         assert!(intercept(&mut s, ended).is_none());
         assert_eq!(

@@ -22,6 +22,8 @@ codezal-protocol = { path = "../../crates/protocol" }
 # Read only: the chat search looks into codezal's saved sessions through codezal's own reader of them.
 codezal-providers = { path = "../../crates/providers" }
 codezal-store = { path = "../../crates/store" }
+# The folder kept before and after each turn, to list the files its commands changed too.
+codezal-snapshot = { path = "../../crates/snapshot" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

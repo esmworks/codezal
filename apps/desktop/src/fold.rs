@@ -62,12 +62,20 @@ pub struct Fold {
     pub usage: HashMap<String, codezal_protocol::Usage>,
     /// Lines made while a run went, for its end.
     markers: Vec<NoticeKind>,
+    /// The run that ended last in the window, by the message it started from, for the files found after its end
+    /// that it changed.
+    last_run: Option<String>,
+    /// The files found that each turn of an earlier opening changed (see [`crate::turn_files`]), by the id of
+    /// the turn's last call, for the replay to list them again.
+    pub kept: HashMap<String, Vec<Value>>,
 }
 
 struct Run {
     from: String,
     /// Each file changed: its text before the run's first change to it, and after its last.
     files: Vec<(String, Option<String>, String)>,
+    /// Its calls, which name the files kept for it.
+    calls: Vec<String>,
 }
 
 /// Versions are drawn from one count, so a chat opened again never repeats a number its earlier fold had.
@@ -100,6 +108,8 @@ impl Fold {
             diffs: HashMap::new(),
             usage: HashMap::new(),
             markers: Vec::new(),
+            last_run: None,
+            kept: HashMap::new(),
         }
     }
 
@@ -203,6 +213,7 @@ impl Fold {
             self.run = Some(Run {
                 from: id.clone(),
                 files: Vec::new(),
+                calls: Vec::new(),
             });
         }
         self.cursors.said(&id, theirs, text);
@@ -280,7 +291,20 @@ impl Fold {
                 .iter()
                 .map(|(path, old, new)| changed_file(path, old.as_deref(), new))
                 .collect();
-            self.diffs.insert(run.from, files);
+            self.diffs.insert(run.from.clone(), files);
+        }
+        if self.replaying {
+            let kept = run
+                .calls
+                .iter()
+                .rev()
+                .find_map(|c| self.kept.get(c))
+                .cloned();
+            if let Some(kept) = kept {
+                self.add_files(&run.from, kept);
+            }
+        } else {
+            self.last_run = Some(run.from);
         }
         let id = self.id("n");
         self.transcript.messages.push(Message::Notice(Notice {
@@ -288,6 +312,61 @@ impl Fold {
             kind: NoticeKind::Idle,
         }));
         self.flush_markers();
+    }
+
+    /// Files the run that ended last changed beside those its edit tools told of, found once it ended.
+    pub fn found(&mut self, files: Vec<Value>) {
+        if let Some(from) = self.last_run.clone() {
+            self.add_files(&from, files);
+        }
+    }
+
+    /// Adds files to the list under the run started by message `from`, each once. A reply of the run names them
+    /// too, as the timeline lists a run's files only when one of its replies changed some.
+    fn add_files(&mut self, from: &str, files: Vec<Value>) {
+        let list = self.diffs.entry(from.to_owned()).or_default();
+        let mut added = Vec::new();
+        for f in files {
+            let Some(path) = f.get("file").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            let listed = list.iter().any(|l| {
+                l.get("file")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| crate::turn_files::same_file(p, &path))
+            });
+            if !listed {
+                list.push(f);
+                added.push(path);
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        let start = self
+            .transcript
+            .messages
+            .iter()
+            .position(|m| matches!(m, Message::User { id, .. } if id == from));
+        let reply = start.and_then(|at| {
+            self.transcript
+                .messages
+                .iter_mut()
+                .skip(at)
+                .rev()
+                .find_map(|m| match m {
+                    Message::Assistant(a) => Some(a),
+                    _ => None,
+                })
+        });
+        if let Some(a) = reply {
+            for path in added {
+                if !a.changed.contains(&path) {
+                    a.changed.push(path);
+                }
+            }
+        }
+        self.touch();
     }
 
     fn flush_markers(&mut self) {
@@ -475,6 +554,9 @@ impl Fold {
             }
             SessionUpdate::ToolCall(call) => {
                 self.cursors.saw("tool_call", Some(&call.tool_call_id));
+                if let Some(run) = &mut self.run {
+                    run.calls.push(call.tool_call_id.clone());
+                }
                 self.calls
                     .insert(call.tool_call_id.clone(), (call.kind, call.title.clone()));
                 let raw = call.raw_input.clone().unwrap_or(Value::Null);
@@ -1109,5 +1191,89 @@ mod tests {
             f.transcript.messages.last(),
             Some(Message::Notice(Notice { kind: NoticeKind::Text(t), .. })) if t == "Permission mode: Ask"
         ));
+    }
+
+    fn listed(f: &Fold, from: &str) -> Vec<String> {
+        f.diffs
+            .get(from)
+            .into_iter()
+            .flatten()
+            .map(|e| e["file"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn found(path: &str) -> Value {
+        json!({"file": path, "patch": "@@ -1 +1 @@\n-a\n+b\n", "additions": 1, "deletions": 1, "status": "modified"})
+    }
+
+    #[test]
+    fn files_found_after_a_run_that_only_ran_commands_list_under_it_and_name_its_reply() {
+        let mut f = Fold::new("d1");
+        let from = f.user("format it", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo fmt","kind":"execute","status":"pending","rawInput":{"command":"cargo fmt"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Formatted."}}
+        "#,
+        );
+        f.end(Ended::Done, 5);
+        assert!(!f.diffs.contains_key(&from));
+        let before = f.version;
+        f.found(vec![found("/p/a.rs"), found("/p/b.rs")]);
+        assert_eq!(listed(&f, &from), ["/p/a.rs", "/p/b.rs"]);
+        // The timeline lists a run's files only when one of its replies changed some.
+        assert_eq!(reply(&f, 1).changed, ["/p/a.rs", "/p/b.rs"]);
+        assert!(f.version > before);
+    }
+
+    #[test]
+    fn a_file_the_edit_tool_already_listed_is_not_listed_again() {
+        let mut f = Fold::new("d1");
+        let from = f.user("edit", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.rs","kind":"edit","status":"pending","rawInput":{"path":"/p/a.rs"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed","content":[{"type":"diff","path":"/p/a.rs","oldText":"one\n","newText":"two\n"}]}
+        "#,
+        );
+        f.end(Ended::Done, 5);
+        f.found(vec![found("/p/a.rs"), found("/p/b.rs")]);
+        assert_eq!(listed(&f, &from), ["/p/a.rs", "/p/b.rs"]);
+        assert!(
+            f.diffs[&from][0]["patch"]
+                .as_str()
+                .unwrap()
+                .contains("-one\n+two")
+        );
+    }
+
+    #[test]
+    fn a_replayed_run_lists_again_the_files_kept_for_its_last_call() {
+        let mut f = Fold::replay("d1");
+        f.kept
+            .insert("c2".into(), vec![found("/p/made_by_a_command.rs")]);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"first"}}
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"ls","kind":"execute","status":"completed","rawInput":{"command":"ls"}}
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"second"}}
+            {"sessionUpdate":"tool_call","toolCallId":"c2","title":"make","kind":"execute","status":"completed","rawInput":{"command":"make"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Built."}}
+        "#,
+        );
+        f.replayed(9);
+        let users: Vec<String> = f
+            .transcript
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::User { .. }))
+            .map(|m| m.id().to_owned())
+            .collect();
+        assert!(listed(&f, &users[0]).is_empty());
+        assert_eq!(listed(&f, &users[1]), ["/p/made_by_a_command.rs"]);
     }
 }

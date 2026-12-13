@@ -162,6 +162,7 @@ fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
     };
     // The agent sends what is left of the history before it answers, as it does when a chat opens.
     s.fold = Fold::replay(&session);
+    s.fold.kept = crate::turn_files::kept(&session);
     crate::handoff::reopen(s, &session);
     s.prompts.busy = true;
     s.prompts.version += 1;

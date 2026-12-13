@@ -360,6 +360,7 @@ dependencies = [
  "codezal-exec",
  "codezal-protocol",
  "codezal-providers",
+ "codezal-snapshot",
  "codezal-store",
  "codezal-tools",
  "futures",
@@ -408,6 +409,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "codezal-snapshot"
+version = "2.9.0"
+dependencies = [
+ "chrono",
+ "tempfile",
  "tokio",
  "tracing",
 ]

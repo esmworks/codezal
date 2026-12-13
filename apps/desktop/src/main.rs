@@ -55,6 +55,7 @@ mod suggest;
 mod theme;
 mod tool;
 mod trace;
+mod turn_files;
 mod update;
 mod welcome;
 mod words;

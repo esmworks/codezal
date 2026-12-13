@@ -311,6 +311,7 @@ impl Host {
         }
         self.cwd = cwd.to_owned();
         self.fold = Fold::replay(id);
+        self.fold.kept = crate::turn_files::kept(id);
         crate::handoff::reopen(self, id);
         self.session = Some(id.to_owned());
         crate::steer::restore(self, id);
@@ -423,6 +424,7 @@ impl Host {
                     session,
                     text: sent,
                     images,
+                    cwd: Some(self.cwd.clone()),
                 });
             }
             None if !self.opening => {
@@ -770,6 +772,7 @@ impl Host {
                 session,
                 how,
                 usage,
+                found,
             } => {
                 crate::review::ended(self, &session, matches!(how, crate::fold::Ended::Done));
                 if self.pool.agent_of(&session).is_none() {
@@ -783,7 +786,7 @@ impl Host {
                 // After the hand-off's own end: a move that failed drops its session, which then has nothing to see.
                 crate::sidebar::unseen(self, &session, &how);
                 if crate::away::running(self, &session) {
-                    crate::away::ended(self, &session, how);
+                    crate::away::ended(self, &session, how, found);
                     self.ask(Ask::List);
                     self.cards.quota.stale = true;
                     return;
@@ -792,6 +795,7 @@ impl Host {
                     let next = crate::steer::after(self, &session, &how, true);
                     self.fold.used(usage);
                     self.fold.end(how, now);
+                    self.fold.found(found);
                     self.live = false;
                     self.pending.retain(|p| p.session() != session);
                     self.settled = true;
@@ -1342,6 +1346,7 @@ mod tests {
             session: "a".into(),
             how: crate::fold::Ended::Failed("Authentication required".into()),
             usage: None,
+            found: Vec::new(),
         });
         assert!(!s.run_state("a").is_running());
     }

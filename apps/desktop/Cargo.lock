@@ -676,6 +676,7 @@ dependencies = [
  "codezal-exec",
  "codezal-protocol",
  "codezal-providers",
+ "codezal-snapshot",
  "codezal-store",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -731,6 +732,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "codezal-snapshot"
+version = "2.9.0"
+dependencies = [
+ "chrono",
  "tokio",
  "tracing",
 ]

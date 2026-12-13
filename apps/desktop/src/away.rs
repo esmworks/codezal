@@ -127,7 +127,7 @@ pub fn update(s: &mut Host, n: &SessionNotification) -> bool {
 }
 
 /// The end of the turn of a chat that is away: it shows the end, and its session is closed; true when it was one.
-pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
+pub fn ended(s: &mut Host, session: &str, how: Ended, found: Vec<serde_json::Value>) -> bool {
     let Some(mut away) = s.away.chats.remove(session) else {
         return false;
     };
@@ -135,16 +135,20 @@ pub fn ended(s: &mut Host, session: &str, how: Ended) -> bool {
     if let Some(next) = crate::steer::after(s, session, &how, false) {
         let now = s.now_ms;
         away.fold.end(how, now);
+        away.fold.found(found);
         away.fold.user_with(&next.text, &next.images, now);
+        let cwd = Some(away.cwd.clone());
         s.away.chats.insert(session.to_owned(), away);
         s.ask(Ask::Prompt {
             session: session.to_owned(),
             text: next.text,
             images: next.images,
+            cwd,
         });
         return true;
     }
     away.fold.end(how, s.now_ms);
+    away.fold.found(found);
     if s.detached.runs(session) {
         away.live = false;
         away.heard = s.clock;
@@ -357,9 +361,9 @@ mod tests {
         s.session = Some("a".into());
         s.live = true;
         s.new_session();
-        assert!(ended(&mut s, "a", Ended::Done));
+        assert!(ended(&mut s, "a", Ended::Done, Vec::new()));
         assert!(!running(&s, "a"));
-        assert!(!ended(&mut s, "a", Ended::Done));
+        assert!(!ended(&mut s, "a", Ended::Done, Vec::new()));
         s.open_session("a", "/p");
         assert!(s.opening, "it is loaded again");
     }
@@ -440,7 +444,7 @@ mod tests {
         s.live = true;
         s.new_session();
         detach(&mut s, "a");
-        assert!(ended(&mut s, "a", Ended::Done));
+        assert!(ended(&mut s, "a", Ended::Done, Vec::new()));
         assert!(running(&s, "a"));
         s.open_session("a", "/p");
         assert!(!s.live, "no turn runs in it");

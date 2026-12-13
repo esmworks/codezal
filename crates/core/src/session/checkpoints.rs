@@ -95,7 +95,9 @@ impl Session {
             return None;
         }
         self.snapshots
-            .get_or_init(|| Snapshots::for_folder(eng.home(), &self.cwd))
+            .get_or_init(|| {
+                Snapshots::for_folder(eng.home(), &self.cwd, codezal_store::home_dir().as_deref())
+            })
             .as_ref()
     }
 

@@ -507,7 +507,7 @@ mod tests {
         send(&mut s, "later".into());
         s.new_session();
         assert!(crate::away::running(&s, "a"));
-        assert!(crate::away::ended(&mut s, "a", Ended::Done));
+        assert!(crate::away::ended(&mut s, "a", Ended::Done, Vec::new()));
         assert!(crate::away::running(&s, "a"), "it runs the held message");
         assert_eq!(held(&s, "a"), 0);
         s.open_session("a", "/p");
