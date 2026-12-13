@@ -17,7 +17,33 @@ pub struct State {
 /// A key in the composer, before the field takes it: the suggestion list's first, while it shows, then the sent
 /// messages', then Escape (or Ctrl+G) stopping a running turn.
 pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::suggest::key(s, ev, tx) || history::key(s, ev, tx) || stop(s, ev, tx)
+    crate::suggest::key(s, ev, tx) || history::key(s, ev, tx) || stop(s, ev, tx) || queue(s, ev, tx)
+}
+
+/// ⌘Return while the chat's turn runs holds the message for the turn's end instead of adding it to the turn, for
+/// a next step that should not change the one under way. With no turn running it sends as Return does.
+fn queue(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != rune::Key::Enter || !(ev.mods.cmd || ev.mods.ctrl) || ev.mods.shift || ev.mods.alt
+    {
+        return false;
+    }
+    if !s.live || s.opening {
+        session_view::composer::ComposerHost::composer_send(s, tx);
+        return true;
+    }
+    let typed = s.edit.text.trim().to_owned();
+    if typed.is_empty() && s.attach.files.is_empty() {
+        return true;
+    }
+    history::sent(s, &typed);
+    let labels = crate::attach::take(s);
+    let text = crate::attach::joined(&typed, labels);
+    s.choices.error = None;
+    crate::steer::queue(s, text);
+    s.edit = rune::TextEdit::new("");
+    s.edit.focused = true;
+    tx.instant();
+    true
 }
 
 /// Escape or Ctrl+G while the chat's turn runs stops it, as the Stop button does, so the hand need not leave the
@@ -45,6 +71,25 @@ mod tests {
             },
             &mut tx,
         )
+    }
+
+    #[test]
+    fn command_return_holds_the_message_for_the_turn_s_end() {
+        let mut s = Host::for_test("/p");
+        s.session = Some("a".into());
+        s.live = true;
+        s.edit = rune::TextEdit::new("next step");
+        let mut tx = Tx::default();
+        let ev = KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        };
+        assert!(super::key(&mut s, &ev, &mut tx));
+        assert_eq!(s.edit.text, "");
+        assert_eq!(crate::steer::held(&s, "a"), 1);
     }
 
     #[test]

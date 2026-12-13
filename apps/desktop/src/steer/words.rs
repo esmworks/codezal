@@ -53,3 +53,13 @@ pub fn turn_ended_first() -> &'static str {
         "The turn ended before the message went in; it is back in the composer.",
     )
 }
+
+/// The button that takes held messages back into the composer.
+pub fn held_back() -> &'static str {
+    crate::words::pick("Yazma alanına al", "Edit")
+}
+
+/// The button that drops held messages.
+pub fn held_clear() -> &'static str {
+    crate::words::pick("Temizle", "Clear")
+}

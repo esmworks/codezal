@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::Attachment;
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col, row, text};
 use session_view::palette::Pal;
 
 use crate::agent::Ask;
@@ -98,6 +98,35 @@ pub fn send(s: &mut Host, text: String) {
         });
     } else {
         hold(s, &session, Held { text, images });
+    }
+}
+
+/// Holds `text` (with the pictures going out) for the end of the open chat's running turn, whatever the agent
+/// takes: ⌘Return asks for that when a message is not meant to change the turn under way.
+pub fn queue(s: &mut Host, text: String) {
+    let Some(session) = s.session.clone() else {
+        return;
+    };
+    let images = crate::attach::sending(s);
+    hold(s, &session, Held { text, images });
+}
+
+/// The open chat's held messages go back to the composer, to be changed or sent another way.
+pub fn take_back(s: &mut Host) {
+    let Some(session) = s.session.clone() else {
+        return;
+    };
+    s.steer.refused.remove(&session);
+    if let Some(h) = s.steer.held.remove(&session).and_then(join) {
+        give_back(s, h);
+    }
+}
+
+/// The open chat's held messages are dropped: they will not be sent.
+pub fn clear(s: &mut Host) {
+    if let Some(session) = s.session.clone() {
+        s.steer.held.remove(&session);
+        s.steer.refused.remove(&session);
     }
 }
 
@@ -231,6 +260,9 @@ fn give_back(s: &mut Host, h: Held) {
 /// The line under the composer while the open chat holds messages, or has sent some into its turn that wait for a
 /// running step to end.
 pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
+    if let Some(bar) = held_bar(s, p) {
+        return Some(bar);
+    }
     let words = line(s, s.now_ms)?;
     let mut column = col()
         .key("composer-held")
@@ -249,6 +281,67 @@ pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
         );
     }
     Some(column)
+}
+
+/// The messages the open chat holds for the end of its turn: how many, the start of the first, and buttons to take
+/// them back into the composer or drop them.
+fn held_bar(s: &Host, p: &Pal) -> Option<El> {
+    let list = s.steer.held.get(s.session.as_deref()?)?;
+    let first = list.first()?;
+    let preview: String = first
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect();
+    let small = crate::settings::view::style(12.0, 400.0);
+    let action = |key: &str, label: &str| {
+        text(label.to_owned())
+            .key(key.to_owned())
+            .font(crate::settings::view::style(12.0, 500.0))
+            .color(p.text)
+            .px(6.0)
+            .py(2.0)
+            .radius(5.0)
+            .hover(p.hover)
+            .role("button")
+    };
+    Some(
+        row()
+            .key("composer-held")
+            .px(14.0)
+            .pb(8.0)
+            .gap(8.0)
+            .w_full()
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(words::held_messages(list.len()))
+                            .font(small)
+                            .color(p.muted)
+                            .truncate(),
+                    )
+                    .child(text(preview).font(small).color(p.faint).truncate()),
+            )
+            .child(action("held-back", words::held_back()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    take_back(s);
+                    tx.instant();
+                },
+            ))
+            .child(action("held-clear", words::held_clear()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    clear(s);
+                    tx.instant();
+                },
+            )),
+    )
 }
 
 #[cfg(test)]
@@ -381,6 +474,24 @@ mod tests {
         assert_eq!(line(&s, 0), None);
         s.now_ms = ON_THE_WAY_AFTER_MS;
         assert!(line(&s, s.now_ms).is_some());
+    }
+
+    #[test]
+    fn a_queued_message_waits_for_the_turn_and_can_be_taken_back_or_dropped() {
+        let mut s = chat(true);
+        queue(&mut s, "after this".into());
+        assert_eq!(held(&s, "a"), 1);
+        assert!(
+            !said(&s).contains("after this"),
+            "it is not added to the turn"
+        );
+        take_back(&mut s);
+        assert_eq!(held(&s, "a"), 0);
+        assert_eq!(s.edit.text, "after this");
+        queue(&mut s, "again".into());
+        clear(&mut s);
+        assert_eq!(held(&s, "a"), 0);
+        assert_eq!(s.edit.text, "after this", "dropped, not given back");
     }
 
     #[test]
