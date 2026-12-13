@@ -11,7 +11,7 @@ mod peer;
 mod subscriptions;
 
 pub use launch::{names as agent_names, Launch};
-pub use peer::{AuthMethod, Peer};
+pub use peer::{AddsToPrompt, AuthMethod, Peer};
 pub use subscriptions::{installed, Subscription, SUBSCRIPTIONS};
 
 use std::collections::HashMap;
@@ -75,6 +75,8 @@ pub struct AcpClient {
     options: options::Options,
     /// The `codezal` program that gives another agent Codezal's memory; see [`AcpClient::share_memory`].
     memory: OnceLock<PathBuf>,
+    /// The memory each session was opened with, given again when it opens again; see [`memory`].
+    memory_given: Mutex<HashMap<String, String>>,
 }
 
 #[cfg(windows)]
@@ -167,6 +169,7 @@ impl AcpClient {
             stop_group: !launch.is_codezal(),
             options: options::Options::default(),
             memory: OnceLock::new(),
+            memory_given: Mutex::default(),
         });
         let pending = client.pending.clone();
         let out = client.out.clone();
@@ -276,15 +279,30 @@ impl AcpClient {
             return Ok(self.options.switched(&sid, &value));
         }
         let mut params = self.options.outgoing(method, params);
-        if let Some(text) = self.memory_for(method, &params).await {
-            memory::add(&mut params, text);
-        }
         let asked = params
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let memory = self.memory_for(method, &params, asked.as_deref()).await;
+        if let Some((text, way)) = &memory {
+            memory::add(&mut params, text.clone(), *way);
+        }
+        if method == "session/close" {
+            if let (Some(sid), Ok(mut given)) = (&asked, self.memory_given.lock()) {
+                given.remove(sid);
+            }
+        }
         let mut answer = self.call(method, params).await?;
         self.options.adapt(method, asked.as_deref(), &mut answer);
+        let opened = answer
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .or(asked.as_deref());
+        if let (Some((text, _)), Some(sid), Ok(mut given)) =
+            (memory, opened, self.memory_given.lock())
+        {
+            given.insert(sid.to_string(), text);
+        }
         Ok(answer)
     }
 
@@ -294,14 +312,30 @@ impl AcpClient {
         let _ = self.memory.set(codezal);
     }
 
-    /// The memory to add to the system prompt of the session request `method` opens, if any.
-    async fn memory_for(&self, method: &str, params: &Value) -> Option<String> {
+    /// The memory to add to the system prompt of the session request `method` opens, if any, and how the agent
+    /// takes it: what `session` was opened with before, else what `codezal` prints now.
+    async fn memory_for(
+        &self,
+        method: &str,
+        params: &Value,
+        session: Option<&str>,
+    ) -> Option<(String, AddsToPrompt)> {
         let codezal = self.memory.get()?;
         let cwd = memory::wants(method, params)?;
-        self.peer
+        let way = self
+            .peer
             .get()
-            .filter(|p| !p.codezal && p.system_prompt)?;
-        memory::section(codezal, &cwd).await
+            .filter(|p| !p.codezal)
+            .and_then(|p| p.adds_to_prompt)?;
+        // A fork is a session of its own, which reads the notes anew.
+        let before = session
+            .filter(|_| method != "session/fork")
+            .and_then(|sid| self.memory_given.lock().ok()?.get(sid).cloned());
+        let text = match before {
+            Some(text) => text,
+            None => memory::section(codezal, &cwd).await?,
+        };
+        Some((text, way))
     }
 
     /// Sends request `method` and waits for its answer.
@@ -480,5 +514,77 @@ mod tests {
             error_text(&RpcError::new(AUTH_REQUIRED, "Authentication required")),
             "Authentication required"
         );
+    }
+
+    /// Another agent that takes ACP's `systemPrompt` gets the memory as a session opens, and the same text when
+    /// that session opens again, however the notes changed; a closed session gets them anew.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_agent_s_session_keeps_the_memory_it_opened_with() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let script = |name: &str, text: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        // Answers every request, the first with its capabilities, and writes down what it was asked.
+        let agent = script(
+            "agent",
+            &format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  echo "$line" >> '{log}'
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"initialize"'*) r='{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"systemPrompt":{{}}}}}},"agentInfo":{{"name":"other"}}}}' ;;
+    *) r='{{"sessionId":"s1"}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$r"
+done
+"#,
+                log = dir.join("asked").display()
+            ),
+        );
+        let notes = dir.join("notes");
+        std::fs::write(&notes, "first").unwrap();
+        let codezal = script(
+            "codezal",
+            &format!("#!/bin/sh\ncat '{}'\n", notes.display()),
+        );
+        let launch = Launch {
+            program: agent,
+            args: Vec::new(),
+            env: Vec::new(),
+            name: Some("other".into()),
+        };
+        let (client, _events) = AcpClient::start(&launch, None).await.unwrap();
+        client.initialize(true).await.unwrap();
+        client.share_memory(codezal);
+        let open = json!({"cwd": "/p", "mcpServers": []});
+        client.request("session/new", open.clone()).await.unwrap();
+        std::fs::write(&notes, "second").unwrap();
+        let load = json!({"sessionId": "s1", "cwd": "/p", "mcpServers": []});
+        client.request("session/load", load.clone()).await.unwrap();
+        client
+            .request("session/close", json!({"sessionId": "s1"}))
+            .await
+            .unwrap();
+        client.request("session/load", load).await.unwrap();
+        client.shutdown().await;
+        let given: Vec<String> = std::fs::read_to_string(dir.join("asked"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| {
+                v.pointer("/params/systemPrompt/content/0/text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(given, ["first", "first", "second"]);
     }
 }

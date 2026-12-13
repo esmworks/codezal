@@ -18,10 +18,20 @@ pub struct Peer {
     pub list_sessions: bool,
     /// Whether it takes pictures in a message.
     pub images: bool,
-    /// Whether it adds to its system prompt what a session's request gives in `systemPrompt`.
-    pub system_prompt: bool,
+    /// How a session's request gives it text to add to its system prompt, if it takes any.
+    pub adds_to_prompt: Option<AddsToPrompt>,
     /// How it can be signed in to, as it lists them.
     pub auth_methods: Vec<AuthMethod>,
+}
+
+/// Where a session's request carries text for the agent to add to its system prompt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AddsToPrompt {
+    /// ACP's `systemPrompt` (`mode: append`), announced in `sessionCapabilities.systemPrompt`.
+    Acp,
+    /// `_meta.antigravity.systemPrompt.append`, which the Antigravity CLI announces in its capabilities' `_meta`
+    /// in place of ACP's field.
+    Antigravity,
 }
 
 /// One way of signing in that the agent lists.
@@ -80,9 +90,20 @@ impl Peer {
                 .pointer("/promptCapabilities/image")
                 .and_then(Value::as_bool)
                 == Some(true),
-            system_prompt: caps
+            adds_to_prompt: if caps
                 .pointer("/sessionCapabilities/systemPrompt")
-                .is_some_and(Value::is_object),
+                .is_some_and(Value::is_object)
+            {
+                Some(AddsToPrompt::Acp)
+            } else if caps
+                .pointer("/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                Some(AddsToPrompt::Antigravity)
+            } else {
+                None
+            },
             auth_methods,
         }
     }
@@ -143,7 +164,7 @@ mod tests {
             "_meta": {"steering": {"supported": true}}
         }));
         assert!(!p.codezal && p.steering && p.load_session);
-        assert!(!p.list_sessions && !p.images && !p.system_prompt);
+        assert!(!p.list_sessions && !p.images && p.adds_to_prompt.is_none());
         assert_eq!(p.title, "@example/agent-acp");
         let hint = p.sign_in_hint();
         assert!(
@@ -154,7 +175,19 @@ mod tests {
         assert_eq!(Peer::from_initialize(&json!({})).title, "the agent");
         // Claude Code's adapter announces the system prompt it adds to as an object of the modes it takes.
         let takes = json!({"agentCapabilities": {"sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}}});
-        assert!(Peer::from_initialize(&takes).system_prompt);
+        assert_eq!(
+            Peer::from_initialize(&takes).adds_to_prompt,
+            Some(AddsToPrompt::Acp)
+        );
+        // The Antigravity CLI's answer, as its 1.5.30 gave it.
+        let antigravity = json!({"agentCapabilities": {
+            "sessionCapabilities": {"load": {}},
+            "_meta": {"antigravity": {"tier": true, "systemPrompt": {"append": true}}}
+        }});
+        assert_eq!(
+            Peer::from_initialize(&antigravity).adds_to_prompt,
+            Some(AddsToPrompt::Antigravity)
+        );
         // Codezal's agent is known by its name too, should a build lack the meta.
         assert!(Peer::from_initialize(&json!({"agentInfo": {"name": "codezal"}})).codezal);
     }

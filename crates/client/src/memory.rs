@@ -1,8 +1,13 @@
 //! Codezal's memory for another ACP agent: as a session of it opens, the front end asks `codezal memory prompt`
-//! for the memory part of the system prompt and gives it in the request's `systemPrompt` (to be added to the
-//! agent's own). Every agent a chat runs on then reads and writes the same notes, which Codezal's own agent gets
-//! in its prompt already. An agent that does not announce `sessionCapabilities.systemPrompt` gets nothing, since
-//! ACP has it refuse a request with a field it cannot apply.
+//! for the memory part of the system prompt and gives it in the request, for the agent to add to its own prompt
+//! (see [`AddsToPrompt`]). Every agent a chat runs on then reads and writes the same notes, which Codezal's own
+//! agent gets in its prompt already. An agent that announces neither way gets nothing, since ACP has it refuse a
+//! request with a field it cannot apply.
+//!
+//! A session is given the same text each time it opens through one client, so an agent that compares what a
+//! session was opened with (Claude Code's adapter does, and starts a live session anew when it differs) does not
+//! restart one only because a note was saved since. It sees the notes as they were when it first opened; Codezal's
+//! own agent reads them anew each turn.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,6 +15,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::process::Command;
+
+use crate::AddsToPrompt;
 
 /// The requests that open a session, which all take its working folder and a `systemPrompt`.
 pub(crate) const OPENS_SESSION: &[&str] = &[
@@ -65,13 +72,52 @@ pub(crate) fn wants(method: &str, params: &Value) -> Option<String> {
     params.get("cwd")?.as_str().map(str::to_string)
 }
 
-/// Gives the request `text` to add to the agent's system prompt.
-pub(crate) fn add(params: &mut Value, text: String) {
-    if let Some(fields) = params.as_object_mut() {
-        fields.insert(
-            "systemPrompt".into(),
-            json!({"mode": "append", "content": [{"type": "text", "text": text}]}),
-        );
+/// Gives the request `text` to add to the agent's system prompt, the way the agent takes it. Claude Code is also
+/// asked, through its adapter's session options, to keep no memory of its own beside it (a variable it reads,
+/// set for that session only); another agent passes over a `_meta` key it does not know, as ACP has it.
+pub(crate) fn add(params: &mut Value, text: String, way: AddsToPrompt) {
+    let Some(fields) = params.as_object_mut() else {
+        return;
+    };
+    let meta = fields.entry("_meta").or_insert_with(|| json!({}));
+    if !meta.is_object() {
+        *meta = json!({});
+    }
+    match way {
+        AddsToPrompt::Acp => {
+            set(
+                meta,
+                &["claudeCode", "options", "env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+                json!("1"),
+            );
+            fields.insert(
+                "systemPrompt".into(),
+                json!({"mode": "append", "content": [{"type": "text", "text": text}]}),
+            );
+        }
+        AddsToPrompt::Antigravity => set(meta, &["antigravity", "systemPrompt", "append"], json!(text)),
+    }
+}
+
+/// Puts `value` at `path` in `v`, an object, making the objects on the way and keeping what they hold; what is
+/// on the way and not an object is replaced by one.
+fn set(v: &mut Value, path: &[&str], value: Value) {
+    let Some((last, before)) = path.split_last() else {
+        return;
+    };
+    let mut at = v;
+    for key in before {
+        let Some(fields) = at.as_object_mut() else {
+            return;
+        };
+        let next = fields.entry(*key).or_insert_with(|| json!({}));
+        if !next.is_object() {
+            *next = json!({});
+        }
+        at = next;
+    }
+    if let Some(fields) = at.as_object_mut() {
+        fields.insert((*last).to_string(), value);
     }
 }
 
@@ -86,13 +132,24 @@ mod tests {
         assert_eq!(wants("session/prompt", &open), None);
         let own = json!({"cwd": "/p", "systemPrompt": {"mode": "override", "content": []}});
         assert_eq!(wants("session/new", &own), None);
-        let mut params = open.clone();
-        add(&mut params, "# Memory".into());
+        let mut params = json!({"cwd": "/p", "_meta": {"claudeCode": {"options": {"model": "m"}}}});
+        add(&mut params, "# Memory".into(), AddsToPrompt::Acp);
         assert_eq!(
             params["systemPrompt"],
             json!({"mode": "append", "content": [{"type": "text", "text": "# Memory"}]})
         );
+        assert_eq!(
+            params["_meta"]["claudeCode"]["options"],
+            json!({"model": "m", "env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}})
+        );
         assert_eq!(params["cwd"], "/p");
+        let mut params = open.clone();
+        add(&mut params, "# Memory".into(), AddsToPrompt::Antigravity);
+        assert_eq!(
+            params["_meta"],
+            json!({"antigravity": {"systemPrompt": {"append": "# Memory"}}})
+        );
+        assert!(params.get("systemPrompt").is_none());
     }
 
     #[cfg(unix)]
