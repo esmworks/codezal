@@ -155,6 +155,8 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
             Some(words::thinking_about()),
             control(p, "thinking", st.thinking.as_ref(), st.loading),
         ),
+        super::picked::default_mode(s, p),
+        super::picked::advisor(s, p),
     ];
     let mut out = vec![section(p, "defaults", words::defaults(), rows)];
     let empty = st.model.as_ref().is_some_and(|m| m.options.is_empty());
@@ -168,6 +170,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
                 .color(p.danger),
         );
     }
+    out.extend(super::picked::error(s, p));
     out
 }
 

@@ -44,7 +44,8 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 
 Codezal starts in `full-access` mode: it runs commands and edits files without asking, as the account that started
 it, and with no sandbox. That suits a project under version control on your own machine. For anything else, set
-`"defaultMode": "ask"` in `~/.codezal/config.json` (or press Shift+Tab, or type `/mode ask`, in the TUI), or run it
+`"defaultMode": "ask"` in `~/.codezal/config.json` (or pick it under Settings › Model in the desktop app, or press
+Shift+Tab, or type `/mode ask`, in the TUI), or run it
 in a container or a virtual machine. On macOS, the `sandbox` mode runs commands without asking inside the system's
 sandbox, which lets them write only in the project. In every mode it asks each time before a recursive or forced `rm` reaches
 outside the project, before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`),
@@ -200,7 +201,8 @@ A provider may have several keys, from several accounts: requests go with the fi
 hour after a spent quota, while the next key takes over at once; the first is used again as soon as it works. Keys
 are kept in `auth.json` as `spares` beside the first key, and an ACP client adds or removes one with `"spare"` in
 `_codezal/providers/login` (`true`) and `_codezal/providers/logout` (its place in the list); the provider list shows
-each spare by its last four characters only. An `apiKeyCommand` that prints several lines gives several keys.
+each spare by its last four characters only, as the desktop app does under Settings › Connection, where Add spare
+and Remove change them. An `apiKeyCommand` that prints several lines gives several keys.
 
 **Other** in the provider list adds one at an address of your own, OpenAI or Anthropic compatible (a local server,
 a gateway): it asks for its kind of API, its address, a name and its key, which may be left empty for a server that

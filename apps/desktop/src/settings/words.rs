@@ -84,8 +84,8 @@ pub fn keywords(page: super::Page) -> &'static str {
     use super::Page::*;
     match page {
         General => pick(
-            "tema görünüm açık koyu sistem dil başlangıç oturum açılış uyanık uyku bildirim haber",
-            "theme appearance light dark system language startup login awake sleep notification alert",
+            "tema görünüm açık koyu sistem dil başlangıç oturum açılış uyanık uyku bildirim haber başlık sohbet",
+            "theme appearance light dark system language startup login awake sleep notification alert title chat",
         ),
         Shortcuts => pick("kısayol tuş klavye", "shortcut key keyboard hotkey"),
         Personal => pick(
@@ -93,12 +93,12 @@ pub fn keywords(page: super::Page) -> &'static str {
             "instructions agents.md project configuration config greeting suggestion cards home",
         ),
         Model => pick(
-            "model düşünme varsayılan seviye",
-            "model thinking default reasoning level",
+            "model düşünme varsayılan seviye izin kip mod danışman",
+            "model thinking default reasoning level permission mode advisor",
         ),
         Connection => pick(
-            "sağlayıcı anahtar api giriş çıkış anthropic openai openrouter",
-            "provider key api login logout anthropic openai openrouter",
+            "sağlayıcı anahtar yedek api giriş çıkış anthropic openai openrouter web arama searxng",
+            "provider key spare api login logout anthropic openai openrouter web search searxng",
         ),
         Services => pick(
             "servis mcp sunucu bağlayıcı araç",

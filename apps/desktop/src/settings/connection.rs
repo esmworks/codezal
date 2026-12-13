@@ -391,6 +391,8 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         out.push(section(p, "providers", words::providers(), rows));
     }
     out.push(super::add_provider::view(s, p));
+    out.push(super::picked::search(s, p));
+    out.extend(super::picked::error(s, p));
     if let Some(n) = &st.notice {
         out.push(note(p, n.clone()));
     }

@@ -173,5 +173,15 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
             .on_press_tx(pick_language),
         ),
     ];
-    vec![section(p, "app", words::app(), rows)]
+    let mut out = vec![
+        section(p, "app", words::app(), rows),
+        section(
+            p,
+            "chats",
+            super::picked::words::chats(),
+            vec![super::picked::auto_title(s, p)],
+        ),
+    ];
+    out.extend(super::picked::error(s, p));
+    out
 }

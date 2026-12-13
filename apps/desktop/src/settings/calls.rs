@@ -75,6 +75,13 @@ pub enum Call {
     Usage {
         days: u32,
     },
+    /// The settings picked for codezal, each with whether its config file fixes it.
+    Settings,
+    /// Picks one of them; a null value forgets the pick.
+    SettingsSet {
+        key: String,
+        value: Value,
+    },
 }
 
 #[derive(Debug)]
@@ -105,6 +112,8 @@ pub enum Answer {
     /// A skill was turned on or off.
     SkillsChanged(Result<Value, String>),
     Usage(Result<Value, String>),
+    /// The settings picked for codezal as they stand after a read or a pick.
+    Settings(Result<Value, String>),
 }
 
 /// An error reads as what codezal said of it; its code's name says little to the person.
@@ -215,6 +224,14 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
         Call::MemoryRemove { params } => {
             Answer::MemoryChanged(result(client.request(method::MEMORY_REMOVE, params).await))
         }
+        Call::Settings => {
+            Answer::Settings(result(client.request(method::SETTINGS, json!({})).await))
+        }
+        Call::SettingsSet { key, value } => Answer::Settings(result(
+            client
+                .request(method::SETTINGS_SET, json!({ "key": key, "value": value }))
+                .await,
+        )),
     }
 }
 

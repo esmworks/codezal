@@ -14,6 +14,7 @@ mod logos;
 mod memory;
 pub mod model;
 mod personal;
+mod picked;
 pub mod prefs;
 mod services;
 mod shortcuts;
@@ -199,6 +200,7 @@ pub struct Settings {
     pub memory: memory::State,
     pub skills: skills::State,
     pub usage: usage::State,
+    pub picked: picked::State,
 }
 
 impl Settings {
@@ -222,6 +224,7 @@ impl Settings {
             memory: memory::State::default(),
             skills: skills::State::default(),
             usage: usage::State::default(),
+            picked: picked::State::default(),
         }
     }
 
@@ -280,6 +283,10 @@ pub fn show(s: &mut Host, page: Page, tx: &mut Tx) {
         personal::leave(s);
     }
     s.settings.page = page;
+    // The settings picked for codezal have rows on these pages.
+    if matches!(page, Page::General | Page::Model | Page::Connection) {
+        picked::enter(s);
+    }
     match page {
         Page::Personal => personal::enter(s),
         Page::Model => model::enter(s),
@@ -367,6 +374,7 @@ pub fn take(s: &mut Host, answer: Answer) {
         Answer::SkillsListed(r) => skills::listed(s, r),
         Answer::SkillsChanged(r) => skills::changed(s, r),
         Answer::Usage(r) => usage::taken(s, r),
+        Answer::Settings(r) => picked::taken(s, r),
     }
 }
 
