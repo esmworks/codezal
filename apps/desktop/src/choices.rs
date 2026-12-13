@@ -383,6 +383,15 @@ pub fn set(s: &mut Host, session: &str, config: &str, value: &str, previous: &st
 }
 
 /// The menu of one of the session's choices, under its button.
+/// Opens the list of the composer's choice `config` ("model", "mode" or "thinking"), as its chip does.
+pub fn open(s: &mut Host, config: &'static str, tx: &mut Tx) {
+    if config == "model" {
+        crate::models::toggle(s, tx);
+    } else {
+        pick(s, config, tx);
+    }
+}
+
 fn pick(s: &mut Host, config: &'static str, tx: &mut Tx) {
     let Some((session, choices)) = current(s) else {
         return;
@@ -446,13 +455,7 @@ fn chip(
                 .min_w(0.0),
         )
         .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-            if config == "model" {
-                crate::models::toggle(s, tx);
-            } else {
-                pick(s, config, tx);
-            }
-        })
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| open(s, config, tx))
 }
 
 /// The amber that marks running tools without asking: a caution, not an error.

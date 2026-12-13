@@ -2,6 +2,7 @@
 //! messages and chats.
 
 pub mod add;
+pub mod commands;
 pub mod drafts;
 pub mod history;
 pub mod paste;
@@ -20,7 +21,8 @@ pub struct State {
 /// A key in the composer, before the field takes it: the suggestion list's first, while it shows, then the sent
 /// messages', then Escape (or Ctrl+G) stopping a running turn.
 pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::suggest::key(s, ev, tx)
+    commands::key(s, ev, tx)
+        || crate::suggest::key(s, ev, tx)
         || history::key(s, ev, tx)
         || stop(s, ev, tx)
         || queue(s, ev, tx)

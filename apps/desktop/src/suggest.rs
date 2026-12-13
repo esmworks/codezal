@@ -1,6 +1,6 @@
-//! The composer's suggestions, as the terminal UI offers them: `/` at the start of a message lists the commands
-//! the chat's agent announced (`available_commands_update`, Codezal's `/init`, `/review` and its skills, or another
-//! agent's own), and an `@` word lists the folder's files. Choosing one puts it in the message: the command's name,
+//! The composer's suggestions, as the terminal UI offers them: `/` at the start of a message lists the window's own
+//! commands (see [`crate::compose::commands`]), then those the chat's agent announced (`available_commands_update`,
+//! Codezal's `/init`, `/review` and its skills, or another agent's own), and an `@` word lists the folder's files. Choosing one puts it in the message: the command's name,
 //! or the file's path, which the model reads with its own tools when it needs it.
 
 use std::collections::HashMap;
@@ -88,15 +88,21 @@ pub fn items(s: &Host) -> Vec<Item> {
     {
         return Vec::new();
     }
-    let commands = session(s)
-        .and_then(|id| s.suggest.commands.get(id))
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    // The window's own commands first; an agent's of the same name gives way to them.
+    let mut commands = crate::compose::commands::listed();
+    commands.extend(
+        session(s)
+            .and_then(|id| s.suggest.commands.get(id))
+            .into_iter()
+            .flatten()
+            .filter(|c| !crate::compose::commands::is_local(&c.name))
+            .cloned(),
+    );
     let files = match &s.suggest.files {
         Some((cwd, files)) if *cwd == s.cwd => files.as_slice(),
         _ => &[],
     };
-    offered(&edit.text, edit.focus, commands, files)
+    offered(&edit.text, edit.focus, &commands, files)
 }
 
 /// What `text` with the caret at `cursor` is offered from `commands` and `files`.
@@ -288,7 +294,7 @@ pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return false;
             }
             let item = item.clone();
-            choose(s, &item);
+            choose(s, &item, tx);
         }
         Key::Escape => s.suggest.closed = Some(s.edit.text.clone()),
         _ => return false,
@@ -302,7 +308,24 @@ fn typed_out(text: &str, item: &Item) -> bool {
     text.get(item.start..item.end) == Some(item.insert.trim_end())
 }
 
-fn choose(s: &mut Host, item: &Item) {
+fn choose(s: &mut Host, item: &Item, tx: &mut Tx) {
+    // One of the window's own commands acts at once, in place of the word that named it.
+    if let Some(name) = item.label.strip_prefix('/')
+        && item.start == 0
+        && crate::compose::commands::is_local(name)
+    {
+        let text = &s.edit.text;
+        let rest = text
+            .get(item.end.min(text.len())..)
+            .unwrap_or("")
+            .trim_start()
+            .to_owned();
+        s.edit.replace_text(rest);
+        s.edit.set_caret(0);
+        s.suggest.at = 0;
+        crate::compose::commands::run(s, name, tx);
+        return;
+    }
     let text = &s.edit.text;
     let (start, end) = (item.start.min(text.len()), item.end.min(text.len()));
     let new = format!("{}{}{}", &text[..start], item.insert, &text[end..]);
@@ -367,7 +390,7 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
                         .min_w(0.0),
                 )
                 .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-                    choose(s, &item_c);
+                    choose(s, &item_c, tx);
                     tx.instant();
                 })
         });
@@ -443,7 +466,7 @@ mod tests {
         s.edit.set_caret(4);
         s.edit.focused = true;
         let list = items(&s);
-        choose(&mut s, &list[0]);
+        choose(&mut s, &list[0], &mut Tx::default());
         assert_eq!(s.edit.text, "/init ");
     }
 
