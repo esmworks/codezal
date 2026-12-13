@@ -798,7 +798,7 @@ impl Session {
         // unattended run (`codezal exec`), whose process often ends with the turn and would cut the call off after
         // paying for it.
         if let (Some(derived), Ok(r)) = (derived, &result) {
-            if eng.config.auto_title
+            if eng.auto_title()
                 && self.parent.is_none()
                 && !derived.starts_with("/skill:")
                 && matches!(r.stop_reason, StopReason::EndTurn)
@@ -893,8 +893,8 @@ impl Session {
                     &registry,
                     provider.as_ref(),
                     eng.config.web_search,
-                    eng.config.search_engine.as_ref(),
-                    eng.config.advisor_model.is_some(),
+                    eng.search_engine().as_ref(),
+                    eng.advisor_model().is_some(),
                 ),
                 eng.context_window(model_override.as_deref()),
             );

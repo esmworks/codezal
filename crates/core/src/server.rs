@@ -44,6 +44,7 @@ use crate::{Asking, Client, Engine, Session};
 mod listing;
 mod memory;
 mod review;
+mod settings;
 mod setup;
 mod side;
 mod skills;
@@ -400,13 +401,7 @@ async fn handle(
                 .store
                 .create(&id, &cwd, None, None)
                 .map_err(|e| RpcError::internal(format!("{e:#}")))?;
-            let mut s = Session::new(
-                id.clone(),
-                cwd,
-                vec![],
-                None,
-                engine.config.default_mode.clone(),
-            );
+            let mut s = Session::new(id.clone(), cwd, vec![], None, engine.default_mode());
             s.instructions = instructions;
             s.direct_tools = direct_tools;
             let project_problems = apply_project(engine, &mut s);
@@ -604,6 +599,8 @@ async fn handle(
         method::MEMORY_REMOVE => memory::remove(engine, params),
         method::SKILLS_LIST => skills::list(engine, params),
         method::SKILLS_SET => skills::set(engine, peer, params),
+        method::SETTINGS => settings::get(engine),
+        method::SETTINGS_SET => settings::set(engine, params),
         method::USAGE => {
             let days = params
                 .get("days")
@@ -862,13 +859,7 @@ async fn open_session(
             }],
         );
     }
-    let mut s = Session::new(
-        data.id,
-        cwd,
-        items,
-        data.title,
-        engine.config.default_mode.clone(),
-    );
+    let mut s = Session::new(data.id, cwd, items, data.title, engine.default_mode());
     s.parent = parent;
     s.agent = agent;
     s.instructions = instructions;

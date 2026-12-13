@@ -70,6 +70,14 @@ pub mod method {
     pub const SKILLS_LIST: &str = "_codezal/skills/list";
     /// Turns a skill on or off by name: `{name, enabled}`; it is then left out of the prompt and the commands.
     pub const SKILLS_SET: &str = "_codezal/skills/set";
+    /// The settings a client may pick for Codezal, kept beside the config file rather than in it: `{autoTitle,
+    /// advisorModel, searxngUrl, defaultMode}`, each `{value, fixed}`, `fixed` when the config file names it, which
+    /// wins. `searxngUrl` adds `engine` (the config file's engine, `searxng` or `brave`, when fixed) and
+    /// `defaultMode` adds `modes`, the ones this system offers.
+    pub const SETTINGS: &str = "_codezal/settings";
+    /// Picks one of them: `{key, value}`, `value` null to forget the pick. Gives what `SETTINGS` gives. A new value
+    /// holds for sessions opened after it and, for the advisor and the search engine, for the next turn.
+    pub const SETTINGS_SET: &str = "_codezal/settings/set";
     /// Every model call summed, from the usage ledger: `{days?}` (30 when left out) gives `{today, month,
     /// monthStart, days, models}`, in the machine's local days. A sum is `{calls, input, output, cacheRead,
     /// cacheWrite, usd, unpriced}`; `usd` leaves out the `unpriced` calls of models without a known price.

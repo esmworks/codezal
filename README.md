@@ -780,7 +780,11 @@ the one taken from its first message, and says so in a `session_info_update`. A 
 first message's first line at once; after the model's first answer, the session's model writes a title of a few
 words from that message and the answer, sent in another `session_info_update` unless the session was renamed
 meanwhile. That is one more small model call per session; `"autoTitle": false` in the config leaves the first
-line, and an unattended client (`codezal exec`) never asks for it. `_codezal/session/goal` (`{sessionId, action}`, action
+line, and an unattended client (`codezal exec`) never asks for it. `_codezal/settings` gives four settings a client may
+pick (`autoTitle`, `advisorModel`, `searxngUrl` and `defaultMode`), each `{value, fixed}`, and
+`_codezal/settings/set` (`{key, value}`, null to forget) picks one; picks are kept in `~/.codezal/state.json` under
+`settings`, as `config.json` is never rewritten, and the same setting in `config.json` wins (`fixed`). A pick holds
+for sessions opened after it, and for the advisor and the search engine from the next turn. `_codezal/session/goal` (`{sessionId, action}`, action
 `pause`, `resume` or `stop`) changes the goal without a turn; `session_info_update`'s `_meta.codezal.goal`
 (`{text, iter, maxIter, paused}`, or null with `goalEnded`: `done`, `blocked`, `maxIter` or `stopped`) tells each
 change, and the goal again when a session is opened. `_codezal/session/side` (`{sessionId}` → `{sessionId}`) starts a side chat: a

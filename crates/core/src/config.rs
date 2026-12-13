@@ -20,8 +20,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod key_command;
+pub(crate) mod picked;
 mod sandbox;
 mod search_engine;
+pub use picked::InFile;
 pub use sandbox::SandboxSettings;
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,8 @@ pub struct Config {
     /// off, the title is the first message's first line. `CODEZAL_AUTO_TITLE=0` turns it off too, for tests whose
     /// scripted provider counts the calls a turn makes.
     pub auto_title: bool,
+    /// Which of the settings a client may pick ([`picked`]) this file names; those stay as it says.
+    pub in_file: InFile,
     /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
     /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.
     pub tool_search: Option<bool>,
@@ -266,6 +270,15 @@ pub fn save_last_agent(home: &Path, name: Option<&str>) -> std::io::Result<()> {
 
 /// Sets `key` in `state.json` to `value`, or takes it out, keeping the rest of the file.
 fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()> {
+    save_state_value(home, key, value.map(|v| Value::String(v.into())))
+}
+
+/// [`save_state`] for any JSON value.
+pub(crate) fn save_state_value(
+    home: &Path,
+    key: &str,
+    value: Option<Value>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;
     let path = home.join("state.json");
     let mut state = std::fs::read_to_string(&path)
@@ -275,7 +288,7 @@ fn save_state(home: &Path, key: &str, value: Option<&str>) -> std::io::Result<()
         .unwrap_or_else(|| serde_json::json!({}));
     match (value, state.as_object_mut()) {
         (Some(v), Some(map)) => {
-            map.insert(key.to_string(), Value::String(v.into()));
+            map.insert(key.to_string(), v);
         }
         (None, Some(map)) => {
             map.remove(key);
@@ -866,6 +879,13 @@ impl Config {
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
             max_output_tokens,
         };
+        let in_file = InFile {
+            auto_title: file.auto_title.is_some()
+                || env("CODEZAL_AUTO_TITLE").as_deref() == Some("0"),
+            advisor_model: file.advisor_model.is_some(),
+            search_engine: file.search_engine.is_some(),
+            default_mode: file.default_mode.is_some(),
+        };
         let sandbox = sandbox::read(file.sandbox.take(), &mut config_problems);
         let search_engine =
             search_engine::read(file.search_engine.take(), env, &mut config_problems);
@@ -924,6 +944,7 @@ impl Config {
                 .filter(|m| !m.is_empty()),
             auto_title: file.auto_title.unwrap_or(true)
                 && env("CODEZAL_AUTO_TITLE").as_deref() != Some("0"),
+            in_file,
             tool_search: file.tool_search,
             keep_cache_warm: file.keep_cache_warm.unwrap_or(0),
             keep_warm_every: env("CODEZAL_KEEP_WARM_EVERY")

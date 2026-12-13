@@ -66,7 +66,7 @@ pub(super) async fn promote(
         .append(&p.session_id, &[Record::Side { of: None }])
         .map_err(|e| RpcError::internal(format!("{e:#}")))?;
     if let Some(s) = engine.session(&p.session_id) {
-        let mode = engine.config.default_mode.clone();
+        let mode = engine.default_mode();
         s.state.lock().await.mode = mode.clone();
         client.notify(SessionNotification {
             session_id: s.id.clone(),

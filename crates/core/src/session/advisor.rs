@@ -105,7 +105,8 @@ impl Session {
         client: &Arc<dyn Client>,
         cancel: &CancellationToken,
     ) -> ToolOutput {
-        let Some(named) = eng.config.advisor_model.as_deref() else {
+        let named = eng.advisor_model();
+        let Some(named) = named.as_deref() else {
             return ToolOutput::error("no advisor model is set (`advisorModel` in the config)");
         };
         let (provider, model) = match eng.resolve(Some(named)) {

@@ -477,7 +477,7 @@ impl Session {
         // Decided as the request's tool list decided it, so a search goes where the tool was offered for.
         let search = codezal_tools::websearch::route(
             eng.config.web_search,
-            eng.config.search_engine.as_ref(),
+            eng.search_engine().as_ref(),
             model
                 .as_ref()
                 .map_or(codezal_providers::SearchSupport::None, |m| {

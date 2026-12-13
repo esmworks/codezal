@@ -475,8 +475,8 @@ impl Session {
                 &self.registry(),
                 provider,
                 eng.config.web_search,
-                eng.config.search_engine.as_ref(),
-                eng.config.advisor_model.is_some(),
+                eng.search_engine().as_ref(),
+                eng.advisor_model().is_some(),
             ),
             window,
         );
