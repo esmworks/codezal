@@ -35,11 +35,20 @@ fn waited_on(c: &ToolCall) -> bool {
     c.kind == Some(ToolKind::Execute) && !behind && !child
 }
 
+/// Whether an update shows output of its call's terminal: the command it names runs.
+fn shows_output(meta: Option<&Value>) -> bool {
+    meta.is_some_and(|m| {
+        m.get("terminal_output").is_some() || m.get("terminal_output_delta").is_some()
+    })
+}
+
 #[derive(Default)]
 pub struct Work {
-    /// The commands the turn waits on, in every chat, by their call: when each was first heard of, and when it
-    /// began to run. A chat left while one runs and opened again keeps its time.
-    since: HashMap<String, (Instant, Option<Instant>)>,
+    /// The commands the turn waits on, in every chat, by their call: when each began to run, once it has. A call
+    /// is told of while the model still writes it and while it waits for leave; neither is the command running,
+    /// and counting them would name a command that runs a moment. A chat left while one runs and opened again
+    /// keeps its time.
+    since: HashMap<String, Option<Instant>>,
     /// The clock when the times were last drawn.
     beat: f64,
 }
@@ -49,23 +58,20 @@ impl Work {
     pub fn note(&mut self, update: &SessionUpdate) {
         match update {
             SessionUpdate::ToolCall(c) if waited_on(c) => {
-                // An agent may tell of a call again as its input completes: its time runs from the first.
-                let now = Instant::now();
-                let runs = c.status == Some(ToolCallStatus::InProgress);
-                let seen = self
-                    .since
-                    .entry(c.tool_call_id.clone())
-                    .or_insert((now, None));
-                if runs && seen.1.is_none() {
-                    seen.1 = Some(now);
+                // An agent may tell of a call again as its input completes: its time runs from when it first ran.
+                let seen = self.since.entry(c.tool_call_id.clone()).or_insert(None);
+                if c.status == Some(ToolCallStatus::InProgress) && seen.is_none() {
+                    *seen = Some(Instant::now());
                 }
             }
             SessionUpdate::ToolCallUpdate(u) => match u.status {
                 Some(ToolCallStatus::Completed | ToolCallStatus::Failed) => {
                     self.since.remove(&u.tool_call_id);
                 }
-                Some(ToolCallStatus::InProgress) => {
-                    if let Some((_, t @ None)) = self.since.get_mut(&u.tool_call_id) {
+                // Another agent (Claude Code's) leaves a call pending while it runs, until a beat of its progress
+                // says it runs or its terminal shows output.
+                st if st == Some(ToolCallStatus::InProgress) || shows_output(u.meta.as_ref()) => {
+                    if let Some(t @ None) = self.since.get_mut(&u.tool_call_id) {
                         *t = Some(Instant::now());
                     }
                 }
@@ -76,12 +82,10 @@ impl Work {
     }
 
     /// The commands of the open chat's turn that run now, as its transcript has them: the call, the command and
-    /// when it began. Another agent (Claude Code's) may never say a call runs, leaving it pending until it is done:
-    /// its pending commands run from when they were heard of.
+    /// when it began to run. Another agent's (Claude Code's) stays pending in the transcript while it runs.
     fn shells<'a>(
         &'a self,
         t: &'a Transcript,
-        foreign: bool,
     ) -> impl Iterator<Item = (&'a str, &'a str, Instant)> {
         let replies = t.messages.iter().rev().filter_map(|m| match m {
             Message::Assistant(a) => Some(a),
@@ -92,13 +96,12 @@ impl Work {
                 Part::Tool {
                     id, title, status, ..
                 } => {
-                    let (heard, ran) = *self.since.get(id)?;
-                    let since = match status {
-                        ToolStatus::Running => ran,
-                        ToolStatus::Pending if foreign => Some(ran.unwrap_or(heard)),
-                        _ => None,
-                    }?;
-                    Some((id.as_str(), title.as_str(), since))
+                    let since = (*self.since.get(id)?)?;
+                    matches!(status, ToolStatus::Running | ToolStatus::Pending).then_some((
+                        id.as_str(),
+                        title.as_str(),
+                        since,
+                    ))
                 }
                 _ => None,
             })
@@ -128,7 +131,7 @@ fn long(since: Instant) -> bool {
 fn lines(s: &Host) -> Vec<Line> {
     let mut out = Vec::new();
     if s.live {
-        let shells = s.cards.work.shells(&s.fold.transcript, s.foreign());
+        let shells = s.cards.work.shells(&s.fold.transcript);
         for (call, command, since) in shells.filter(|x| long(x.2)) {
             out.push(Line {
                 key: format!("work-shell-{call}"),
@@ -182,12 +185,7 @@ pub fn tick(s: &mut Host, tx: &mut Tx) -> bool {
     if s.panel.open || s.on_home() {
         return false;
     }
-    let runs = (s.live
-        && s.cards
-            .work
-            .shells(&s.fold.transcript, s.foreign())
-            .next()
-            .is_some())
+    let runs = (s.live && s.cards.work.shells(&s.fold.transcript).next().is_some())
         || s.panel.background.jobs.iter().any(|j| j.ended.is_none());
     if !runs {
         return false;
@@ -304,7 +302,7 @@ mod tests {
     fn running(w: &Work) -> Vec<&str> {
         w.since
             .iter()
-            .filter(|x| x.1.1.is_some())
+            .filter(|x| x.1.is_some())
             .map(|x| x.0.as_str())
             .collect()
     }
@@ -349,14 +347,14 @@ mod tests {
             w.note(&u);
         }
         let shells: Vec<_> = w
-            .shells(&fold.transcript, false)
+            .shells(&fold.transcript)
             .map(|(id, cmd, _)| (id, cmd))
             .collect();
         assert_eq!(shells, [("a", "cargo test")]);
         let done = status("a", ToolCallStatus::Completed);
         fold.apply(&done, 2);
         w.note(&done);
-        assert_eq!(w.shells(&fold.transcript, false).count(), 0);
+        assert_eq!(w.shells(&fold.transcript).count(), 0);
     }
 
     #[test]
@@ -373,25 +371,26 @@ mod tests {
         }
         assert!(lines(&s).is_empty(), "most commands end within a moment");
         let before = Instant::now() - std::time::Duration::from_secs_f64(LONG + 1.0);
-        s.cards
-            .work
-            .since
-            .insert("a".into(), (before, Some(before)));
+        s.cards.work.since.insert("a".into(), Some(before));
         assert_eq!(lines(&s).len(), 1);
     }
 
     #[test]
-    fn a_call_told_of_again_keeps_its_first_time() {
+    fn a_call_told_of_again_keeps_the_time_it_began_to_run() {
         let mut w = Work::default();
         w.note(&call("a", json!({}), None));
-        let first = w.since["a"].0;
+        w.note(&status("a", ToolCallStatus::InProgress));
+        let first = w.since["a"];
         std::thread::sleep(std::time::Duration::from_millis(5));
         w.note(&call("a", json!({"command": "cargo test"}), None));
-        assert_eq!(w.since["a"].0, first);
+        w.note(&status("a", ToolCallStatus::InProgress));
+        assert_eq!(w.since["a"], first);
     }
 
+    /// Claude Code's adapter tells of a call as the model begins to write it and leaves it pending until it is
+    /// done; that it runs comes as a beat of its progress or as output of its terminal.
     #[test]
-    fn another_agents_command_runs_while_it_is_pending() {
+    fn another_agents_command_runs_from_its_first_beat_or_output() {
         let mut fold = crate::fold::Fold::new("s");
         fold.user("run the tests", 0);
         let mut w = Work::default();
@@ -399,10 +398,22 @@ mod tests {
         fold.apply(&u, 1);
         w.note(&u);
         assert_eq!(
-            w.shells(&fold.transcript, false).count(),
+            w.shells(&fold.transcript).count(),
             0,
-            "Codezal's waits for leave"
+            "a call being written or waiting for leave does not run"
         );
-        assert_eq!(w.shells(&fold.transcript, true).count(), 1);
+        let output = SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: "a".into(),
+            meta: Some(json!({"terminal_output": {"terminal_id": "a", "data": "Compiling"}})),
+            ..Default::default()
+        });
+        fold.apply(&output, 2);
+        w.note(&output);
+        assert_eq!(w.shells(&fold.transcript).count(), 1);
+
+        let mut w = Work::default();
+        w.note(&u);
+        w.note(&status("a", ToolCallStatus::InProgress));
+        assert_eq!(running(&w), ["a"]);
     }
 }
