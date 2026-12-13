@@ -54,6 +54,8 @@ pub enum Step {
 pub enum Open {
     Job(String),
     Sub(String),
+    /// A command the turn waits on, by its call (see [`super::shell`]).
+    Shell(String),
 }
 
 #[derive(Default)]
@@ -524,7 +526,7 @@ fn card(p: &Pal, item: &Item<'_>, stops: bool) -> El {
         Item::Job(j) => (
             format!("job-{}", j.id),
             &icons::TERMINAL,
-            j.command.clone(),
+            super::shell::first_line(&j.command),
             job_detail(j),
             j.ended.is_none(),
             j.ended.as_deref().is_some_and(failed),
@@ -700,7 +702,7 @@ fn list(s: &Host, p: &Pal) -> El {
         .child(body)
 }
 
-fn detail_head(p: &Pal, title: String, mono: bool, stop: Option<El>) -> El {
+pub(super) fn detail_head(p: &Pal, title: String, mono: bool, stop: Option<El>) -> El {
     let title_style = if mono {
         style(12.0, 500.0).mono()
     } else {
@@ -767,7 +769,7 @@ fn job_view(s: &Host, p: &Pal, j: &Job) -> El {
         .h_full()
         .child(detail_head(
             p,
-            j.command.clone(),
+            super::shell::first_line(&j.command),
             true,
             (!b.foreign && j.ended.is_none()).then(|| stop_job(p, &j.id)),
         ))
@@ -874,6 +876,11 @@ pub fn view(s: &Host, p: &Pal) -> El {
         Some(Open::Sub(call)) => {
             if let Some(sub) = b.subs.iter().find(|x| &x.call == call) {
                 return sub_view(s, p, sub);
+            }
+        }
+        Some(Open::Shell(call)) => {
+            if let Some(v) = super::shell::view(s, p, call) {
+                return v;
             }
         }
         None => {}

@@ -49,10 +49,16 @@ impl Work {
     pub fn note(&mut self, update: &SessionUpdate) {
         match update {
             SessionUpdate::ToolCall(c) if waited_on(c) => {
+                // An agent may tell of a call again as its input completes: its time runs from the first.
                 let now = Instant::now();
                 let runs = c.status == Some(ToolCallStatus::InProgress);
-                self.since
-                    .insert(c.tool_call_id.clone(), (now, runs.then_some(now)));
+                let seen = self
+                    .since
+                    .entry(c.tool_call_id.clone())
+                    .or_insert((now, None));
+                if runs && seen.1.is_none() {
+                    seen.1 = Some(now);
+                }
             }
             SessionUpdate::ToolCallUpdate(u) => match u.status {
                 Some(ToolCallStatus::Completed | ToolCallStatus::Failed) => {
@@ -117,10 +123,10 @@ fn lines(s: &Host) -> Vec<Line> {
             out.push(Line {
                 key: format!("work-shell-{call}"),
                 glyph: &icons::TERMINAL,
-                said: command.to_owned(),
+                said: crate::panel::shell::first_line(command),
                 mono: true,
                 meta: words::duration(since.elapsed().as_secs_f64()),
-                open: None,
+                open: Some(Open::Shell(call.to_owned())),
             });
         }
     }
@@ -131,7 +137,7 @@ fn lines(s: &Host) -> Vec<Line> {
         out.push(Line {
             key: format!("work-job-{}", j.id),
             glyph: &icons::TERMINAL,
-            said: j.command.clone(),
+            said: crate::panel::shell::first_line(&j.command),
             mono: true,
             meta: words::duration(j.seconds + since_listed),
             open: Some(Open::Job(j.id.clone())),
@@ -341,6 +347,16 @@ mod tests {
         fold.apply(&done, 2);
         w.note(&done);
         assert_eq!(w.shells(&fold.transcript, false).count(), 0);
+    }
+
+    #[test]
+    fn a_call_told_of_again_keeps_its_first_time() {
+        let mut w = Work::default();
+        w.note(&call("a", json!({}), None));
+        let first = w.since["a"].0;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.note(&call("a", json!({"command": "cargo test"}), None));
+        assert_eq!(w.since["a"].0, first);
     }
 
     #[test]

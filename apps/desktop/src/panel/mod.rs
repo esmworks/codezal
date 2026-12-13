@@ -7,6 +7,7 @@ pub mod browser;
 pub mod changes;
 pub mod files;
 mod git;
+pub mod shell;
 pub mod terminal;
 pub mod work;
 
