@@ -256,6 +256,15 @@ impl Session {
             return Compacted::NotNeeded;
         }
         let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref(), window));
+        // Clearing old tool output first, when it frees enough, spares a summary and its model call.
+        if why == Why::Full {
+            if let Some(done) = self
+                .clear_old_output(eng, client, &items, overhead, window)
+                .await
+            {
+                return done;
+            }
+        }
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens) as usize;
         let Some((split, summarised, kept)) = crate::compact::split_point(&items, keep)
             .and_then(|split| {
@@ -395,6 +404,62 @@ impl Session {
             );
         }
         Compacted::Done { before, after }
+    }
+
+    /// Clears the output of older tool calls ([`crate::old_output`]) when that leaves room for as much growth as a
+    /// compaction keeps; `None`, with nothing changed, when it does not, and a summary is needed after all.
+    async fn clear_old_output(
+        &self,
+        eng: &Engine,
+        client: &Arc<dyn Client>,
+        items: &[Item],
+        overhead: usize,
+        window: u64,
+    ) -> Option<Compacted> {
+        let cleared = crate::old_output::clear(items)?;
+        let size =
+            |items: &[Item]| overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
+        let (before, after) = (size(items), size(&cleared));
+        let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens);
+        if after as u64 + keep > eng.config.compaction.threshold(window) {
+            return None;
+        }
+        if let Err(e) = eng.store.rewrite(&self.id, &cleared) {
+            tracing::error!(
+                "session {}: cannot write the cleared output: {e:#}",
+                self.id
+            );
+            return None;
+        }
+        let mut st = self.state.lock().await;
+        let start = items.len().min(st.items.len());
+        let extra: Vec<Item> = st.items.drain(start..).collect();
+        st.items = cleared;
+        st.items.extend(extra);
+        st.context_tokens = 0;
+        st.context_len = 0;
+        st.compacted = true;
+        st.compacted_to = after as u64;
+        drop(st);
+        self.notify(
+            client,
+            SessionUpdate::UsageUpdate {
+                used: after as u64,
+                size: window,
+                cost: self.cost().await,
+                meta: None,
+            },
+        );
+        self.notify(
+            client,
+            SessionUpdate::AgentThoughtChunk {
+                content: ContentBlock::text(format!(
+                    "[Output of earlier tool calls cleared to free context: about {before} → {after} tokens]"
+                )),
+                message_id: None,
+            },
+        );
+        Some(Compacted::Done { before, after })
     }
 
     /// About how many tokens a request carries besides the history: the system prompt and the tool definitions it

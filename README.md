@@ -419,8 +419,10 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
 - **Compaction.** When the context passes the model's context window (see Context windows above) minus a reserve, or
   the provider refuses a request as too long, the older part of the conversation is replaced by notes and about the
   newest 20k tokens are kept as they are. The context is what the last call measured plus an estimate of the tool
-  output added since. The reserve is 15% of the window or a full answer plus 4096 tokens, whichever is larger. The
-  summariser gets the old part as a transcript and updates the notes of an earlier compaction rather than summarising
+  output added since. The reserve is 15% of the window or a full answer plus 4096 tokens, whichever is larger.
+  Before a summary, the output of older tool calls is cleared, each replaced by a line naming the call, which the
+  model can run again; when that leaves room enough, no summary is made and no model call is paid for. The latest
+  five results, errors and results with pictures or documents stay whole. The summariser gets the old part as a transcript and updates the notes of an earlier compaction rather than summarising
   them again; a request still being worked on is kept word for word, and the files read and changed with `read`,
   `write` and `edit` are listed after the notes, carried from one compaction to the next. `/compact` compacts at once;
   words after it tell the summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the
