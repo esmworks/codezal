@@ -293,8 +293,15 @@ impl Session {
         }
     }
 
-    /// The system prompt for this session's next model call; `wakes` when the client starts a turn for news.
-    pub(crate) fn system_prompt(&self, eng: &Engine, planning: bool, wakes: bool) -> String {
+    /// The system prompt for this session's next model call; `wakes` when the client starts a turn for news,
+    /// `pictures` when it shows pictures in replies.
+    pub(crate) fn system_prompt(
+        &self,
+        eng: &Engine,
+        planning: bool,
+        wakes: bool,
+        pictures: bool,
+    ) -> String {
         let mut base = crate::prompt::system_prompt(&self.cwd, eng.home());
         if eng.config.memory {
             base.push_str(&crate::memory::prompt_section(eng.home(), &self.cwd));
@@ -307,6 +314,11 @@ impl Session {
         if wakes && self.parent.is_none() {
             p.push_str("\n\n");
             p.push_str(crate::prompt::WAITING);
+        }
+        // A subagent's answer goes to the model that called it, not to the person.
+        if pictures && self.parent.is_none() {
+            p.push_str("\n\n");
+            p.push_str(crate::prompt::PICTURES);
         }
         if planning {
             p.push_str("\n\n");
@@ -908,7 +920,7 @@ impl Session {
             );
             let req = ModelRequest {
                 model: model.clone(),
-                system: self.system_prompt(eng, planning, client.wakes()),
+                system: self.system_prompt(eng, planning, client.wakes(), client.shows_pictures()),
                 items,
                 tools,
                 max_tokens: eng.config.max_output_tokens,
@@ -1379,13 +1391,37 @@ mod tests {
             MODE_ASK.into(),
         );
         let told = |s: &Session, wakes| {
-            s.system_prompt(&eng, false, wakes)
+            s.system_prompt(&eng, false, wakes, false)
                 .contains(crate::prompt::WAITING)
         };
         assert!(told(&s, true));
         assert!(!told(&s, false), "nothing would wake it");
         s.parent = Some("p".into());
         assert!(!told(&s, true), "a subagent's turn is its parent's call");
+    }
+
+    #[test]
+    fn only_a_session_its_client_shows_pictures_to_is_told_to_show_them() {
+        let home = tempfile::tempdir().unwrap();
+        let eng = Engine::new(crate::Config::for_tests(home.path()), None).unwrap();
+        let mut s = Session::new(
+            "s".into(),
+            PathBuf::from("/tmp"),
+            vec![],
+            None,
+            MODE_ASK.into(),
+        );
+        let told = |s: &Session, pictures| {
+            s.system_prompt(&eng, false, false, pictures)
+                .contains(crate::prompt::PICTURES)
+        };
+        assert!(told(&s, true));
+        assert!(!told(&s, false), "a terminal shows none");
+        s.parent = Some("p".into());
+        assert!(
+            !told(&s, true),
+            "a subagent answers the model that called it"
+        );
     }
 
     #[tokio::test]

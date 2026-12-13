@@ -620,6 +620,7 @@ impl Fold {
             title: t,
             input,
             metadata,
+            files,
             ..
         }) = self.find_call(&u.tool_call_id)
         else {
@@ -637,8 +638,25 @@ impl Fold {
         }
         let mut output = String::new();
         let mut changes = Vec::new();
+        let mut pictures = Vec::new();
         for c in u.content.iter().flatten() {
             match c {
+                // A picture the call read shows under it, named by the file it came from so a press shows the file.
+                ToolCallContent::Content {
+                    content:
+                        ContentBlock::Image {
+                            data, mime_type, ..
+                        },
+                } => {
+                    if let Some(mut a) =
+                        crate::attach::replayed(data, mime_type, pictures.len() + 1)
+                    {
+                        if let Some(path) = input["filePath"].as_str().filter(|p| !p.is_empty()) {
+                            a.name = path.to_owned();
+                        }
+                        pictures.push(a);
+                    }
+                }
                 ToolCallContent::Content { content } => output.push_str(&block_text(content)),
                 // The whole file before and after: the diff view draws it better than the replacements alone.
                 ToolCallContent::Diff {
@@ -689,6 +707,10 @@ impl Fold {
         {
             // The output came in an update of its own, before the one that says the command failed.
             set_error(metadata, &before);
+        }
+        // Each update carries the call's whole content, so its pictures stand for those before.
+        if !pictures.is_empty() {
+            *files = pictures;
         }
         if from_terminal {
             self.termed.insert(u.tool_call_id.clone());
@@ -848,6 +870,36 @@ mod tests {
         match &reply(&f, 1).parts[0] {
             Part::Tool { metadata, .. } => assert_eq!(metadata["output"], "Bash was not run."),
             p => panic!("not a call: {p:?}"),
+        }
+    }
+
+    #[test]
+    fn a_picture_a_call_read_shows_under_the_call_by_its_file() {
+        let mut f = Fold::new("s1");
+        f.user("look at the shot", 1);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read","kind":"read","status":"pending","rawInput":{"path":"/tmp/shot.png"}}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Read image file /tmp/shot.png [image/png]"}},{"type":"content","content":{"type":"image","mimeType":"image/png","data":"aGk="}}]}
+            {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}
+        "#,
+        );
+        let a = reply(&f, 1);
+        match &a.parts[0] {
+            Part::Tool {
+                files, metadata, ..
+            } => {
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].name, "/tmp/shot.png");
+                assert_eq!(&files[0].bytes[..], b"hi");
+                // The picture is not named again in the call's output.
+                assert_eq!(
+                    metadata["output"],
+                    "Read image file /tmp/shot.png [image/png]"
+                );
+            }
+            other => panic!("{other:?}"),
         }
     }
 

@@ -468,7 +468,7 @@ impl Session {
     /// About how many tokens a request carries besides the history: the system prompt and the tool definitions it
     /// declares, for a context window of `window`.
     pub(super) fn overhead(&self, eng: &Engine, provider: &dyn Provider, window: u64) -> usize {
-        // Counted with the longest words it may have: plan mode's and those about waiting.
+        // Counted with the longest words it may have: plan mode's, those about waiting and about pictures.
         let tools = self.declared_tools(
             eng,
             offered(
@@ -480,7 +480,7 @@ impl Session {
             ),
             window,
         );
-        crate::compact::overhead_tokens(&self.system_prompt(eng, true, true), &tools)
+        crate::compact::overhead_tokens(&self.system_prompt(eng, true, true, true), &tools)
     }
 
     /// Drops every reasoning block from the history, for when the provider refuses them; returns whether there

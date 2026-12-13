@@ -132,7 +132,7 @@ impl Session {
         };
         // About four characters a token; the instructions take at most a quarter of the room.
         let system = clipped(
-            &self.system_prompt(eng, planning, client.wakes()),
+            &self.system_prompt(eng, planning, client.wakes(), client.shows_pictures()),
             MOST_SYSTEM_CHARS.min(budget),
         );
         let transcript = conversation(

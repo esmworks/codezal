@@ -39,6 +39,14 @@ sleep or poll in a command that holds the turn: start a loop that polls for it w
 say what you are waiting for and end your turn; its end wakes you. When there is nothing to poll, set an alarm \
 with schedule_wakeup instead.";
 
+/// Added to the system prompt when the client shows pictures in replies, so the model can show the person what it
+/// sees instead of describing it.
+pub const PICTURES: &str = "The user's window shows pictures in your replies. When seeing something tells more \
+than words would (a screenshot of a page or an app you changed, a chart or a diagram you rendered), save it as a \
+PNG, JPEG, GIF or WebP file and put it in your reply as Markdown: `![what it shows](/absolute/path/shot.png)`. \
+Save it in a temporary folder ($TMPDIR or /tmp) unless it belongs in the project; only files there or in the \
+working folder are shown, and pictures from the web are not.";
+
 /// Added to the system prompt while the session is in plan mode.
 pub const PLAN_MODE: &str = "Plan mode is on. The user wants a plan before anything is changed: find out what \
 the task needs and propose how to do it, but do not do it. No file can be changed now (write and edit are \

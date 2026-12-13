@@ -175,6 +175,14 @@ impl Client for Peer {
             .is_ok_and(|c| c.pointer("/_meta/codezal/wake").and_then(Value::as_bool) == Some(true))
     }
 
+    fn shows_pictures(&self) -> bool {
+        self.capabilities.lock().is_ok_and(|c| {
+            c.pointer("/_meta/codezal/pictures")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+    }
+
     fn wakeup(&self, session_id: &str) {
         self.send(Message::Notification {
             method: method::SESSION_WAKEUP.into(),

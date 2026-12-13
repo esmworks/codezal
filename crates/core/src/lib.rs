@@ -77,6 +77,10 @@ pub trait Client: Send + Sync {
     fn wakes(&self) -> bool {
         false
     }
+    /// Whether the client shows pictures a reply puts in Markdown (`![…](path)`), so the model is told it may.
+    fn shows_pictures(&self) -> bool {
+        false
+    }
     /// Tells the client that session `session_id`, with no turn running, has news for the model; it answers with
     /// `_codezal/session/wake` when it can take a turn.
     fn wakeup(&self, _session_id: &str) {}
@@ -656,13 +660,13 @@ mod tests {
         // No limit of its own: a turn's, and nothing said about it.
         assert_eq!(session(true, None).step_limit(&plain), 200);
         assert!(!session(true, None)
-            .system_prompt(&plain, false, false)
+            .system_prompt(&plain, false, false, false)
             .contains("at most"));
         // The config's, then the definition's, never past a turn's.
         assert_eq!(session(true, None).step_limit(&capped), 30);
         assert_eq!(session(true, Some(12)).step_limit(&capped), 12);
         assert!(session(true, Some(12))
-            .system_prompt(&capped, false, false)
+            .system_prompt(&capped, false, false, false)
             .contains("at most 12 model calls"));
         // The main session keeps a turn's limit whatever subagents get.
         assert_eq!(session(false, Some(12)).step_limit(&capped), 30);

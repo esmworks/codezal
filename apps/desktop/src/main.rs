@@ -44,6 +44,7 @@ mod prompts;
 mod quote;
 mod rail;
 mod record;
+mod reply_pictures;
 mod review;
 mod search;
 mod settings;
@@ -221,6 +222,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | sidebar::seen(s)
         | find::poll(s, tx)
         | open_in::tick(s)
+        | reply_pictures::tick(s)
         | notify::tick(s, tx)
         | update::tick(s)
         | steer::tick(s, tx)

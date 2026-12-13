@@ -408,7 +408,7 @@ fn log_for(launch: &Launch) -> PathBuf {
 /// How long another agent has to answer `initialize`: it may fetch itself on its first start.
 const FOREIGN_START: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Whether the agent is told that the window reads terminals (see [`AcpClient::initialize_with`]): Claude Code's,
+/// Whether the agent is told that the window reads terminals (see [`codezal_client::Draws`]): Claude Code's,
 /// whose commands then come as terminals that stay open while one runs in the background, as the window was seen to
 /// read them. Another agent may word them otherwise, or never end one, which would keep its chat open for nothing.
 fn reads_terminals(launch: &Launch) -> bool {
@@ -426,13 +426,23 @@ async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<A
         Err(e) => return post.send(Incoming::Gone(format!("{e:#}"))),
     };
     if launch.is_codezal() {
-        if let Err(e) = client.initialize(true).await {
+        let draws = codezal_client::Draws {
+            pictures: true,
+            ..Default::default()
+        };
+        if let Err(e) = client.initialize_with(true, draws).await {
             return post.send(Incoming::Gone(e.message));
         }
     } else {
         let failed = match tokio::time::timeout(
             FOREIGN_START,
-            client.initialize_with(true, reads_terminals(&launch)),
+            client.initialize_with(
+                true,
+                codezal_client::Draws {
+                    terminals: reads_terminals(&launch),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         {

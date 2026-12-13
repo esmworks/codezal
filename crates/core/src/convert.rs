@@ -102,9 +102,56 @@ pub fn clip(text: &str) -> String {
     format!("{}\n[…]", &text[..end])
 }
 
+/// Most bytes of pictures from calls' results a stored history shows again when it is opened. Each picture is also
+/// in the history the model is sent, but a chat that read many screenshots would be slow to open with all of them;
+/// the latest are the ones worth seeing.
+const MOST_REPLAYED_PICTURE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The pictures a call's result carries, for the client to show with the call. A PDF is left out: the result's
+/// text names it, and its bytes would make a stored session slow to open.
+pub fn result_pictures(images: &[Part]) -> impl Iterator<Item = ToolCallContent> + '_ {
+    images
+        .iter()
+        .filter(|p| matches!(p, Part::Image { .. }))
+        .map(|p| ToolCallContent::Content {
+            content: part_to_block(p),
+        })
+}
+
+/// The calls whose pictures a replay shows: the latest, up to [`MOST_REPLAYED_PICTURE_BYTES`].
+fn replayed_pictures(items: &[Item]) -> std::collections::HashSet<&str> {
+    let mut shown = std::collections::HashSet::new();
+    let mut bytes = 0;
+    for item in items.iter().rev() {
+        let Item::ToolResult {
+            call_id, images, ..
+        } = item
+        else {
+            continue;
+        };
+        let size: usize = images
+            .iter()
+            .map(|p| match p {
+                Part::Image { data, .. } => data.len(),
+                _ => 0,
+            })
+            .sum();
+        if size == 0 {
+            continue;
+        }
+        if bytes + size > MOST_REPLAYED_PICTURE_BYTES {
+            break;
+        }
+        bytes += size;
+        shown.insert(call_id.as_str());
+    }
+    shown
+}
+
 /// The updates that show a stored history to a client (`session/load`).
 pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
     let mut out = Vec::new();
+    let pictured = replayed_pictures(items);
     // Calls of the `subagent` tool, whose results name their session.
     let mut subagents = std::collections::HashSet::new();
     for item in items {
@@ -172,7 +219,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 call_id,
                 output,
                 is_error,
-                ..
+                images,
             } => out.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: call_id.clone(),
                 status: Some(if *is_error {
@@ -180,9 +227,21 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                 } else {
                     ToolCallStatus::Completed
                 }),
-                content: Some(vec![ToolCallContent::Content {
-                    content: ContentBlock::text(clip(&codezal_tools::untrusted::unwrap(output))),
-                }]),
+                content: Some(
+                    std::iter::once(ToolCallContent::Content {
+                        content: ContentBlock::text(clip(&codezal_tools::untrusted::unwrap(
+                            output,
+                        ))),
+                    })
+                    .chain(
+                        pictured
+                            .contains(call_id.as_str())
+                            .then(|| result_pictures(images))
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .collect(),
+                ),
                 // Read from the whole output: a long answer is clipped above, and its last line with it.
                 meta: if subagents.contains(call_id.as_str()) {
                     crate::subagent::call_meta(
@@ -262,6 +321,51 @@ mod tests {
         assert!(
             matches!(&u[3], SessionUpdate::ToolCallUpdate(t) if t.status == Some(ToolCallStatus::Completed))
         );
+    }
+
+    #[test]
+    fn a_replay_shows_the_latest_pictures_calls_read_and_no_pdf() {
+        let read = |id: &str, images: Vec<Part>| Item::ToolResult {
+            call_id: id.into(),
+            output: "read".into(),
+            is_error: false,
+            images,
+        };
+        let picture = |bytes: usize| Part::Image {
+            mime_type: "image/png".into(),
+            data: "a".repeat(bytes),
+        };
+        let pdf = Part::Document {
+            mime_type: PDF_MIME.into(),
+            data: "b".into(),
+            name: "a.pdf".into(),
+            pages: 1,
+        };
+        let items = vec![
+            read("old", vec![picture(MOST_REPLAYED_PICTURE_BYTES / 2 + 1)]),
+            read("new", vec![picture(MOST_REPLAYED_PICTURE_BYTES / 2), pdf]),
+        ];
+        let pictures: Vec<usize> = replay(&items, &Registry::builtin())
+            .iter()
+            .map(|u| match u {
+                SessionUpdate::ToolCallUpdate(t) => t
+                    .content
+                    .iter()
+                    .flatten()
+                    .filter(|c| {
+                        matches!(
+                            c,
+                            ToolCallContent::Content {
+                                content: ContentBlock::Image { .. }
+                            }
+                        )
+                    })
+                    .count(),
+                _ => 0,
+            })
+            .collect();
+        // The older picture would pass the limit with the newer one; the PDF is named by the text alone.
+        assert_eq!(pictures, [0, 1]);
     }
 
     #[test]

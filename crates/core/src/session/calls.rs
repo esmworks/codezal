@@ -111,6 +111,8 @@ impl Session {
         content.push(ToolCallContent::Content {
             content: ContentBlock::text(clip(&shown)),
         });
+        // A picture the call read is shown with it, so the person sees what the model was given.
+        content.extend(crate::convert::result_pictures(&out.images));
         self.notify(
             client,
             SessionUpdate::ToolCallUpdate(ToolCallUpdate {

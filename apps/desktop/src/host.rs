@@ -64,6 +64,8 @@ pub struct Host {
     pub find: crate::find::Find,
     /// The apps the chat's folder can open in.
     pub open_in: crate::open_in::State,
+    /// Where the timeline reads the pictures replies show.
+    pub reply_pictures: crate::reply_pictures::State,
     /// The cards saying a chat not shown needs the person.
     pub notify: crate::notify::State,
     /// A newer version of the window, from looking for one to restarting into it.
@@ -219,6 +221,7 @@ impl Host {
             suggest: Default::default(),
             find: Default::default(),
             open_in: Default::default(),
+            reply_pictures: Default::default(),
             notify: Default::default(),
             update: Default::default(),
             goal: Default::default(),

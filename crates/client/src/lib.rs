@@ -59,6 +59,18 @@ type Pending = Arc<Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value, RpcEr
 /// ACP's code for "authentication required".
 pub const AUTH_REQUIRED: i64 = -32000;
 
+/// What a front end draws beyond text, which `initialize` tells the agent so it can send it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Draws {
+    /// A command's output read from the `terminal_output` and `terminal_exit` of its updates' `_meta` (an
+    /// extension other agents share). An agent that knows it then keeps the terminal of a command it left in the
+    /// background open until the command ends, which is the only way such a command is seen to run on; the output
+    /// moves from the call's content into `_meta`, so a front end that does not read it asks without.
+    pub terminals: bool,
+    /// Pictures a reply puts in Markdown (`![…](path)`), which Codezal's agent then tells its model it may show.
+    pub pictures: bool,
+}
+
 pub struct AcpClient {
     out: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
@@ -396,20 +408,16 @@ impl AcpClient {
     /// questions whole, and starts a turn when an idle session has news; one that is not (`codezal exec`) says so,
     /// and the model is told to decide itself.
     pub async fn initialize(&self, interactive: bool) -> Result<Value, RpcError> {
-        self.initialize_with(interactive, false).await
+        self.initialize_with(interactive, Draws::default()).await
     }
 
-    /// [`AcpClient::initialize`], for a front end that also reads a command's output from the `terminal_output`
-    /// and `terminal_exit` of its updates' `_meta` (an extension other agents share). An agent that knows it then
-    /// keeps the terminal of a command it left in the background open until the command ends, which is the only
-    /// way such a command is seen to run on; the output moves from the call's content into `_meta`, so a front end
-    /// that does not read it asks without.
+    /// [`AcpClient::initialize`], for a front end that draws more than text ([`Draws`]).
     pub async fn initialize_with(
         &self,
         interactive: bool,
-        terminals: bool,
+        draws: Draws,
     ) -> Result<Value, RpcError> {
-        let answer = self.ask_initialize(interactive, terminals).await?;
+        let answer = self.ask_initialize(interactive, draws).await?;
         // Another version's updates would not read as this one's, and would be dropped without a word.
         let version = answer.get("protocolVersion").and_then(Value::as_u64);
         if version != Some(u64::from(codezal_protocol::PROTOCOL_VERSION)) {
@@ -440,12 +448,16 @@ impl AcpClient {
         self.peer.get()
     }
 
-    async fn ask_initialize(&self, interactive: bool, terminals: bool) -> Result<Value, RpcError> {
-        let codezal = if interactive {
+    async fn ask_initialize(&self, interactive: bool, draws: Draws) -> Result<Value, RpcError> {
+        let mut codezal = if interactive {
             json!({"question": true, "wake": true})
         } else {
             json!({"interactive": false})
         };
+        if draws.pictures {
+            codezal["pictures"] = true.into();
+        }
+        let terminals = draws.terminals;
         self.request(
             method::INITIALIZE,
             json!({
