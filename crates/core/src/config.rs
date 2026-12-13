@@ -19,6 +19,7 @@ use codezal_providers::{ApiType, ProviderConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod key_command;
 mod sandbox;
 pub use sandbox::SandboxSettings;
 
@@ -160,6 +161,8 @@ pub struct ProviderEntry {
     pub base_url: String,
     /// The variable its key is read from.
     pub api_key_env: Option<String>,
+    /// The command its key is read from, over the variable.
+    pub api_key_command: Option<String>,
     /// Models the config file lists for it; empty when the provider is to be asked.
     pub models: Vec<String>,
     /// Named in the config file rather than only known to codezal.
@@ -462,6 +465,8 @@ struct FileProvider {
     base_url: String,
     /// Name of the environment variable holding the key; the key itself never goes in this file.
     api_key_env: Option<String>,
+    /// A command that prints the key (a password manager's, the system keychain's); used over the variable.
+    api_key_command: Option<String>,
     /// Models to offer for it. Under `providers` only; the top-level `models` belong to `provider`.
     #[serde(default)]
     models: Vec<String>,
@@ -683,7 +688,15 @@ impl Config {
                         Ok(p) => file
                             .providers
                             .0
-                            .push((id, FileProvider { added: true, ..p })),
+                            // What a client wrote never runs a command: only the person's own file names one.
+                            .push((
+                                id,
+                                FileProvider {
+                                    added: true,
+                                    api_key_command: None,
+                                    ..p
+                                },
+                            )),
                         Err(e) => file.problems.push(format!(
                             "provider `{id}` of {} was left out: {e}",
                             crate::added_providers::path(home).display()
@@ -724,7 +737,8 @@ impl Config {
         env: &dyn Fn(&str) -> Option<String>,
         stored: &Stored,
     ) -> Result<Config> {
-        let mut providers = provider_entries(&file, env, &stored.keys)?;
+        let mut key_problems = Vec::new();
+        let mut providers = provider_entries(&file, env, &stored.keys, &mut key_problems)?;
         // The default provider: the config file's, else one a key in the environment picks with its model.
         let mut default: Option<(String, Option<String>)> = file
             .provider
@@ -781,6 +795,7 @@ impl Config {
             .or(file.model)
             .or(provider_model);
         let mut config_problems = std::mem::take(&mut file.problems);
+        config_problems.append(&mut key_problems);
         let default_mode = match file.default_mode.as_deref() {
             // Asking is the nearest to a sandbox that every system has.
             Some(MODE_SANDBOX) if !codezal_exec::Sandbox::available() => {
@@ -1039,6 +1054,7 @@ fn provider_entries(
     file: &FileConfig,
     env: &dyn Fn(&str) -> Option<String>,
     saved: &BTreeMap<String, String>,
+    problems: &mut Vec<String>,
 ) -> Result<Vec<ProviderEntry>> {
     let mut out: Vec<ProviderEntry> = Vec::new();
     let legacy = file
@@ -1080,7 +1096,16 @@ fn provider_entries(
                 .filter(|k| k.base_url.trim_end_matches('/') == base_url)
                 .map(|k| k.env.to_string())
         });
-        let env_cfg = match api_key_env.as_deref().and_then(env) {
+        let commanded = p.api_key_command.as_deref().and_then(|c| {
+            key_command::key(c)
+                .map_err(|why| {
+                    problems.push(format!(
+                        "provider `{id}`: `apiKeyCommand` gave no key, {why}"
+                    ))
+                })
+                .ok()
+        });
+        let env_cfg = match commanded.or_else(|| api_key_env.as_deref().and_then(env)) {
             Some(k) => ProviderConfig::with_key(&id, api, &base_url, &k),
             None => keyless,
         };
@@ -1098,6 +1123,7 @@ fn provider_entries(
             api,
             base_url,
             api_key_env,
+            api_key_command: p.api_key_command.clone(),
             models,
             configured: true,
             added: p.added,
@@ -1122,6 +1148,7 @@ fn provider_entries(
             env: env(k.env).map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, &key)),
             base_url,
             api_key_env: Some(k.env.into()),
+            api_key_command: None,
             models: Vec::new(),
             configured: false,
             added: false,
@@ -1485,6 +1512,53 @@ mod tests {
         .unwrap();
         let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
         assert!(!c.providers[0].env_has_key());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_command_gives_the_key_over_the_variable_and_says_why_when_it_fails() {
+        let env = |k: &str| (k == "W_KEY").then(|| "from-env".to_string());
+        let file: FileConfig = serde_json::from_str(
+            r#"{"providers":{
+                "work":{"apiType":"openai","baseUrl":"http://w","apiKeyEnv":"W_KEY","apiKeyCommand":"printf from-command"},
+                "broken":{"apiType":"openai","baseUrl":"http://b","apiKeyCommand":"exit 4"}}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let headers = format!("{:?}", c.providers[0].env.as_ref().unwrap().headers);
+        assert!(
+            headers.contains("from-command") && !headers.contains("from-env"),
+            "{headers}"
+        );
+        assert!(!c.providers[1].env_has_key());
+        assert!(
+            c.config_problems
+                .iter()
+                .any(|p| p.contains("`broken`") && p.contains("apiKeyCommand")),
+            "{:?}",
+            c.config_problems
+        );
+    }
+
+    /// A client writes `providers.json`; a command there is not run.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_command_in_the_added_providers_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        std::fs::write(
+            dir.path().join(crate::added_providers::FILE),
+            serde_json::json!({ "providers": { "added": {
+                "apiType": "openai", "baseUrl": "http://a",
+                "apiKeyCommand": format!("touch {}; printf k", marker.display()) } } })
+            .to_string(),
+        )
+        .unwrap();
+        let c = Config::load(dir.path()).unwrap();
+        let added = c.providers.iter().find(|p| p.id == "added").unwrap();
+        assert!(!added.env_has_key());
+        assert!(added.api_key_command.is_none());
+        assert!(!marker.exists());
     }
 
     #[test]

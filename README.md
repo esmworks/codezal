@@ -221,6 +221,12 @@ removes one again from its row with two presses of Remove.
 }
 ```
 
+Instead of a variable, `apiKeyCommand` names a command that prints the key, so it can stay in a password manager
+or the system keychain: `"apiKeyCommand": "security find-generic-password -s work-llm -w"` on macOS, or
+`"op read op://Private/work-llm/key"`. It runs once per start of codezal, through `sh -c` (`cmd /C` on Windows),
+and wins over the variable; when it fails, the reason is shown with the config's other problems, never what it
+printed. Only `config.json` may name one: a command in `providers.json`, which a client writes, is not run.
+
 `thinking` sets how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`. Anthropic models get it as
 their effort level, with a summary of their reasoning shown; OpenAI's APIs get `reasoning_effort` (`xhigh` and
 `max` become `high`). Left out, each model thinks as much as it does by default.

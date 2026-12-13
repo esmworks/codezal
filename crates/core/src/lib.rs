@@ -400,7 +400,7 @@ impl Engine {
             Some("client" | "saved" | "env") => true,
             Some(_) => {
                 let entry = self.provider_entry(id);
-                entry.is_some_and(|e| e.api_key_env.is_none())
+                entry.is_some_and(|e| e.api_key_env.is_none() && e.api_key_command.is_none())
                     || self.active_provider().as_deref() == Some(id)
             }
             None => false,

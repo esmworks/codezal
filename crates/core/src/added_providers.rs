@@ -89,6 +89,7 @@ pub(crate) fn entry(
         env: Some(keyless),
         base_url,
         api_key_env: None,
+        api_key_command: None,
         models: Vec::new(),
         configured: true,
         added: true,
