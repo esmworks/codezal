@@ -2,7 +2,8 @@
 //! and listing models. Codezal's own methods, beside ACP's `providers/*`, which carry a whole configuration.
 //!
 //! A key travels only in the `_codezal/providers/login` request and is checked before it is kept: a provider that
-//! refuses it leaves nothing behind. Answers never hold a key.
+//! refuses it leaves nothing behind. Answers never hold a key, only its last characters to tell keys apart. A
+//! provider may have several keys (`spare` in login and logout): the first is used until it reaches its limit.
 
 use std::sync::Arc;
 
@@ -58,6 +59,10 @@ fn providers(engine: &Engine) -> Value {
                 "apiType": e.api.as_acp(),
                 "baseUrl": e.base_url,
                 "envVar": e.api_key_env,
+                "spareKeys": engine
+                    .ready(&e.id)
+                    .map(|c| c.key_hints().into_iter().skip(1).collect::<Vec<_>>())
+                    .unwrap_or_default(),
                 "configured": e.configured,
                 "added": e.added,
                 "key": engine.key_source(&e.id),
@@ -100,7 +105,24 @@ async fn login(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
         // unchecked.
         Err(e @ ListError::Unavailable(_)) => (None, Some(format!("saved without a check: {e}"))),
     };
-    let saved = auth::save(engine.home(), id, key);
+    // A spare joins the keys already saved; a first key replaces the first one and keeps the spares.
+    let spare = params.get("spare").and_then(Value::as_bool) == Some(true);
+    let saved = if spare {
+        auth::add_spare(engine.home(), id, key).map(|_| ())
+    } else {
+        auth::save(engine.home(), id, key)
+    };
+    if let (true, Err(e)) = (spare, &saved) {
+        return Err(RpcError::internal(format!(
+            "the key works but could not be saved ({e}); nothing changed"
+        )));
+    }
+    let cfg = match &saved {
+        Ok(()) => auth::load_keys(engine.home())
+            .get(id)
+            .map_or(cfg, |keys| entry.with_keys(keys)),
+        Err(_) => cfg,
+    };
     engine.log_in(cfg, listed);
     let warning = match saved {
         Ok(()) => warning,
@@ -207,6 +229,22 @@ async fn add(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
 
 fn logout(engine: &Engine, params: &Value) -> Result<Value, RpcError> {
     let id = string_param(params, "providerId")?;
+    // One spare, by its place in `spareKeys`; the first key and the others stay.
+    if let Some(index) = params.get("spare").and_then(Value::as_u64) {
+        let removed = auth::remove_spare(
+            engine.home(),
+            id,
+            usize::try_from(index).unwrap_or(usize::MAX),
+        )
+        .map_err(|e| RpcError::internal(format!("cannot change auth.json: {e}")))?;
+        if removed {
+            let keys = auth::load_keys(engine.home());
+            if let (Some(entry), Some(keys)) = (engine.provider_entry(id), keys.get(id)) {
+                engine.log_in(entry.with_keys(keys), None);
+            }
+        }
+        return Ok(json!({ "removed": removed, "key": engine.key_source(id) }));
+    }
     let removed = auth::remove(engine.home(), id)
         .map_err(|e| RpcError::internal(format!("cannot change auth.json: {e}")))?;
     engine.log_out(id);
@@ -372,6 +410,45 @@ mod tests {
         assert!(r.is_err());
         assert!(!auth::path(dir.path()).exists());
         assert_eq!(e.key_source("p"), Some("none"));
+    }
+
+    #[tokio::test]
+    async fn spare_keys_join_the_first_and_leave_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = provider("200 OK", r#"{"data":[{"id":"m1"}]}"#).await;
+        let e = engine(dir.path(), &base);
+        let login =
+            |key: &str, spare: bool| json!({"providerId": "p", "apiKey": key, "spare": spare});
+        for (key, spare) in [
+            ("first-key-0001", false),
+            ("spare-key-0002", true),
+            ("spare-key-0003", true),
+            ("new-first-0004", false),
+        ] {
+            handle(&e, LOGIN, &login(key, spare))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            auth::load_keys(dir.path())["p"],
+            ["new-first-0004", "spare-key-0002", "spare-key-0003"]
+        );
+        let listed = handle(&e, PROVIDERS, &json!({})).await.unwrap().unwrap();
+        let p = &listed["providers"][0];
+        assert_eq!(p["spareKeys"], json!(["…0002", "…0003"]));
+        assert!(!listed.to_string().contains("spare-key"));
+        let r = handle(&e, LOGOUT, &json!({"providerId": "p", "spare": 0}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["removed"], true);
+        assert_eq!(
+            auth::load_keys(dir.path())["p"],
+            ["new-first-0004", "spare-key-0003"]
+        );
+        let listed = handle(&e, PROVIDERS, &json!({})).await.unwrap().unwrap();
+        assert_eq!(listed["providers"][0]["spareKeys"], json!(["…0003"]));
     }
 
     #[tokio::test]

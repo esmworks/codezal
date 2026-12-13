@@ -28,7 +28,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::{ConfiguredMcp, MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{
+    ConfiguredMcp, MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN, MODE_SANDBOX,
+};
 
 /// How long a session waits for its MCP servers to start and list their tools.
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -717,6 +719,7 @@ async fn handle(
                 api,
                 base_url: req.base_url.trim_end_matches('/').to_string(),
                 headers: req.headers,
+                spares: Vec::new(),
             };
             engine.set_provider(cfg, model);
             Ok(json!({}))
@@ -1314,16 +1317,23 @@ async fn status_meta(engine: &Engine, s: &Session) -> Value {
 /// [`method::SESSION_STATUS`] gives it again later.
 async fn session_state(engine: &Engine, s: &Session) -> Value {
     let mode = s.state.lock().await.mode.clone();
+    let mut modes = vec![
+        json!({"id": MODE_FULL_ACCESS, "name": "Full access", "description": "Run tools without asking"}),
+    ];
+    // Offered only where commands can be sandboxed.
+    if codezal_exec::Sandbox::available() {
+        modes.push(json!({"id": MODE_SANDBOX, "name": "Sandbox", "description": "Run commands without asking, in a sandbox that writes only in the project; ask about the rest"}));
+    }
+    modes.extend([
+        json!({"id": MODE_AUTO, "name": "Auto", "description": "Let a reviewer model allow safe steps; ask about the rest"}),
+        json!({"id": MODE_ASK, "name": "Ask", "description": "Ask before running commands, editing files or calling MCP tools"}),
+        json!({"id": MODE_PLAN, "name": "Plan", "description": "Look around and propose a plan without changing anything"}),
+    ]);
     json!({
         "_meta": {"codezal": status_meta(engine, s).await},
         "modes": {
             "currentModeId": mode,
-            "availableModes": [
-                {"id": MODE_FULL_ACCESS, "name": "Full access", "description": "Run tools without asking"},
-                {"id": MODE_AUTO, "name": "Auto", "description": "Let a reviewer model allow safe steps; ask about the rest"},
-                {"id": MODE_ASK, "name": "Ask", "description": "Ask before running commands, editing files or calling MCP tools"},
-                {"id": MODE_PLAN, "name": "Plan", "description": "Look around and propose a plan without changing anything"}
-            ]
+            "availableModes": modes
         },
         "configOptions": config_options(engine, s).await
     })

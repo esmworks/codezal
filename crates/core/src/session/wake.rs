@@ -51,6 +51,7 @@ pub(crate) fn is_news(text: &str) -> bool {
     text.starts_with(ALARM_NOTE)
         || text.starts_with(ENDED_NOTE)
         || text.starts_with(super::goal::GOAL_NOTE)
+        || text.starts_with(super::guard::CHECK_NOTE)
 }
 
 /// The `_meta` of a `user_message_chunk` that holds news.

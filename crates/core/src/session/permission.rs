@@ -13,7 +13,7 @@ use codezal_tools::{parse_args, Approval, Registry, SessionModel, Tool, ToolCont
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN};
+use crate::config::{MODE_AUTO, MODE_FULL_ACCESS, MODE_PLAN, MODE_SANDBOX};
 use crate::folders::{self, Folders};
 use crate::{Client, Engine};
 
@@ -215,6 +215,14 @@ struct Kept {
 /// Why auto mode asks about a call it never shows the reviewer.
 const EVERY_MODE_REACH: &str =
     "it may delete outside the project or reach the saved API keys, which every mode asks about";
+const EVERY_MODE_SEND: &str =
+    "it may send a file or a command's output off this machine, which every mode asks about";
+const SANDBOX_REFUSED: &str =
+    "the sandbox refused part of it (a write outside the project, or the network); \
+                               allowing runs it again outside the sandbox";
+const SANDBOX_NAMES_OUTSIDE: &str =
+    "it names a place outside the project, which the sandbox lets it read; \
+     allowed, it still runs in the sandbox";
 const EVERY_MODE_UNDECIDED: &str =
     "a permission rule refuses some commands, and this one cannot be told apart from them";
 
@@ -307,13 +315,19 @@ impl Session {
                 ))));
             }
         }
-        // A deletion that may reach outside the working folder, and a call that reaches the saved API keys, are
-        // asked about in every mode, each time.
-        let reaches_out = folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
-            let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
-            folders::touches_keys(&paths, eng.home())
-                || folders::command_touches_keys(&tool.command_words(&args), &self.cwd, eng.home())
-        };
+        // A deletion that may reach outside the working folder, a call that reaches the saved API keys, and a
+        // command that sends data off the machine are asked about in every mode, each time.
+        let sends_out = tool.sends_out(&args);
+        let reaches_out =
+            sends_out || folders::removal_reaches_out(&tool.removals(&args), &self.cwd) || {
+                let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
+                folders::touches_keys(&paths, eng.home())
+                    || folders::command_touches_keys(
+                        &tool.command_words(&args),
+                        &self.cwd,
+                        eng.home(),
+                    )
+            };
         let mut req = if mode == MODE_FULL_ACCESS {
             Request::default()
         } else {
@@ -334,10 +348,47 @@ impl Session {
         let mut allowed = !reaches_out
             && !undecided
             && (mode == MODE_FULL_ACCESS || self.state.lock().await.allows(&c.name, &req, &rules));
+        // In sandbox mode a command runs unasked, in the sandbox, and so does a change to a file inside the project
+        // and a fetch when commands may reach the network too. The sandbox shuts writing, not reading, so a command
+        // naming a place outside the project and the places the sandbox lets it write is asked about as in `ask`:
+        // what it reads goes to the model provider. Allowed, it still runs in the sandbox. What every mode asks
+        // about is still asked.
+        let command = tool.kind() == ToolKind::Execute;
+        let mut names_outside = false;
+        if mode == MODE_SANDBOX && !allowed && !reaches_out && !undecided {
+            // Every word a command may read is looked at, redirect targets and substitutions too, since a command
+            // whose words do not say what it runs is not asked about here as it is in `ask`. A place named through a
+            // variable is not asked about: the sandbox keeps the usual credential folders from being read however a
+            // path is spelled, and asking at every `"$f"` would leave the mode little better than `ask`.
+            let sandbox = self.sandbox(eng);
+            let reach = folders::command_reach(&tool.command_words(&args), &self.cwd);
+            let project = Folders::new(&self.cwd, eng.home());
+            let command_inside = reach
+                .paths
+                .iter()
+                .all(|p| project.contains(p) || sandbox.lets_write(p));
+            // A file tool runs outside the sandbox, so it is held to what the sandbox would let a command write,
+            // and kept out of git folders altogether: a command there is what commits need, a file tool is not.
+            let (paths, _) = self.reach(tool.as_ref(), &tool.approval(&args), &args);
+            let edit_inside = req.outside.is_empty()
+                && !req.unknown
+                && paths.iter().all(|p| {
+                    sandbox.lets_write(p) && !p.components().any(|c| c.as_os_str() == ".git")
+                });
+            allowed = (command && command_inside)
+                || (edit_inside && tool.kind() == ToolKind::Edit)
+                || (tool.kind() == ToolKind::Fetch && eng.config.sandbox.network);
+            names_outside = command && !allowed;
+        }
+        // A command the person was asked about for another reason and allowed runs as they saw it, outside it.
+        let sandboxed = mode == MODE_SANDBOX && command && (allowed || names_outside);
+        // A command sending data out is asked about where nothing else is, so the question says why in every mode.
         // In auto mode the reviewer may spare the question; what is asked about in every mode never goes to it.
         // Either way the question says why it is asked, since in this mode most calls are not.
-        let mut why = None;
-        if !allowed && mode == MODE_AUTO {
+        let mut why = sends_out
+            .then(|| EVERY_MODE_SEND.to_string())
+            .or_else(|| names_outside.then(|| SANDBOX_NAMES_OUTSIDE.to_string()));
+        if !allowed && mode == MODE_AUTO && why.is_none() {
             if reaches_out {
                 why = Some(EVERY_MODE_REACH.to_string());
             } else if undecided {
@@ -432,8 +483,40 @@ impl Session {
             pdf_input,
             jobs: self.jobs.clone(),
             model,
+            sandbox: sandboxed.then(|| Arc::new(self.sandbox(eng))),
         };
         Ok(Ready { tool, args, ctx })
+    }
+
+    /// The sandbox this session's commands run in, in sandbox mode.
+    pub(super) fn sandbox(&self, eng: &Engine) -> codezal_exec::Sandbox {
+        codezal_exec::Sandbox::for_folder(
+            &self.cwd,
+            crate::prompt::user_home().as_deref(),
+            eng.home(),
+            &eng.config.sandbox.writable_roots,
+            eng.config.sandbox.network,
+        )
+    }
+
+    /// Asks whether a command the sandbox refused may run again outside it; true when it may.
+    pub(super) async fn ask_outside_sandbox(
+        &self,
+        client: &Arc<dyn Client>,
+        tool: &dyn Tool,
+        c: &ToolCallItem,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let kept = Kept {
+            always: None,
+            never: None,
+            why: Some(SANDBOX_REFUSED.to_string()),
+        };
+        matches!(
+            self.ask(client, tool, c, args, kept, cancel).await,
+            Permission::Allow | Permission::AllowAlways
+        )
     }
 
     /// What this call needs allowed in the asking mode: the tool itself if it is asked about, and the places

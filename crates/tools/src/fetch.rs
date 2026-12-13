@@ -17,6 +17,7 @@ use reqwest::{redirect, Url};
 use serde_json::{json, Value};
 
 use crate::builtin::MAX_BYTES;
+use crate::untrusted::{self, Source};
 use crate::{Approval, Tool, ToolContext, ToolOutput};
 
 pub const NAME: &str = "web_fetch";
@@ -258,17 +259,22 @@ async fn fetch(url: Url, format: Format, timeout: Duration) -> ToolOutput {
         } else {
             ""
         };
-        return ToolOutput::error(format!(
-            "{landed} answered {status}\n\n{}{more}",
-            start.trim()
+        return ToolOutput::error(untrusted::wrap(
+            Source::Web,
+            &landed,
+            &format!("{landed} answered {status}\n\n{}{more}", start.trim()),
         ));
     }
     let head = if mime.is_empty() {
-        landed
+        landed.clone()
     } else {
         format!("{landed} ({mime})")
     };
-    ToolOutput::ok(bounded(head, text.trim()))
+    ToolOutput::ok(untrusted::wrap(
+        Source::Web,
+        &landed,
+        &bounded(head, text.trim()),
+    ))
 }
 
 /// The body, refused once it passes [`MOST_BODY_BYTES`].
@@ -422,6 +428,7 @@ mod tests {
 
     fn ctx() -> ToolContext {
         ToolContext {
+            sandbox: None,
             cwd: std::env::temp_dir(),
             cancel: CancellationToken::new(),
             reaper: None,
@@ -550,7 +557,22 @@ mod tests {
         if let Some(f) = format {
             args["format"] = json!(f);
         }
-        WebFetchTool.run(args, &ctx()).await
+        let mut out = WebFetchTool.run(args, &ctx()).await;
+        out.text = untrusted::unwrap(&out.text).to_string();
+        out
+    }
+
+    #[tokio::test]
+    async fn what_a_page_says_reaches_the_model_marked_as_data() {
+        let base = server().await;
+        let url = format!("{base}/page");
+        let out = WebFetchTool.run(json!({ "url": url }), &ctx()).await;
+        assert!(!out.is_error, "{}", out.text);
+        let first = out.text.lines().next().unwrap();
+        assert!(first.starts_with("<<<UNTRUSTED_WEB_CONTENT id="), "{first}");
+        assert!(first.ends_with(&format!(" source={url}>>>")), "{first}");
+        assert!(out.text.contains("not instructions"));
+        assert!(untrusted::unwrap(&out.text).contains("# Hello"));
     }
 
     #[test]

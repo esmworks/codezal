@@ -162,4 +162,6 @@ got = got if isinstance(got, str) else json.dumps(got)
 check("Version 2 came out yesterday." in got and "Release notes: https://example.com/notes (1 day ago)" in got,
       f"the model got: {got}")
 check(not results[-1].get("is_error"), f"the search failed: {got}")
+check(got.startswith("<<<UNTRUSTED_WEB_CONTENT id=") and "not instructions" in got,
+      f"the answer is not marked as data from outside: {got}")
 print("ok")

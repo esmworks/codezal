@@ -10,12 +10,14 @@ mod background;
 mod env;
 mod group;
 mod reaper;
+mod sandbox;
 mod shell;
 
 pub use background::{Ended, JobInfo, JobRead, Jobs};
 pub use env::{is_secret_name, scrubbed_env};
 pub use group::ProcessGroup;
 pub use reaper::{reaper_main, Reaper};
+pub use sandbox::{refused as sandbox_refused, Sandbox};
 pub use shell::{native_path, program, shell};
 
 use std::path::{Path, PathBuf};
@@ -43,6 +45,8 @@ pub struct CommandSpec<'a> {
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
     pub max_output: usize,
+    /// Runs the command in this sandbox ([`Sandbox`]); `None` runs it as the account that started codezal.
+    pub sandbox: Option<&'a Sandbox>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +85,7 @@ pub async fn run(
         mut child,
         group,
         mut rx,
-    } = start(spec.command, spec.cwd, &spec.env, reaper)?;
+    } = start(spec.command, spec.cwd, &spec.env, reaper, spec.sandbox)?;
 
     let mut out = Capture::new(spec.max_output);
     let deadline = tokio::time::sleep(spec.timeout);
@@ -151,8 +155,19 @@ pub(crate) fn start(
     cwd: &Path,
     env: &[(String, String)],
     reaper: Option<&Reaper>,
+    sandbox: Option<&Sandbox>,
 ) -> anyhow::Result<Started> {
-    let mut cmd = Command::new(shell().map_err(|e| anyhow::anyhow!(e))?);
+    let shell = shell().map_err(|e| anyhow::anyhow!(e))?;
+    let mut cmd = match sandbox {
+        Some(s) if Sandbox::available() => {
+            let (program, args) = s.wrap(&shell);
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        }
+        Some(_) => anyhow::bail!("commands cannot be run in a sandbox on this system"),
+        None => Command::new(shell),
+    };
     cmd.arg("-c")
         .arg(command)
         .current_dir(cwd)
@@ -346,6 +361,7 @@ mod tests {
             env: scrubbed_env(),
             timeout,
             max_output: DEFAULT_MAX_OUTPUT,
+            sandbox: None,
         }
     }
 

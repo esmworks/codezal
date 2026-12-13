@@ -84,7 +84,8 @@ pub mod method {
     pub const SESSION_STATUS: &str = "_codezal/session/status";
     /// Connecting providers from a client, Codezal's own beside `providers/*`, which carry a whole configuration:
     /// the providers Codezal can reach, taking a key typed into the client and checking it before it is kept,
-    /// forgetting a key, and the models of the providers reached.
+    /// forgetting a key, and the models of the providers reached. `spare` adds a key beside those kept (`true` in
+    /// login) or forgets one of them (its place in the list's `spareKeys`, in logout).
     pub const PROVIDERS_REACHABLE: &str = "_codezal/providers";
     pub const PROVIDERS_LOGIN: &str = "_codezal/providers/login";
     pub const PROVIDERS_LOGOUT: &str = "_codezal/providers/logout";

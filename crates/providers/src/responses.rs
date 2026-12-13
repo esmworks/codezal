@@ -299,7 +299,7 @@ impl ResponsesDecoder {
                 self.done = true;
                 return Err(ProviderError::Http {
                     status: 500,
-                    message: msg.into(),
+                    message: crate::mask::mask(msg, &[]),
                 });
             }
             _ => {}
@@ -341,7 +341,7 @@ impl Provider for ResponsesProvider {
         let mut refused = None;
         for tool in SEARCH_TOOLS {
             let body = search_body(model, query, tool);
-            match post_for_json(&self.http, &url, &self.cfg.headers, session, &body).await {
+            match post_for_json(&self.http, &url, &self.cfg, session, &body).await {
                 Err(e) if crate::refuses_search_tool(&e) => refused = Some(e),
                 Err(e) => return Err(e),
                 Ok(v) => return read_search(&v),
@@ -358,7 +358,7 @@ impl Provider for ResponsesProvider {
         let resp = post_json(
             &self.http,
             &url,
-            &self.cfg.headers,
+            &self.cfg,
             req.cache_key.as_deref(),
             &body(req, &self.cfg.base_url),
         )

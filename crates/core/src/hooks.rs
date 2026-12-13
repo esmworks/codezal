@@ -251,6 +251,7 @@ pub async fn run(
             env: env.clone(),
             timeout: hook.timeout,
             max_output: MAX_OUTPUT,
+            sandbox: None,
         };
         let out = match codezal_exec::run(spec, cancel.child_token(), at.reaper).await {
             Ok(out) => out,

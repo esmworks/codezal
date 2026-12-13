@@ -19,6 +19,10 @@ use codezal_providers::{ApiType, ProviderConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod key_command;
+mod sandbox;
+pub use sandbox::SandboxSettings;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub home: PathBuf,
@@ -69,6 +73,8 @@ pub struct Config {
     /// default.
     pub thinking: Option<String>,
     pub compaction: Compaction,
+    /// What commands may do in the `sandbox` mode.
+    pub sandbox: SandboxSettings,
     /// MCP servers from the config file, with `${VAR}` references already filled in.
     pub mcp_servers: Vec<ConfiguredMcp>,
     /// Why servers of the config file were left out, for the client to show.
@@ -155,6 +161,8 @@ pub struct ProviderEntry {
     pub base_url: String,
     /// The variable its key is read from.
     pub api_key_env: Option<String>,
+    /// The command its key is read from, over the variable.
+    pub api_key_command: Option<String>,
     /// Models the config file lists for it; empty when the provider is to be asked.
     pub models: Vec<String>,
     /// Named in the config file rather than only known to codezal.
@@ -180,6 +188,11 @@ impl ProviderEntry {
         ProviderConfig::with_key(&self.id, self.api, &self.base_url, key)
     }
 
+    /// The same provider with `keys`, the first used until it reaches its limit.
+    pub fn with_keys(&self, keys: &[String]) -> ProviderConfig {
+        ProviderConfig::with_keys(&self.id, self.api, &self.base_url, keys)
+    }
+
     /// Whether its environment variable holds a key.
     pub fn env_has_key(&self) -> bool {
         self.env.as_ref().is_some_and(|c| !c.headers.is_empty())
@@ -189,7 +202,8 @@ impl ProviderEntry {
 /// What earlier runs left in the home folder: saved keys and the model last picked. Not `Debug`: it holds keys.
 #[derive(Default)]
 pub struct Stored {
-    pub keys: BTreeMap<String, String>,
+    /// Each provider's saved keys, its first key first.
+    pub keys: BTreeMap<String, Vec<String>>,
     /// `provider::model`, as [`crate::qualify`] writes it.
     pub last_model: Option<String>,
 }
@@ -197,7 +211,7 @@ pub struct Stored {
 impl Stored {
     pub fn load(home: &Path) -> Stored {
         Stored {
-            keys: crate::auth::load(home),
+            keys: crate::auth::load_keys(home),
             last_model: saved_text(home, "model"),
         }
     }
@@ -309,6 +323,8 @@ pub(crate) struct FileConfig {
     memory: Option<bool>,
     /// Read on its own, so that a mistake in it leaves out only these settings rather than stopping codezal.
     compaction: Option<Value>,
+    /// Read on its own, as `compaction` is.
+    sandbox: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
@@ -455,6 +471,8 @@ struct FileProvider {
     base_url: String,
     /// Name of the environment variable holding the key; the key itself never goes in this file.
     api_key_env: Option<String>,
+    /// A command that prints the key (a password manager's, the system keychain's); used over the variable.
+    api_key_command: Option<String>,
     /// Models to offer for it. Under `providers` only; the top-level `models` belong to `provider`.
     #[serde(default)]
     models: Vec<String>,
@@ -510,14 +528,17 @@ impl FileProjectSettings {
         }
         match self.default_mode.as_deref() {
             None => {}
-            Some(mode @ (MODE_FULL_ACCESS | MODE_AUTO)) if !trusted => problems.push(format!(
+            Some(mode @ (MODE_FULL_ACCESS | MODE_AUTO | MODE_SANDBOX)) if !trusted => problems.push(format!(
                 "{from}: `defaultMode` `{mode}` was left out; a project may ask more, not less"
             )),
-            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_AUTO | MODE_FULL_ACCESS)) => {
+            Some(MODE_SANDBOX) if !codezal_exec::Sandbox::available() => problems.push(format!(
+                "{from}: `defaultMode` `{MODE_SANDBOX}` was left out; this system has no sandbox for commands"
+            )),
+            Some(mode @ (MODE_ASK | MODE_PLAN | MODE_AUTO | MODE_FULL_ACCESS | MODE_SANDBOX)) => {
                 out.default_mode = Some(mode.to_string())
             }
             Some(other) => problems.push(format!(
-                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                "{from}: unknown defaultMode `{other}` was left out; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS}, {MODE_PLAN} or {MODE_SANDBOX}"
             )),
         }
         if let Some(v) = self.permissions {
@@ -629,6 +650,10 @@ fn projects(
 
 pub const MODE_FULL_ACCESS: &str = "full-access";
 pub const MODE_ASK: &str = "ask";
+/// Sandbox mode: commands run without asking, in the system's sandbox ([`codezal_exec::Sandbox`]), which lets them
+/// write only inside the project and a few folders of the system; a change to a file outside the project and an
+/// MCP tool are asked about as in `ask`. Only where the system has a sandbox.
+pub const MODE_SANDBOX: &str = "sandbox";
 /// Auto mode: a call `ask` would put to the person goes first to a reviewer model, which lets it run when it plainly
 /// serves what the person asked; anything else is put to the person as in `ask` ([`crate::session`]'s `auto`).
 pub const MODE_AUTO: &str = "auto";
@@ -669,7 +694,15 @@ impl Config {
                         Ok(p) => file
                             .providers
                             .0
-                            .push((id, FileProvider { added: true, ..p })),
+                            // What a client wrote never runs a command: only the person's own file names one.
+                            .push((
+                                id,
+                                FileProvider {
+                                    added: true,
+                                    api_key_command: None,
+                                    ..p
+                                },
+                            )),
                         Err(e) => file.problems.push(format!(
                             "provider `{id}` of {} was left out: {e}",
                             crate::added_providers::path(home).display()
@@ -710,7 +743,8 @@ impl Config {
         env: &dyn Fn(&str) -> Option<String>,
         stored: &Stored,
     ) -> Result<Config> {
-        let mut providers = provider_entries(&file, env, &stored.keys)?;
+        let mut key_problems = Vec::new();
+        let mut providers = provider_entries(&file, env, &stored.keys, &mut key_problems)?;
         // The default provider: the config file's, else one a key in the environment picks with its model.
         let mut default: Option<(String, Option<String>)> = file
             .provider
@@ -766,14 +800,24 @@ impl Config {
             .or(last)
             .or(file.model)
             .or(provider_model);
+        let mut config_problems = std::mem::take(&mut file.problems);
+        config_problems.append(&mut key_problems);
         let default_mode = match file.default_mode.as_deref() {
+            // Asking is the nearest to a sandbox that every system has.
+            Some(MODE_SANDBOX) if !codezal_exec::Sandbox::available() => {
+                config_problems.push(format!(
+                    "`defaultMode` `{MODE_SANDBOX}`: this system has no sandbox for commands, so sessions start in `{MODE_ASK}`"
+                ));
+                MODE_ASK.to_string()
+            }
+            Some(MODE_SANDBOX) => MODE_SANDBOX.to_string(),
             Some(MODE_ASK) => MODE_ASK.to_string(),
             Some(MODE_PLAN) => MODE_PLAN.to_string(),
             Some(MODE_AUTO) => MODE_AUTO.to_string(),
             Some(MODE_FULL_ACCESS) | None => MODE_FULL_ACCESS.to_string(),
             Some(other) => {
                 anyhow::bail!(
-                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS} or {MODE_PLAN}"
+                    "unknown defaultMode `{other}`; use {MODE_ASK}, {MODE_AUTO}, {MODE_FULL_ACCESS}, {MODE_PLAN} or {MODE_SANDBOX}"
                 )
             }
         };
@@ -791,7 +835,6 @@ impl Config {
             tracing::warn!("{p}");
         }
         let max_output_tokens = file.max_output_tokens.unwrap_or(16_384);
-        let mut config_problems = std::mem::take(&mut file.problems);
         let file_compaction = match file.compaction {
             None => FileCompaction::default(),
             Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
@@ -808,6 +851,7 @@ impl Config {
             keep_recent_tokens: file_compaction.keep_recent_tokens.unwrap_or(20_000),
             max_output_tokens,
         };
+        let sandbox = sandbox::read(file.sandbox.take(), &mut config_problems);
         let permissions = match file.permissions {
             None => crate::permissions::Rules::default(),
             Some(v) => match serde_json::from_value::<crate::permissions::Lists>(v) {
@@ -869,6 +913,7 @@ impl Config {
             memory: file.memory.unwrap_or(true),
             thinking,
             compaction,
+            sandbox,
             mcp_servers,
             mcp_problems,
             config_problems,
@@ -1014,7 +1059,8 @@ fn legacy_id(p: &FileProvider) -> String {
 fn provider_entries(
     file: &FileConfig,
     env: &dyn Fn(&str) -> Option<String>,
-    saved: &BTreeMap<String, String>,
+    saved: &BTreeMap<String, Vec<String>>,
+    problems: &mut Vec<String>,
 ) -> Result<Vec<ProviderEntry>> {
     let mut out: Vec<ProviderEntry> = Vec::new();
     let legacy = file
@@ -1048,6 +1094,7 @@ fn provider_entries(
             api,
             base_url: base_url.clone(),
             headers: Default::default(),
+            spares: Vec::new(),
         };
         // A known provider written into the file keeps its usual variable unless the file names another, but only
         // at its usual address: the key for api.openai.com must not go to a local server that took the id.
@@ -1056,10 +1103,28 @@ fn provider_entries(
                 .filter(|k| k.base_url.trim_end_matches('/') == base_url)
                 .map(|k| k.env.to_string())
         });
-        let env_cfg = match api_key_env.as_deref().and_then(env) {
-            Some(k) => ProviderConfig::with_key(&id, api, &base_url, &k),
-            None => keyless,
-        };
+        let commanded = p.api_key_command.as_deref().and_then(|c| {
+            key_command::key(c)
+                .map_err(|why| {
+                    problems.push(format!(
+                        "provider `{id}`: `apiKeyCommand` gave no key, {why}"
+                    ))
+                })
+                .ok()
+        });
+        // A command may print several keys, one a line: the first is used, the others when it reaches its limit.
+        let commanded: Option<Vec<String>> = commanded.map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        });
+        let env_cfg =
+            match commanded.or_else(|| api_key_env.as_deref().and_then(env).map(|k| vec![k])) {
+                Some(keys) => ProviderConfig::with_keys(&id, api, &base_url, &keys),
+                None => keyless,
+            };
         out.push(ProviderEntry {
             name: p
                 .name
@@ -1068,12 +1133,13 @@ fn provider_entries(
                 .unwrap_or_else(|| id.clone()),
             saved: saved
                 .get(&id)
-                .map(|k| ProviderConfig::with_key(&id, api, &base_url, k)),
+                .map(|keys| ProviderConfig::with_keys(&id, api, &base_url, keys)),
             env: Some(env_cfg),
             id,
             api,
             base_url,
             api_key_env,
+            api_key_command: p.api_key_command.clone(),
             models,
             configured: true,
             added: p.added,
@@ -1094,10 +1160,11 @@ fn provider_entries(
             api: k.api,
             saved: saved
                 .get(k.id)
-                .map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, key)),
+                .map(|keys| ProviderConfig::with_keys(k.id, k.api, &base_url, keys)),
             env: env(k.env).map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, &key)),
             base_url,
             api_key_env: Some(k.env.into()),
+            api_key_command: None,
             models: Vec::new(),
             configured: false,
             added: false,
@@ -1394,7 +1461,7 @@ mod tests {
         Stored {
             keys: keys
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
                 .collect(),
             last_model: last.map(str::to_string),
         }
@@ -1461,6 +1528,62 @@ mod tests {
         .unwrap();
         let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
         assert!(!c.providers[0].env_has_key());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_command_gives_the_key_over_the_variable_and_says_why_when_it_fails() {
+        let env = |k: &str| (k == "W_KEY").then(|| "from-env".to_string());
+        let file: FileConfig = serde_json::from_str(
+            r#"{"providers":{
+                "work":{"apiType":"openai","baseUrl":"http://w","apiKeyEnv":"W_KEY","apiKeyCommand":"printf from-command"},
+                "broken":{"apiType":"openai","baseUrl":"http://b","apiKeyCommand":"exit 4"}}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let headers = format!("{:?}", c.providers[0].env.as_ref().unwrap().headers);
+        assert!(
+            headers.contains("from-command") && !headers.contains("from-env"),
+            "{headers}"
+        );
+        assert!(!c.providers[1].env_has_key());
+        // Several lines are several keys, the first used first.
+        let file: FileConfig = serde_json::from_str(
+            r#"{"providers":{"work":{"apiType":"openai","baseUrl":"http://w","apiKeyCommand":"printf 'k-one\\n\\nk-two\\n'"}}}"#,
+        )
+        .unwrap();
+        let many = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let cfg = many.providers[0].env.as_ref().unwrap();
+        assert_eq!(cfg.spares.len(), 1);
+        assert!(format!("{:?}", cfg.spares[0]).contains("k-two"));
+        assert!(
+            c.config_problems
+                .iter()
+                .any(|p| p.contains("`broken`") && p.contains("apiKeyCommand")),
+            "{:?}",
+            c.config_problems
+        );
+    }
+
+    /// A client writes `providers.json`; a command there is not run.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_command_in_the_added_providers_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        std::fs::write(
+            dir.path().join(crate::added_providers::FILE),
+            serde_json::json!({ "providers": { "added": {
+                "apiType": "openai", "baseUrl": "http://a",
+                "apiKeyCommand": format!("touch {}; printf k", marker.display()) } } })
+            .to_string(),
+        )
+        .unwrap();
+        let c = Config::load(dir.path()).unwrap();
+        let added = c.providers.iter().find(|p| p.id == "added").unwrap();
+        assert!(!added.env_has_key());
+        assert!(added.api_key_command.is_none());
+        assert!(!marker.exists());
     }
 
     #[test]

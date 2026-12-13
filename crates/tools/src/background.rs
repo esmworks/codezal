@@ -174,6 +174,7 @@ mod tests {
 
     fn ctx(dir: &std::path::Path) -> ToolContext {
         ToolContext {
+            sandbox: None,
             cwd: dir.into(),
             cancel: CancellationToken::new(),
             reaper: None,

@@ -129,7 +129,10 @@ timer.cancel()
 agent.terminate()
 agent.wait()
 
-check([x["id"] for x in modes["availableModes"]] == ["full-access", "auto", "ask", "plan"], f"modes offered: {modes}")
+# The sandbox mode is offered only where commands can be sandboxed.
+SANDBOX = ["sandbox"] if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec") else []
+check([x["id"] for x in modes["availableModes"]] == ["full-access", *SANDBOX, "auto", "ask", "plan"],
+      f"modes offered: {modes}")
 check(results[4].get("stopReason") == "end_turn", f"the planning turn ended with {results[4]}")
 planning = BODIES[0]["messages"][0]
 check(planning["role"] == "system" and "Plan mode is on" in planning["content"], "the model was not told it plans")

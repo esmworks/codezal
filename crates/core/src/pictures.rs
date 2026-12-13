@@ -57,6 +57,13 @@ pub fn pdf_input(
         .unwrap_or_else(|| provider.takes_pdf())
 }
 
+/// Most pictures `model` at provider `provider_id` takes in one request, where a limit is known: DeepSeek's
+/// models take four, through a gateway too, so the model's name is looked at as well as the provider's.
+pub fn max_images(provider_id: Option<&str>, model: &str) -> Option<usize> {
+    let deepseek = |s: &str| s.to_ascii_lowercase().contains("deepseek");
+    (provider_id.is_some_and(deepseek) || deepseek(model)).then_some(4)
+}
+
 /// A message's blocks as history parts, its pictures checked and made small enough to send, its PDFs checked.
 pub fn prompt_parts(blocks: &[ContentBlock], takes: Takes) -> Result<Vec<Part>, RpcError> {
     let image_input = takes.images;
@@ -194,6 +201,16 @@ fn encode(picture: &DynamicImage) -> Result<(&'static str, Vec<u8>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepseek_models_take_four_pictures_through_a_gateway_too() {
+        assert_eq!(max_images(Some("deepseek"), "deepseek-chat"), Some(4));
+        assert_eq!(
+            max_images(Some("openrouter"), "deepseek/deepseek-v4"),
+            Some(4)
+        );
+        assert_eq!(max_images(Some("anthropic"), "claude-sonnet-5-5"), None);
+    }
 
     const BOTH: Takes = Takes {
         images: true,

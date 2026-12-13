@@ -11,6 +11,8 @@ pub mod fetch;
 pub mod mcp;
 pub mod removal;
 pub mod search;
+pub mod sending;
+pub mod untrusted;
 pub mod websearch;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +38,8 @@ pub struct ToolContext {
     pub jobs: Arc<codezal_exec::Jobs>,
     /// The provider and model the session's turn uses, for tools that ask the provider themselves.
     pub model: Option<SessionModel>,
+    /// The sandbox commands run in, in the `sandbox` mode.
+    pub sandbox: Option<Arc<codezal_exec::Sandbox>>,
 }
 
 /// A provider client with the model to ask it for.
@@ -143,6 +147,11 @@ pub trait Tool: Send + Sync {
     /// asks before a call reaches the saved API keys whether or not the command can be told apart for a rule.
     fn command_words(&self, _args: &Value) -> Vec<Vec<String>> {
         Vec::new()
+    }
+    /// Whether this call may send data off the machine ([`sending::sends_out`]), which is asked about in every
+    /// mode, each time.
+    fn sends_out(&self, _args: &Value) -> bool {
+        false
     }
     /// The change this call would make to a file, worked out without making it, so the user asked to allow it
     /// sees what they allow. `None` when the call changes no file or the change cannot be known before it runs.

@@ -80,6 +80,7 @@ pub(crate) fn entry(
         api,
         base_url: base_url.clone(),
         headers: Default::default(),
+        spares: Vec::new(),
     };
     ProviderEntry {
         id: id.to_string(),
@@ -89,6 +90,7 @@ pub(crate) fn entry(
         env: Some(keyless),
         base_url,
         api_key_env: None,
+        api_key_command: None,
         models: Vec::new(),
         configured: true,
         added: true,

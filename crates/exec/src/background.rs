@@ -106,6 +106,18 @@ impl Jobs {
         env: &[(String, String)],
         reaper: Option<Arc<Reaper>>,
     ) -> Result<(String, PathBuf), String> {
+        self.start_in(command, cwd, env, reaper, None)
+    }
+
+    /// [`Jobs::start`], with the command in `sandbox` when one is given.
+    pub fn start_in(
+        &self,
+        command: &str,
+        cwd: &Path,
+        env: &[(String, String)],
+        reaper: Option<Arc<Reaper>>,
+        sandbox: Option<&crate::Sandbox>,
+    ) -> Result<(String, PathBuf), String> {
         let running = self.running();
         if running >= MAX_RUNNING {
             return Err(format!(
@@ -115,7 +127,8 @@ impl Jobs {
         }
         let (path, file) = crate::spill_file()?;
         let crate::Started { child, group, rx } =
-            crate::start(command, cwd, env, reaper.as_deref()).map_err(|e| e.to_string())?;
+            crate::start(command, cwd, env, reaper.as_deref(), sandbox)
+                .map_err(|e| e.to_string())?;
         let id = format!("bg{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let job = Arc::new(Job {
             id: id.clone(),

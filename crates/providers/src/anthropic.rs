@@ -450,7 +450,7 @@ impl AnthropicDecoder {
                 };
                 return Err(ProviderError::Http {
                     status,
-                    message: msg.into(),
+                    message: crate::mask::mask(msg, &[]),
                 });
             }
             _ => {}
@@ -535,27 +535,25 @@ pub fn read_search(content: &[Value], found: &mut WebSearch) -> Vec<String> {
 }
 
 impl AnthropicProvider {
-    fn headers(&self) -> BTreeMap<String, String> {
-        let mut headers = self.cfg.headers.clone();
-        headers
-            .entry("anthropic-version".into())
-            .or_insert_with(|| API_VERSION.into());
-        headers
-    }
-
-    /// The headers of a request for `model`, with the beta its body asks for added to any already set.
-    fn headers_for(&self, model: &str) -> BTreeMap<String, String> {
-        let mut headers = self.headers();
-        if gives_updates(model) {
-            let beta = headers.entry("anthropic-beta".into()).or_default();
-            if !beta.split(',').any(|b| b.trim() == UPDATES_BETA) {
-                if !beta.is_empty() {
-                    beta.push(',');
+    /// The config of a request: each key's headers with the API version, and for `model` the beta its body asks
+    /// for added to any already set.
+    fn request_cfg(&self, model: Option<&str>) -> ProviderConfig {
+        let mut cfg = self.cfg.clone();
+        for headers in std::iter::once(&mut cfg.headers).chain(cfg.spares.iter_mut()) {
+            headers
+                .entry("anthropic-version".into())
+                .or_insert_with(|| API_VERSION.into());
+            if model.is_some_and(gives_updates) {
+                let beta = headers.entry("anthropic-beta".into()).or_default();
+                if !beta.split(',').any(|b| b.trim() == UPDATES_BETA) {
+                    if !beta.is_empty() {
+                        beta.push(',');
+                    }
+                    beta.push_str(UPDATES_BETA);
                 }
-                beta.push_str(UPDATES_BETA);
             }
         }
-        headers
+        cfg
     }
 
     async fn search_with(
@@ -566,7 +564,7 @@ impl AnthropicProvider {
         session: Option<&str>,
     ) -> Result<WebSearch, ProviderError> {
         let url = messages_url(&self.cfg.base_url);
-        let headers = self.headers();
+        let cfg = self.request_cfg(None);
         let mut messages = vec![json!({"role": "user", "content": search_prompt(query)})];
         let mut found = WebSearch::default();
         let mut errors = Vec::new();
@@ -574,7 +572,7 @@ impl AnthropicProvider {
             let v = post_for_json(
                 &self.http,
                 &url,
-                &headers,
+                &cfg,
                 session,
                 &search_body(model, tool, &messages),
             )
@@ -638,7 +636,7 @@ impl Provider for AnthropicProvider {
         let v = post_for_json(
             &self.http,
             &messages_url(&self.cfg.base_url),
-            &self.headers_for(&req.model),
+            &self.request_cfg(Some(&req.model)),
             req.cache_key.as_deref(),
             &keep_warm_body(req),
         )
@@ -647,11 +645,11 @@ impl Provider for AnthropicProvider {
     }
 
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, ProviderError> {
-        let headers = self.headers_for(&req.model);
+        let cfg = self.request_cfg(Some(&req.model));
         let resp = post_json(
             &self.http,
             &messages_url(&self.cfg.base_url),
-            &headers,
+            &cfg,
             req.cache_key.as_deref(),
             &body(req),
         )

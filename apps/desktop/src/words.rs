@@ -733,6 +733,7 @@ pub fn ask_reason(reason: &str) -> String {
 pub fn mode_name(id: &str) -> String {
     match id {
         "full-access" => pick("Tam erişim", "Full access").into(),
+        "sandbox" => pick("Kum havuzu", "Sandbox").into(),
         "auto" => pick("Otomatik", "Auto").into(),
         "ask" => pick("Sor", "Ask").into(),
         "plan" => pick("Plan", "Plan").into(),
@@ -844,8 +845,15 @@ pub fn tokens(n: u64) -> String {
     format!("{shown}{unit}")
 }
 
-pub fn quote_selection() -> &'static str {
-    pick("Seçimi alıntıla", "Quote the selection")
+pub fn reply() -> &'static str {
+    pick("Yanıtla", "Reply")
+}
+
+pub fn reply_tip() -> &'static str {
+    pick(
+        "Seçili metni alıntılayıp yanıtla",
+        "Reply quoting the selected text",
+    )
 }
 
 pub fn turn_done() -> &'static str {
@@ -1056,6 +1064,13 @@ pub fn goal_ended(how: &str) -> &'static str {
 
 pub fn side_chat() -> &'static str {
     pick("Yan sohbet", "Side chat")
+}
+
+pub fn side_chat_tip() -> &'static str {
+    pick(
+        "Ana işi bölmeden seçili metin hakkında ayrı sor",
+        "Ask about the selected text apart, without interrupting the work",
+    )
 }
 
 pub fn side_open() -> &'static str {

@@ -206,6 +206,9 @@ impl Tool for BashTool {
             .map(crate::removal::words)
             .unwrap_or_default()
     }
+    fn sends_out(&self, args: &Value) -> bool {
+        str_arg(args, "command").is_some_and(crate::sending::sends_out)
+    }
     async fn run(&self, args: Value, ctx: &ToolContext) -> ToolOutput {
         let Some(command) = str_arg(&args, "command").filter(|c| !c.trim().is_empty()) else {
             return ToolOutput::error("missing `command`");
@@ -213,7 +216,13 @@ impl Tool for BashTool {
         if args.get("run_in_background").and_then(Value::as_bool) == Some(true) {
             return match ctx
                 .jobs
-                .start(command, &ctx.cwd, &ctx.env, ctx.reaper.clone())
+                .start_in(
+                    command,
+                    &ctx.cwd,
+                    &ctx.env,
+                    ctx.reaper.clone(),
+                    ctx.sandbox.as_deref(),
+                )
             {
                 Ok((id, path)) => ToolOutput::ok(format!(
                     "Started in the background as {id}. Its output goes to {}. Read it with bash_output \
@@ -236,6 +245,7 @@ impl Tool for BashTool {
             env: ctx.env.clone(),
             timeout,
             max_output: MAX_BYTES,
+            sandbox: ctx.sandbox.as_deref(),
         };
         match codezal_exec::run(spec, ctx.cancel.clone(), ctx.reaper.as_deref()).await {
             Err(e) => ToolOutput::error(format!("could not start the command: {e}")),
@@ -880,6 +890,7 @@ mod tests {
 
     fn ctx(dir: &Path) -> ToolContext {
         ToolContext {
+            sandbox: None,
             cwd: dir.into(),
             cancel: CancellationToken::new(),
             reaper: None,

@@ -1,8 +1,11 @@
 //! API keys entered in a client, kept in `<home>/auth.json`:
 //!
 //! ```json
-//! { "deepseek": { "type": "api_key", "key": "…" } }
+//! { "deepseek": { "type": "api_key", "key": "…", "spares": ["…"] } }
 //! ```
+//!
+//! `spares` are more keys of the same provider, tried in turn when the ones before them reach their limit; a build
+//! that knows only `key` still reads the file.
 //!
 //! Typing a key once is what people expect from an interactive program; a key only in the environment has to be
 //! exported in every shell. The file is readable by its owner alone: it is created with mode 0600 and replaced
@@ -72,26 +75,97 @@ pub fn path(home: &Path) -> PathBuf {
 /// The saved keys by provider id. An unreadable file counts as empty, with a warning: a broken key file should
 /// not stop codezal, which still has the environment's keys.
 pub fn load(home: &Path) -> BTreeMap<String, String> {
+    load_keys(home)
+        .into_iter()
+        .filter_map(|(id, keys)| Some((id, keys.into_iter().next()?)))
+        .collect()
+}
+
+/// Each provider's saved keys, its first key first and then its spares.
+pub fn load_keys(home: &Path) -> BTreeMap<String, Vec<String>> {
     let all = read(home).unwrap_or_else(|e| {
         tracing::warn!("{e}; its keys are not used");
         Map::new()
     });
-    all.into_iter()
+    all.iter()
         .filter_map(|(id, v)| {
-            if v.get("type")?.as_str()? != "api_key" {
-                return None;
-            }
-            let key = v.get("key")?.as_str()?.trim();
-            (!key.is_empty()).then(|| (id, key.to_string()))
+            let keys = keys_of(v);
+            (!keys.is_empty()).then(|| (id.clone(), keys))
         })
         .collect()
 }
 
+/// The keys of one entry: its `key`, then its `spares`, without blanks or repeats.
+fn keys_of(v: &Value) -> Vec<String> {
+    if v.get("type").and_then(Value::as_str) != Some("api_key") {
+        return Vec::new();
+    }
+    let first = v.get("key").and_then(Value::as_str);
+    let spares = v
+        .get("spares")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut keys: Vec<String> = Vec::new();
+    for k in first.into_iter().chain(spares).map(str::trim) {
+        if !k.is_empty() && !keys.iter().any(|have| have == k) {
+            keys.push(k.to_string());
+        }
+    }
+    // Spares without a first key are not used: the entry is broken, and a key nobody chose first is not guessed.
+    if first.is_none_or(|f| f.trim().is_empty()) {
+        return Vec::new();
+    }
+    keys
+}
+
+fn entry(keys: &[String]) -> Value {
+    match keys {
+        [] => Value::Null,
+        [only] => json!({"type": "api_key", "key": only}),
+        [first, spares @ ..] => json!({"type": "api_key", "key": first, "spares": spares}),
+    }
+}
+
+/// Saves `key` as provider `id`'s first key; its spares stay.
 pub fn save(home: &Path, id: &str, key: &str) -> std::io::Result<()> {
     let _turn = turn(home)?;
     let mut all = read(home)?;
-    all.insert(id.into(), json!({"type": "api_key", "key": key}));
+    let old = all.get(id).map(keys_of).unwrap_or_default();
+    let keys: Vec<String> = std::iter::once(key.to_string())
+        .chain(old.into_iter().skip(1).filter(|k| k != key))
+        .collect();
+    all.insert(id.into(), entry(&keys));
     write(home, &all)
+}
+
+/// Adds `key` to provider `id`'s keys, last; the first key when it has none. False when it was there already.
+pub fn add_spare(home: &Path, id: &str, key: &str) -> std::io::Result<bool> {
+    let _turn = turn(home)?;
+    let mut all = read(home)?;
+    let mut keys = all.get(id).map(keys_of).unwrap_or_default();
+    if keys.iter().any(|k| k == key) {
+        return Ok(false);
+    }
+    keys.push(key.to_string());
+    all.insert(id.into(), entry(&keys));
+    write(home, &all)?;
+    Ok(true)
+}
+
+/// Removes provider `id`'s spare number `index` (from 0, after its first key). False when there was none.
+pub fn remove_spare(home: &Path, id: &str, index: usize) -> std::io::Result<bool> {
+    let _turn = turn(home)?;
+    let mut all = read(home)?;
+    let mut keys = all.get(id).map(keys_of).unwrap_or_default();
+    if index + 1 >= keys.len() {
+        return Ok(false);
+    }
+    keys.remove(index + 1);
+    all.insert(id.into(), entry(&keys));
+    write(home, &all)?;
+    Ok(true)
 }
 
 /// Removes a saved key; false when there was none.
@@ -214,6 +288,31 @@ mod tests {
         assert!(remove(&home, "deepseek").unwrap());
         assert!(!remove(&home, "deepseek").unwrap());
         assert!(!load(&home).contains_key("deepseek"));
+    }
+
+    #[test]
+    fn spares_are_kept_beside_the_first_key_and_old_entries_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(
+            path(home),
+            r#"{"old": {"type": "api_key", "key": "k1"}, "lost": {"type": "api_key", "spares": ["s"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_keys(home)["old"], ["k1"]);
+        assert!(!load_keys(home).contains_key("lost"));
+        assert!(add_spare(home, "old", "k2").unwrap());
+        assert!(!add_spare(home, "old", "k1").unwrap());
+        assert!(add_spare(home, "new", "n1").unwrap());
+        save(home, "old", "k3").unwrap();
+        assert_eq!(load_keys(home)["old"], ["k3", "k2"]);
+        assert_eq!(load(home)["old"], "k3");
+        assert_eq!(load_keys(home)["new"], ["n1"]);
+        assert!(!remove_spare(home, "old", 1).unwrap());
+        assert!(remove_spare(home, "old", 0).unwrap());
+        let text = std::fs::read_to_string(path(home)).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["old"], json!({"type": "api_key", "key": "k3"}));
     }
 
     #[test]

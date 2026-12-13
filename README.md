@@ -31,7 +31,7 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
   summary, keeps the request being worked on word for word, and carries the list of files read and changed.
 - **Your provider, your keys, nothing else.** OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, with
   prompt caching where the provider offers it. No telemetry; besides them it asks only npm, at each start and hourly, for a newer codezal (see Updating). Keys stay out of
-  session files, and
+  session files and out of error messages that echo them, and
   commands run with variables that look like secrets removed from their environment.
 - **Guards that explain themselves.** In `ask` mode, "always allow" covers the command's leading words, which the
   question shows, and reads outside the project are asked about because they go to the provider. A recursive or
@@ -45,8 +45,12 @@ Codezal is not affiliated with the Rust Foundation or the Rust project.
 Codezal starts in `full-access` mode: it runs commands and edits files without asking, as the account that started
 it, and with no sandbox. That suits a project under version control on your own machine. For anything else, set
 `"defaultMode": "ask"` in `~/.codezal/config.json` (or press Shift+Tab, or type `/mode ask`, in the TUI), or run it
-in a container or a virtual machine. In every mode it asks each time before a recursive or forced `rm` reaches
-outside the project, and before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`).
+in a container or a virtual machine. On macOS, the `sandbox` mode runs commands without asking inside the system's
+sandbox, which lets them write only in the project. In every mode it asks each time before a recursive or forced `rm` reaches
+outside the project, before a tool reaches the file holding the API keys typed into it (`~/.codezal/auth.json`),
+and before a command sends a file or a command's output off the machine (`curl -d @file`, `-T`, `-F x=@file`,
+`wget --post-file`, output piped into `curl` or `nc`, `$(…)` in the address fetched, `/dev/tcp`), unless it goes
+to `localhost`.
 Commands run with variables that look like secrets removed from their environment. In `ask` mode, "always allow"
 remembers a command's first words, which the question shows, and never covers code handed to an interpreter inline
 (`python3 -c`, `node -e`). [Modes](#behaviour-worth-knowing) below has the details; these guards catch mistakes, not
@@ -191,6 +195,13 @@ by their usual key variables, and `providers` in the config file adds any other.
 is first checked by asking the provider for its models, then kept in `~/.codezal/auth.json`, a file only you can
 read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over the environment's.
 
+A provider may have several keys, from several accounts: requests go with the first, and when it reaches its limit
+(a 429 or 402 answer) or is refused, it rests, for the wait the provider names, a minute after a rate limit or an
+hour after a spent quota, while the next key takes over at once; the first is used again as soon as it works. Keys
+are kept in `auth.json` as `spares` beside the first key, and an ACP client adds or removes one with `"spare"` in
+`_codezal/providers/login` (`true`) and `_codezal/providers/logout` (its place in the list); the provider list shows
+each spare by its last four characters only. An `apiKeyCommand` that prints several lines gives several keys.
+
 **Other** in the provider list adds one at an address of your own, OpenAI or Anthropic compatible (a local server,
 a gateway): it asks for its kind of API, its address, a name and its key, which may be left empty for a server that
 needs none. The provider is asked for its models first and kept only when it answers (one that answers but lists none,
@@ -216,6 +227,12 @@ removes one again from its row with two presses of Remove.
   "thinking": "high"
 }
 ```
+
+Instead of a variable, `apiKeyCommand` names a command that prints the key, so it can stay in a password manager
+or the system keychain: `"apiKeyCommand": "security find-generic-password -s work-llm -w"` on macOS, or
+`"op read op://Private/work-llm/key"`. It runs once per start of codezal, through `sh -c` (`cmd /C` on Windows),
+and wins over the variable; when it fails, the reason is shown with the config's other problems, never what it
+printed. Only `config.json` may name one: a command in `providers.json`, which a client writes, is not run.
 
 `thinking` sets how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`. Anthropic models get it as
 their effort level, with a summary of their reasoning shown; OpenAI's APIs get `reasoning_effort` (`xhigh` and
@@ -379,7 +396,9 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   their output.
   Long command output keeps its end, where errors and results are, and the whole output is saved to a temporary
   file readable only by you, whose path the model is given. `"imageInput": false` in the config turns pictures off
-  for models that cannot take them. `read` also gives the model a PDF whole, pages and all, up to 10 MB and 100
+  for models that cannot take them. A request carries the newest pictures that fit in 4 MB, and for DeepSeek's
+  models, which take four at most, the newest four; a note stands in for each older one, so a session full of
+  screenshots is not refused at every later request. `read` also gives the model a PDF whole, pages and all, up to 10 MB and 100
   pages, as does a PDF attached to a message; a request carries the newest PDFs that fit in 100 pages. A model
   gets PDFs when models.dev's list, which codezal comes with, says it reads them (on OpenCode Go, for example,
   some models do and others do not); a model the list does not have gets them only on Anthropic's and OpenAI's
@@ -402,10 +421,13 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
 - **Compaction.** When the context passes the model's context window (see Context windows above) minus a reserve, or
   the provider refuses a request as too long, the older part of the conversation is replaced by notes and about the
   newest 20k tokens are kept as they are. The context is what the last call measured plus an estimate of the tool
-  output added since. The reserve is 15% of the window or a full answer plus 4096 tokens, whichever is larger. The
-  summariser gets the old part as a transcript and updates the notes of an earlier compaction rather than summarising
-  them again; a request still being worked on is kept word for word, and the files read and changed with `read`,
-  `write` and `edit` are listed after the notes, carried from one compaction to the next. `/compact` compacts at once;
+  output added since. The reserve is 15% of the window or a full answer plus 4096 tokens, whichever is larger.
+  Before a summary, the output of older tool calls is cleared, each replaced by a line naming the call, which the
+  model can run again; when that leaves room enough, no summary is made and no model call is paid for. The latest
+  five results, errors and results with pictures or documents stay whole. The summariser gets the old part as a
+  transcript and updates the notes of an earlier compaction rather than summarising them again; a request still
+  being worked on is kept word for word, and the files read and changed with `read`, `write` and `edit` are listed
+  after the notes, carried from one compaction to the next. `/compact` compacts at once;
   words after it tell the summariser what to concentrate on (`/compact keep the migration plan`). `compaction` in the
   config changes this: `{"auto": false, "reserveTokens": 50000, "keepRecentTokens": 8000}` (with `auto` off it still
   happens when a request is refused as too long). `limitTokens` compacts by that size at the latest, whatever the
@@ -426,6 +448,10 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   `[GOAL_BLOCKED]`), the turn goes on with a short note sending it back, up to 30 times. `/goal pause`, `/goal
   resume` and `/goal stop` hold, take up and drop it; stopping the turn drops it too. The goal is kept with the
   session, so it stands when the session is opened again.
+- **Answers that stop short.** When the model ends a turn with an empty answer, or with steps of the task list it
+  kept in that turn still open, it is sent back once with a note saying so, which clients show as the agent's,
+  not yours. Some providers end a run of tool calls with an empty message, and an unfinished list is easily taken
+  for finished work. A model that stops again after the note is let stop.
 - **Rewind.** Before each of your messages and when its turn ends, the files of the project are recorded, so
   `/rewind` (or Esc twice on an empty input) can take you back to an earlier message: choose "Conversation and
   files" to put back what the turns since then changed, or "Conversation only" to keep the files. What you or
@@ -471,6 +497,31 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   asked: the reviewer's reason, or that every mode asks about it. Its yes is never remembered, and each
   review is a model call that is paid for. A repository's own config may not choose it, since it asks less than
   `ask`.
+  `sandbox` (macOS only, for now) runs commands without asking inside the system's sandbox (`sandbox-exec`). A
+  command there may write in the project and its git folder (a worktree's too), the temporary folders and the
+  package managers' caches, and nowhere else; it cannot read Codezal's own folder, where the API keys are, or the
+  usual credential folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.config/gh`),
+  however a path to them is spelled, nor change the repository's settings, hooks and pointers (`.git/config`,
+  `.git/hooks`, `.git/commondir`), which `git` follows outside the sandbox. The sandbox shuts writing, not reading,
+  so a command naming a path outside the project and the places it may write is asked about as in `ask` (redirects
+  and substitutions included, a path through a variable not); allowed, it still runs in the sandbox. What the
+  project holds stays writable, so a build script or a nested repository's settings changed there are not guarded:
+  they take effect when you, or a tool outside the sandbox, run them later. Edits inside the project run unasked
+  too, except in a git folder, and so does `fetch` while commands may use the network; anything else is asked about
+  as in `ask`, as is what every mode asks about. When the sandbox refuses part of a command (it says "Operation not
+  permitted"), you are asked whether to run it again outside the sandbox, with that reason shown; a command you were
+  asked about for another reason (a deletion outside the project, an upload) and allowed runs outside it. More
+  folders to write in, and whether commands may reach the network (they may unless told otherwise; this machine
+  stays reachable either way), go in the config:
+
+  ```json
+  { "sandbox": { "writableRoots": ["~/.gradle", "/opt/build-cache"], "network": false } }
+  ```
+
+  A command started in the background is not asked about when the sandbox refuses it; its output shows the refusal.
+  Nor is a connection shut with the network off, which programs report as their own connection error (`curl: (7)
+  Couldn't connect`), not as the sandbox's. A repository's own config may not choose this mode or change these
+  settings.
   `plan` is for working out what to do before anything is changed. The model is told to look around, ask about
   choices that are yours, and end with a plan between `<proposed_plan>` lines. `write` and `edit` are refused, as
   is the to-do list. A shell command runs unasked only when every command in it only reads (`ls`, `cat`, `rg`,
@@ -562,7 +613,11 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   120) and refuses pictures, PDFs and other files that are not text. Past 50 KB the model gets the start and the
   path of a file with the whole text. It is asked about in every mode but full access, since an address can carry
   what the model has read to another server, and "always allow" covers the site asked about (`docs.rs`, with or
-  without `www.`), not every address.
+  without `www.`), not every address. What a page, a web search or an MCP server gives back reaches the model
+  between markers that say it was written by others and is data, not instructions; each block's markers carry an
+  id of their own, so the text cannot end the block early, and invisible characters (zero-width, direction
+  overrides, Unicode tags), which hide words from a reader but not from the model, are taken out. The terminal UI
+  and editors show the content alone.
 - **Web search.** `web_search` asks the model provider to search the web with its own search, in a request of its
   own to the same model, and gives the model the answer with the pages it came from. Only the Anthropic
   (`anthropic`) and OpenAI Responses (`_openai-responses`) APIs have one, and the tool is offered on their own
