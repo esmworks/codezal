@@ -664,6 +664,14 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   works in the same worktree. A worktree is not made in plan mode or in a review, and needs a repository with a
   commit.
 
+  With `"background": true` the call returns at once and the subagent works while the turn goes on or ends; at
+  most four run in the background per session. When one finishes, its answer comes to the model as news,
+  `[Background subagent finished: …]`, which wakes the session as a background command's end does (in a client
+  that wakes; elsewhere, as in `codezal exec`, the subagent runs in the foreground and the model is told so). No
+  one can be asked for it, so what would need permission is refused and it says what is left. Its work is not
+  shown under the call; its session holds it. It stops when the session is closed, when the session is stopped
+  while no turn runs, when the session goes to plan mode, or alone with `_codezal/session/stop_subagent`.
+
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
   Markdown files under `.agents/agents/` or `.claude/agents/` (from the working folder up to the repository root)
   or `~/.codezal/agents/`, `~/.agents/agents/` and `~/.claude/agents/`, nearest first:

@@ -210,6 +210,8 @@ pub struct Session {
     pub(crate) jobs: Arc<codezal_exec::Jobs>,
     /// The alarm the model set and what wakes the session when it is idle; see [`wake`].
     pub(crate) wake: wake::Wake,
+    /// Subagents running in the background, and the answers of those that finished.
+    pub(crate) background: crate::subagent::Background,
 }
 
 impl Drop for Session {
@@ -285,6 +287,7 @@ impl Session {
             snapshots_off: AtomicBool::new(false),
             jobs: Default::default(),
             wake: Default::default(),
+            background: Default::default(),
         }
     }
 
@@ -381,11 +384,15 @@ impl Session {
             .unwrap_or(false)
     }
 
+    /// Stops the running turn; with none running, the subagents working in the background, which are then all
+    /// that runs.
     pub fn cancel(&self) {
         if let Ok(t) = self.turn.lock() {
             if let Some(t) = t.as_ref() {
                 t.cancel.cancel();
                 self.wake.hush();
+            } else {
+                self.background.stop_all();
             }
         }
     }
@@ -1173,6 +1180,10 @@ impl Session {
             return Err(RpcError::invalid_params(
                 "this system has no sandbox for commands",
             ));
+        }
+        // A plan changes nothing, so nothing goes on changing files in the background either.
+        if mode == MODE_PLAN {
+            self.background.stop_all();
         }
         self.state.lock().await.mode = mode.into();
         Ok(())

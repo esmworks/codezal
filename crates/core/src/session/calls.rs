@@ -222,14 +222,15 @@ impl Session {
             .collect()
     }
 
-    /// Stops the subagent that `call_id` runs, or keeps it from starting; false when no such call is running.
+    /// Stops the subagent that `call_id` runs, or keeps it from starting, in the turn or in the background; false
+    /// when no such call is running.
     pub fn stop_subagent(&self, call_id: &str) -> bool {
         let stop = self
             .subagent_stops
             .lock()
             .ok()
             .and_then(|all| all.get(call_id).cloned());
-        stop.map(|t| t.cancel()).is_some()
+        stop.map(|t| t.cancel()).is_some() || self.background.stop(call_id)
     }
 
     /// Runs one call and tells the client its result.
