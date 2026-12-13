@@ -656,6 +656,14 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   as cancelled with what it wrote so far. Its permission questions are asked one at a time. Its session
   is saved but not listed.
 
+  With `"isolation": "worktree"` a subagent works in a git worktree of its own, under `.codezal/worktrees/` at the
+  repository's root (ignored by the repository through a `.gitignore` there), on a branch `codezal/subagent-…`
+  made from the last commit: changes not committed yet are not in it. Its answer names the branch and the files it
+  changed; nothing is brought over by itself, so the model merges with its ordinary tools, which ask as the mode
+  says. A worktree whose subagent changed nothing is removed with its branch. A follow-up with the `session_id`
+  works in the same worktree. A worktree is not made in plan mode or in a review, and needs a repository with a
+  commit.
+
   Two agents are built in: `general`, with all tools, and `explore`, which can only read and search. More are
   Markdown files under `.agents/agents/` or `.claude/agents/` (from the working folder up to the repository root)
   or `~/.codezal/agents/`, `~/.agents/agents/` and `~/.claude/agents/`, nearest first:
