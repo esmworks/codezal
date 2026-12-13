@@ -59,14 +59,23 @@ pub struct Info {
 
 /// The project a folder belongs to, from its path alone: a folder inside one of Codezal's worktrees counts as the
 /// project it was made from. Cheap enough for every row of a list.
+///
+/// On Windows either separator counts, mixed too: a worktree's path is git's spelling of the project (`C:/p`) with
+/// the system's joins after it (`C:/p\.codezal/worktrees\abc`).
 pub fn project_of(path: &str) -> &str {
-    #[cfg(not(windows))]
-    const MARKS: &[&str] = &["/.codezal/worktrees/"];
-    #[cfg(windows)]
-    const MARKS: &[&str] = &["/.codezal/worktrees/", "\\.codezal\\worktrees\\"];
-    for mark in MARKS {
-        if let Some(i) = path.find(mark) {
-            return &path[..i];
+    let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    for (i, c) in path.char_indices() {
+        if !separator(c) {
+            continue;
+        }
+        let marked = path
+            .get(i + c.len_utf8()..)
+            .and_then(|rest| rest.strip_prefix(".codezal"))
+            .and_then(|rest| rest.strip_prefix(separator))
+            .and_then(|rest| rest.strip_prefix("worktrees"))
+            .is_some_and(|rest| rest.starts_with(separator));
+        if marked {
+            return path.get(..i).unwrap_or(path);
         }
     }
     path
@@ -90,9 +99,15 @@ pub fn in_project(path: &str) -> String {
     if after_mark.is_empty() {
         project.to_owned()
     } else {
-        // Joined as the path itself is spelt: Windows takes both, and a path keyed by its text is matched only
-        // when spelt the same way, as git's `C:/p/src` and the system's `C:\p\src` are not.
-        let separator = rest.chars().next().unwrap_or(std::path::MAIN_SEPARATOR);
+        // Joined as the project is spelt: Windows takes both, and a path keyed by its text is matched only when
+        // spelt the same way, as git's `C:/p/src` and the system's `C:\p\src` are not.
+        let separator = if project.contains('/') {
+            '/'
+        } else if project.contains('\\') {
+            '\\'
+        } else {
+            rest.chars().next().unwrap_or(std::path::MAIN_SEPARATOR)
+        };
         format!("{project}{separator}{after_mark}")
     }
 }
@@ -459,6 +474,26 @@ pub(crate) mod tests {
             in_project("C:/p/.codezal/worktrees/abc/src/a.rs"),
             "C:/p/src/a.rs"
         );
+        // Git's spelling of the project with the system's joins after it, as a worktree's path is on Windows.
+        #[cfg(windows)]
+        assert_eq!(
+            in_project(r"C:/p\.codezal/worktrees\abc\src\a.rs"),
+            "C:/p/src\\a.rs"
+        );
+    }
+
+    #[test]
+    fn only_the_whole_mark_makes_a_worktree() {
+        assert_eq!(project_of("/p/.codezal/worktrees/abc"), "/p");
+        assert_eq!(
+            project_of("/p/x.codezal/worktrees/abc"),
+            "/p/x.codezal/worktrees/abc"
+        );
+        assert_eq!(
+            project_of("/p/.codezal/worktreesx/abc"),
+            "/p/.codezal/worktreesx/abc"
+        );
+        assert_eq!(project_of("/p/.codezal/worktrees"), "/p/.codezal/worktrees");
     }
 
     #[test]
