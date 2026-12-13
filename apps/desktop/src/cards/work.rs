@@ -116,10 +116,20 @@ struct Line {
     open: Option<Open>,
 }
 
+/// How long a command the turn waits on runs before the card names it. Most end within a moment, and the card
+/// would come and go with each of them; one that runs longer is the one worth seeing.
+const LONG: f64 = 5.0;
+
+/// Whether a command the turn waits on has run long enough to be named.
+fn long(since: Instant) -> bool {
+    since.elapsed().as_secs_f64() >= LONG
+}
+
 fn lines(s: &Host) -> Vec<Line> {
     let mut out = Vec::new();
     if s.live {
-        for (call, command, since) in s.cards.work.shells(&s.fold.transcript, s.foreign()) {
+        let shells = s.cards.work.shells(&s.fold.transcript, s.foreign());
+        for (call, command, since) in shells.filter(|x| long(x.2)) {
             out.push(Line {
                 key: format!("work-shell-{call}"),
                 glyph: &icons::TERMINAL,
@@ -347,6 +357,27 @@ mod tests {
         fold.apply(&done, 2);
         w.note(&done);
         assert_eq!(w.shells(&fold.transcript, false).count(), 0);
+    }
+
+    #[test]
+    fn a_short_command_leaves_the_card_alone() {
+        let mut s = Host::for_test("/p");
+        s.live = true;
+        s.fold.user("run the tests", 0);
+        for u in [
+            call("a", json!({"command": "cargo test"}), None),
+            status("a", ToolCallStatus::InProgress),
+        ] {
+            s.fold.apply(&u, 1);
+            s.cards.work.note(&u);
+        }
+        assert!(lines(&s).is_empty(), "most commands end within a moment");
+        let before = Instant::now() - std::time::Duration::from_secs_f64(LONG + 1.0);
+        s.cards
+            .work
+            .since
+            .insert("a".into(), (before, Some(before)));
+        assert_eq!(lines(&s).len(), 1);
     }
 
     #[test]
