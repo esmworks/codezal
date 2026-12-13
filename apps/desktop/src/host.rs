@@ -1089,6 +1089,12 @@ impl ComposerHost for Host {
         self.edit = TextEdit::new("");
         self.edit.focused = true;
         tx.instant();
+        // The message lands below whatever the person was reading: a timeline scrolled even a little way up
+        // goes to its end and follows from there, so the message and the reply to it show.
+        if let Some(session) = self.session.clone() {
+            self.ends_mut().set_at_end(&session, true);
+            tx.scroll_to_bottom_instant(format!("scroll-{session}"));
+        }
     }
     fn composer_stop(&mut self, tx: &mut Tx) {
         if let Some(s) = self.session.clone() {
