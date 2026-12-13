@@ -7,6 +7,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod documents;
 pub mod history;
+mod keys;
 pub mod mask;
 pub mod models;
 pub mod responses;
@@ -63,6 +64,9 @@ pub struct ProviderConfig {
     pub base_url: String,
     /// Sent with every request; holds the credential.
     pub headers: BTreeMap<String, String>,
+    /// The headers of the provider's other keys, each used in place of `headers` when the keys before it are
+    /// resting (see [`keys`]).
+    pub spares: Vec<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for ProviderConfig {
@@ -73,6 +77,7 @@ impl std::fmt::Debug for ProviderConfig {
             .field("api", &self.api)
             .field("base_url", &self.base_url)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("spares", &self.spares.len())
             .finish()
     }
 }
@@ -94,7 +99,33 @@ impl ProviderConfig {
             api,
             base_url: base_url.trim_end_matches('/').into(),
             headers,
+            spares: Vec::new(),
         }
+    }
+
+    /// The last characters of each key, its first key's first, to tell them apart without showing them.
+    pub fn key_hints(&self) -> Vec<String> {
+        keys::sets(self).into_iter().map(keys::hint).collect()
+    }
+
+    /// A config with several API keys, tried in this order when one reaches its limit; none gives no credential.
+    pub fn with_keys(id: &str, api: ApiType, base_url: &str, keys: &[String]) -> Self {
+        let mut cfg = match keys.first() {
+            Some(k) => Self::with_key(id, api, base_url, k),
+            None => ProviderConfig {
+                id: id.into(),
+                api,
+                base_url: base_url.trim_end_matches('/').into(),
+                headers: BTreeMap::new(),
+                spares: Vec::new(),
+            },
+        };
+        cfg.spares = keys
+            .iter()
+            .skip(1)
+            .map(|k| Self::with_key(id, api, base_url, k).headers)
+            .collect();
+        cfg
     }
 }
 
@@ -418,22 +449,22 @@ fn request_headers(
 pub(crate) async fn post_json(
     http: &reqwest::Client,
     url: &str,
-    headers: &BTreeMap<String, String>,
+    cfg: &ProviderConfig,
     session: Option<&str>,
     body: &Value,
 ) -> Result<reqwest::Response, ProviderError> {
-    post(http, url, headers, session, body, "text/event-stream").await
+    post(http, url, cfg, session, body, "text/event-stream").await
 }
 
 /// [`post_json`] for a request answered with one JSON body rather than a stream.
 pub(crate) async fn post_for_json(
     http: &reqwest::Client,
     url: &str,
-    headers: &BTreeMap<String, String>,
+    cfg: &ProviderConfig,
     session: Option<&str>,
     body: &Value,
 ) -> Result<Value, ProviderError> {
-    let resp = post(http, url, headers, session, body, "application/json").await?;
+    let resp = post(http, url, cfg, session, body, "application/json").await?;
     let text = resp
         .text()
         .await
@@ -444,7 +475,10 @@ pub(crate) async fn post_for_json(
                 "the provider's answer is not JSON ({e}): {}",
                 text.chars().take(500).collect::<String>()
             ),
-            &secrets(headers),
+            &keys::sets(cfg)
+                .into_iter()
+                .flat_map(secrets)
+                .collect::<Vec<_>>(),
         ))
     })
 }
@@ -452,14 +486,17 @@ pub(crate) async fn post_for_json(
 async fn post(
     http: &reqwest::Client,
     url: &str,
-    headers: &BTreeMap<String, String>,
+    cfg: &ProviderConfig,
     session: Option<&str>,
     body: &Value,
     accept: &str,
 ) -> Result<reqwest::Response, ProviderError> {
-    let headers = request_headers(headers, session);
+    let sets = keys::sets(cfg);
+    let mut at = keys::first(&cfg.id, &sets);
     let mut attempt = 0;
     loop {
+        let key = sets.get(at).copied().unwrap_or(&cfg.headers);
+        let headers = request_headers(key, session);
         let mut req = http.post(url).json(body).header("accept", accept);
         for (k, v) in &headers {
             req = req.header(k.as_str(), v.as_str());
@@ -469,7 +506,10 @@ async fn post(
                 ProviderError::Network(mask::mask(&e.to_string(), &secrets(&headers))),
                 None,
             ),
-            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            Ok(resp) if resp.status().is_success() => {
+                keys::worked(&cfg.id, key);
+                return Ok(resp);
+            }
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 let retry_after = resp
@@ -488,6 +528,22 @@ async fn post(
                 (err, retry_after)
             }
         };
+        // A key at its limit, or refused, rests, and the next key that is not resting is tried at once.
+        if sets.len() > 1 {
+            if let Some(long) = keys::rest_for(&err, retry_after) {
+                keys::rest(&cfg.id, key, long);
+                if let Some(next) = keys::next(&cfg.id, &sets, at) {
+                    tracing::warn!(
+                        "key {} of `{}` stopped ({err}); trying the next of its {} keys",
+                        keys::hint(key),
+                        cfg.id,
+                        sets.len()
+                    );
+                    at = next;
+                    continue;
+                }
+            }
+        }
         attempt += 1;
         if !err.retryable() || attempt >= RETRIES {
             return Err(err);
@@ -501,7 +557,7 @@ async fn post(
 }
 
 /// The values of the headers that carry a credential, to be masked if an error echoes them.
-fn secrets(headers: &BTreeMap<String, String>) -> Vec<&str> {
+pub(crate) fn secrets(headers: &BTreeMap<String, String>) -> Vec<&str> {
     headers
         .iter()
         .filter(|(k, _)| {
@@ -599,10 +655,14 @@ mod tests {
             ("authorization".to_string(), format!("Bearer {key}")),
             ("x-title".to_string(), "codezal desktop app".to_string()),
         ]);
+        let cfg = ProviderConfig {
+            headers,
+            ..ProviderConfig::with_keys("p", ApiType::Chat, &e.base, &[])
+        };
         let err = post_json(
             &reqwest::Client::new(),
             &e.base,
-            &headers,
+            &cfg,
             None,
             &serde_json::json!({}),
         )
@@ -615,6 +675,49 @@ mod tests {
         );
         assert!(!text.contains(key) && !text.contains("sk-proj"), "{text}");
         assert!(text.ends_with("Invalid key •••; also seen: •••"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_key_at_its_limit_or_refused_gives_way_to_the_next() {
+        let limited = serde_json::json!({"error": {"message": "Rate limit reached"}});
+        let refused = serde_json::json!({"error": {"message": "Invalid key"}});
+        let ok = serde_json::json!({"ok": true});
+        let e = testing::endpoint(vec![
+            (429, limited),
+            (200, ok.clone()),
+            (200, ok.clone()),
+            (401, refused),
+            (200, ok),
+        ])
+        .await;
+        let keys = [
+            "sk-first-000000000001".to_string(),
+            "sk-second-00000000002".to_string(),
+            "sk-third-000000000003".to_string(),
+        ];
+        let cfg = ProviderConfig::with_keys("rotation-test", ApiType::Chat, &e.base, &keys);
+        let http = reqwest::Client::new();
+        let body = serde_json::json!({});
+        // The first key is at its limit: the second answers, and the next request starts with it.
+        post_for_json(&http, &e.base, &cfg, None, &body)
+            .await
+            .unwrap();
+        post_for_json(&http, &e.base, &cfg, None, &body)
+            .await
+            .unwrap();
+        // The second is refused: the third answers.
+        post_for_json(&http, &e.base, &cfg, None, &body)
+            .await
+            .unwrap();
+        let heads = e.heads.lock().unwrap();
+        let used: Vec<char> = heads
+            .iter()
+            .map(|h| {
+                let at = h.find("bearer sk-").unwrap();
+                h[at..].lines().next().unwrap().chars().last().unwrap()
+            })
+            .collect();
+        assert_eq!(used, ['1', '2', '2', '2', '3']);
     }
 
     #[test]

@@ -341,7 +341,7 @@ impl Provider for ChatProvider {
         let resp = post_json(
             &self.http,
             &url,
-            &self.cfg.headers,
+            &self.cfg,
             req.cache_key.as_deref(),
             &body(req, &self.cfg.base_url),
         )

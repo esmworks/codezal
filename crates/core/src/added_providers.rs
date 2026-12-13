@@ -80,6 +80,7 @@ pub(crate) fn entry(
         api,
         base_url: base_url.clone(),
         headers: Default::default(),
+        spares: Vec::new(),
     };
     ProviderEntry {
         id: id.to_string(),

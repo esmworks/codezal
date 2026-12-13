@@ -17,7 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 static FOUND: OnceLock<Mutex<HashMap<String, Result<String, String>>>> = OnceLock::new();
 
-/// The key `command` prints, trimmed, or why there is none. The reason never holds what the command printed to
+/// What `command` prints, trimmed: a key, or several, one a line. Or why there is none. The reason never holds what the command printed to
 /// its output, which may be the key.
 pub(super) fn key(command: &str) -> Result<String, String> {
     let found = FOUND.get_or_init(Default::default);

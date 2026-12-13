@@ -195,6 +195,13 @@ by their usual key variables, and `providers` in the config file adds any other.
 is first checked by asking the provider for its models, then kept in `~/.codezal/auth.json`, a file only you can
 read (mode 0600); Ctrl+D in the provider list forgets it. A saved key wins over the environment's.
 
+A provider may have several keys, from several accounts: requests go with the first, and when it reaches its limit
+(a 429 or 402 answer) or is refused, it rests, for the wait the provider names, a minute after a rate limit or an
+hour after a spent quota, while the next key takes over at once; the first is used again as soon as it works. Keys
+are kept in `auth.json` as `spares` beside the first key, and an ACP client adds or removes one with `"spare"` in
+`_codezal/providers/login` (`true`) and `_codezal/providers/logout` (its place in the list); the provider list shows
+each spare by its last four characters only. An `apiKeyCommand` that prints several lines gives several keys.
+
 **Other** in the provider list adds one at an address of your own, OpenAI or Anthropic compatible (a local server,
 a gateway): it asks for its kind of API, its address, a name and its key, which may be left empty for a server that
 needs none. The provider is asked for its models first and kept only when it answers (one that answers but lists none,

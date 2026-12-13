@@ -719,6 +719,7 @@ async fn handle(
                 api,
                 base_url: req.base_url.trim_end_matches('/').to_string(),
                 headers: req.headers,
+                spares: Vec::new(),
             };
             engine.set_provider(cfg, model);
             Ok(json!({}))

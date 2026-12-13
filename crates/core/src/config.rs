@@ -188,6 +188,11 @@ impl ProviderEntry {
         ProviderConfig::with_key(&self.id, self.api, &self.base_url, key)
     }
 
+    /// The same provider with `keys`, the first used until it reaches its limit.
+    pub fn with_keys(&self, keys: &[String]) -> ProviderConfig {
+        ProviderConfig::with_keys(&self.id, self.api, &self.base_url, keys)
+    }
+
     /// Whether its environment variable holds a key.
     pub fn env_has_key(&self) -> bool {
         self.env.as_ref().is_some_and(|c| !c.headers.is_empty())
@@ -197,7 +202,8 @@ impl ProviderEntry {
 /// What earlier runs left in the home folder: saved keys and the model last picked. Not `Debug`: it holds keys.
 #[derive(Default)]
 pub struct Stored {
-    pub keys: BTreeMap<String, String>,
+    /// Each provider's saved keys, its first key first.
+    pub keys: BTreeMap<String, Vec<String>>,
     /// `provider::model`, as [`crate::qualify`] writes it.
     pub last_model: Option<String>,
 }
@@ -205,7 +211,7 @@ pub struct Stored {
 impl Stored {
     pub fn load(home: &Path) -> Stored {
         Stored {
-            keys: crate::auth::load(home),
+            keys: crate::auth::load_keys(home),
             last_model: saved_text(home, "model"),
         }
     }
@@ -1053,7 +1059,7 @@ fn legacy_id(p: &FileProvider) -> String {
 fn provider_entries(
     file: &FileConfig,
     env: &dyn Fn(&str) -> Option<String>,
-    saved: &BTreeMap<String, String>,
+    saved: &BTreeMap<String, Vec<String>>,
     problems: &mut Vec<String>,
 ) -> Result<Vec<ProviderEntry>> {
     let mut out: Vec<ProviderEntry> = Vec::new();
@@ -1088,6 +1094,7 @@ fn provider_entries(
             api,
             base_url: base_url.clone(),
             headers: Default::default(),
+            spares: Vec::new(),
         };
         // A known provider written into the file keeps its usual variable unless the file names another, but only
         // at its usual address: the key for api.openai.com must not go to a local server that took the id.
@@ -1105,10 +1112,19 @@ fn provider_entries(
                 })
                 .ok()
         });
-        let env_cfg = match commanded.or_else(|| api_key_env.as_deref().and_then(env)) {
-            Some(k) => ProviderConfig::with_key(&id, api, &base_url, &k),
-            None => keyless,
-        };
+        // A command may print several keys, one a line: the first is used, the others when it reaches its limit.
+        let commanded: Option<Vec<String>> = commanded.map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        });
+        let env_cfg =
+            match commanded.or_else(|| api_key_env.as_deref().and_then(env).map(|k| vec![k])) {
+                Some(keys) => ProviderConfig::with_keys(&id, api, &base_url, &keys),
+                None => keyless,
+            };
         out.push(ProviderEntry {
             name: p
                 .name
@@ -1117,7 +1133,7 @@ fn provider_entries(
                 .unwrap_or_else(|| id.clone()),
             saved: saved
                 .get(&id)
-                .map(|k| ProviderConfig::with_key(&id, api, &base_url, k)),
+                .map(|keys| ProviderConfig::with_keys(&id, api, &base_url, keys)),
             env: Some(env_cfg),
             id,
             api,
@@ -1144,7 +1160,7 @@ fn provider_entries(
             api: k.api,
             saved: saved
                 .get(k.id)
-                .map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, key)),
+                .map(|keys| ProviderConfig::with_keys(k.id, k.api, &base_url, keys)),
             env: env(k.env).map(|key| ProviderConfig::with_key(k.id, k.api, &base_url, &key)),
             base_url,
             api_key_env: Some(k.env.into()),
@@ -1445,7 +1461,7 @@ mod tests {
         Stored {
             keys: keys
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
                 .collect(),
             last_model: last.map(str::to_string),
         }
@@ -1531,6 +1547,15 @@ mod tests {
             "{headers}"
         );
         assert!(!c.providers[1].env_has_key());
+        // Several lines are several keys, the first used first.
+        let file: FileConfig = serde_json::from_str(
+            r#"{"providers":{"work":{"apiType":"openai","baseUrl":"http://w","apiKeyCommand":"printf 'k-one\\n\\nk-two\\n'"}}}"#,
+        )
+        .unwrap();
+        let many = Config::from_parts(Path::new("/h"), file, &env).unwrap();
+        let cfg = many.providers[0].env.as_ref().unwrap();
+        assert_eq!(cfg.spares.len(), 1);
+        assert!(format!("{:?}", cfg.spares[0]).contains("k-two"));
         assert!(
             c.config_problems
                 .iter()
