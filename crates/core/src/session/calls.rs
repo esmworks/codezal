@@ -329,6 +329,9 @@ impl Session {
         if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
             return self.run_subagent(eng, client, c, cancel).await;
         }
+        if c.name == super::advisor::NAME && registry.get(&c.name).is_some() {
+            return self.run_advisor(eng, client, cancel).await;
+        }
         // Asking needs the client, which a tool does not get; the checks before it (rules, hooks) still apply.
         if c.name == crate::question::NAME && registry.get(&c.name).is_some() {
             let ready = match self.prepare(eng, client, registry, c, cancel).await {

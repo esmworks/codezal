@@ -473,6 +473,7 @@ impl Session {
                 provider,
                 eng.config.web_search,
                 eng.config.search_engine.as_ref(),
+                eng.config.advisor_model.is_some(),
             ),
             window,
         );

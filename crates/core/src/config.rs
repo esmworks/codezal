@@ -64,6 +64,9 @@ pub struct Config {
     /// The search engine `web_search` uses with every provider in place of the provider's own search, when the
     /// config names one (`searchEngine`); `webSearch: false` still turns searching off.
     pub search_engine: Option<std::sync::Arc<codezal_tools::web_engine::Engine>>,
+    /// The model the `advisor` tool asks (`advisorModel`, `provider::model` or a model of the provider in use);
+    /// unset, the model gets no advisor. Only the person's own config names it: the whole conversation goes there.
+    pub advisor_model: Option<String>,
     /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
     /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.
     pub tool_search: Option<bool>,
@@ -319,6 +322,7 @@ pub(crate) struct FileConfig {
     image_input: Option<bool>,
     pdf_input: Option<bool>,
     web_search: Option<bool>,
+    advisor_model: Option<String>,
     tool_search: Option<bool>,
     keep_cache_warm: Option<u64>,
     thinking: Option<String>,
@@ -909,6 +913,10 @@ impl Config {
             pdf_input: file.pdf_input,
             web_search: file.web_search,
             search_engine,
+            advisor_model: file
+                .advisor_model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty()),
             tool_search: file.tool_search,
             keep_cache_warm: file.keep_cache_warm.unwrap_or(0),
             keep_warm_every: env("CODEZAL_KEEP_WARM_EVERY")

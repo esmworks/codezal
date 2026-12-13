@@ -34,6 +34,7 @@ use crate::prices::Tokens;
 use crate::snapshot::Snapshots;
 use crate::{Client, Engine};
 
+pub(crate) mod advisor;
 mod auto;
 mod calls;
 mod checkpoints;
@@ -870,6 +871,7 @@ impl Session {
                     provider.as_ref(),
                     eng.config.web_search,
                     eng.config.search_engine.as_ref(),
+                    eng.config.advisor_model.is_some(),
                 ),
                 eng.context_window(model_override.as_deref()),
             );
@@ -1191,12 +1193,14 @@ impl Session {
 }
 
 /// The tool definitions a request carries: all of the session's, but `web_search` only where it has somewhere to
-/// search ([`codezal_tools::websearch::route`]), since elsewhere every call of it would fail.
+/// search ([`codezal_tools::websearch::route`]), and `advisor` only where the config names its model, since
+/// elsewhere every call of them would fail.
 fn offered(
     registry: &Registry,
     provider: &dyn Provider,
     web_search: Option<bool>,
     engine: Option<&Arc<codezal_tools::web_engine::Engine>>,
+    advises: bool,
 ) -> Vec<ToolSpec> {
     let searches = codezal_tools::websearch::route(web_search, engine, provider.search_support())
         != codezal_tools::websearch::Route::Off;
@@ -1204,6 +1208,7 @@ fn offered(
         .specs()
         .into_iter()
         .filter(|t| searches || t.name != codezal_tools::websearch::NAME)
+        .filter(|t| advises || t.name != advisor::NAME)
         .collect()
 }
 
@@ -1213,6 +1218,7 @@ pub(crate) fn base_tools() -> Registry {
     let mut r = Registry::builtin();
     r.add(Arc::new(crate::question::QuestionTool));
     r.add(Arc::new(wake::ScheduleWakeupTool));
+    r.add(Arc::new(advisor::AdvisorTool));
     r
 }
 
@@ -1258,6 +1264,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_advisor_is_offered_only_when_the_config_names_its_model() {
+        use codezal_providers::{make_provider, ApiType, ProviderConfig};
+        let registry = base_tools();
+        let p = make_provider(
+            ProviderConfig::with_key("p", ApiType::Chat, "http://127.0.0.1:1", "k"),
+            codezal_providers::http_client(),
+        );
+        let advises = |named| {
+            offered(&registry, p.as_ref(), None, None, named)
+                .iter()
+                .any(|t| t.name == advisor::NAME)
+        };
+        assert!(advises(true));
+        assert!(!advises(false));
+    }
+
+    #[test]
     fn web_search_is_offered_only_where_the_provider_searches() {
         use codezal_providers::{make_provider, ApiType, ProviderConfig};
         let registry = Registry::builtin();
@@ -1266,7 +1289,7 @@ mod tests {
                 ProviderConfig::with_key("p", api, base, "k"),
                 codezal_providers::http_client(),
             );
-            offered(&registry, p.as_ref(), choice, None)
+            offered(&registry, p.as_ref(), choice, None, false)
                 .iter()
                 .any(|t| t.name == codezal_tools::websearch::NAME)
         };
@@ -1302,13 +1325,13 @@ mod tests {
             codezal_providers::http_client(),
         );
         assert_eq!(
-            offered(&registry, p.as_ref(), Some(true), None).len() + 1,
+            offered(&registry, p.as_ref(), Some(true), None, false).len() + 1,
             registry.specs().len()
         );
         // A search engine in the config gives every provider the search, unless `webSearch` turns it off.
         let engine = Arc::new(codezal_tools::web_engine::Engine::brave(None));
         let searches = |choice| {
-            offered(&registry, p.as_ref(), choice, Some(&engine))
+            offered(&registry, p.as_ref(), choice, Some(&engine), false)
                 .iter()
                 .any(|t| t.name == codezal_tools::websearch::NAME)
         };
