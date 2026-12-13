@@ -22,6 +22,8 @@ const MOST_INPUT_CHARS: usize = 1500;
 const MOST_TOKENS: u32 = 1024;
 /// Longest title kept, in characters, as for one taken from the message.
 const MOST_TITLE_CHARS: usize = 80;
+/// The longest the call may take: a few words come in seconds, and a provider that hangs must not keep the session.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 const SYSTEM: &str = "You name chats for a list. You get the user's first message and the assistant's answer. \
 Write a title of 3 to 6 words in the language of the user's message, in sentence case (capitals only where the \
@@ -123,7 +125,13 @@ impl Session {
             // A title needs little thought; where the session reasons at a level, it is asked at the lowest.
             effort: effort.map(|_| "low".to_string()),
         };
-        let Ok((text, _, tokens)) = collect_text(provider.as_ref(), &req).await else {
+        // Given up when the session closes meanwhile, so nothing is written for a session that is gone.
+        let closing = self.wake.closing();
+        let answer = tokio::select! {
+            a = tokio::time::timeout(TIMEOUT, collect_text(provider.as_ref(), &req)) => a,
+            _ = closing.cancelled() => return,
+        };
+        let Ok(Ok((text, _, tokens))) = answer else {
             return;
         };
         let provider_id = eng.provider_id(model_override.as_deref());
@@ -132,6 +140,9 @@ impl Session {
         let Some(title) = cleaned(&text) else {
             return;
         };
+        if eng.session(&self.id).is_none() {
+            return;
+        }
         {
             let mut st = self.state.lock().await;
             // Renamed meanwhile: the person's title stays.

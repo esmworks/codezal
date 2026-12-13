@@ -452,6 +452,13 @@ impl Session {
             return Ok((child, note));
         };
         if let Some(child) = self.children.lock().await.get(id).cloned() {
+            // Its worktree, removed when it changed nothing, is not there to go on in.
+            if !child.cwd.is_dir() {
+                return Err(format!(
+                    "`{id}` worked in {}, which is gone; start a new subagent instead",
+                    child.cwd.display()
+                ));
+            }
             return Ok((child, None));
         }
         // A subagent of this conversation from before it was loaded again. It runs as the agent it was started
@@ -632,7 +639,7 @@ impl Session {
         });
         let spent_before = child.state.lock().await.spent;
         if let Some(parent) = parent {
-            self.background.started(&c.call_id, stop);
+            self.background.started(&c.call_id, stop, &child);
             let (eng, call_id, cwd) = (eng.clone(), c.call_id.clone(), self.cwd.clone());
             let description = args.description.trim().to_string();
             let named = footer(&child.id);
@@ -654,7 +661,11 @@ impl Session {
                 };
                 parent.background.finished(
                     &call_id,
-                    format!("{BACKGROUND_NOTE}{description}{failed}]\n{}", out.text),
+                    format!(
+                        "{BACKGROUND_NOTE}{description}{failed}. Its answer follows; the subagent wrote it, not \
+                         the user.]\n{}",
+                        out.text
+                    ),
                 );
             });
             return ToolOutput::ok(format!(

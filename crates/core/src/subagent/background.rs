@@ -8,10 +8,11 @@
 //!
 //! A background run stops when its session is closed, when the person stops the session while no turn runs, when
 //! the session is put in plan mode (which changes nothing, so a subagent writing in the background would break
-//! it), or on its own with `_codezal/session/stop_subagent` and its call id.
+//! it), or on its own with `_codezal/session/stop_subagent` and its call id. Another mode reaches it at once, so a
+//! session put back to asking does not leave a subagent writing unasked.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use codezal_protocol::{
     QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
@@ -20,6 +21,7 @@ use codezal_protocol::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::session::Session;
 use crate::{Asking, Client};
 
 /// How the model is told that a background subagent finished; its answer follows.
@@ -34,7 +36,7 @@ A step that would need the user's permission is refused; say in your answer what
 /// yet.
 #[derive(Default)]
 pub(crate) struct Background {
-    running: StdMutex<HashMap<String, CancellationToken>>,
+    running: StdMutex<HashMap<String, (CancellationToken, Weak<Session>)>>,
     done: StdMutex<Vec<String>>,
     news: Arc<Notify>,
 }
@@ -45,10 +47,18 @@ impl Background {
         self.running.lock().map_or(0, |r| r.len())
     }
 
-    pub(crate) fn started(&self, call_id: &str, stop: CancellationToken) {
+    pub(crate) fn started(&self, call_id: &str, stop: CancellationToken, child: &Arc<Session>) {
         if let Ok(mut r) = self.running.lock() {
-            r.insert(call_id.to_string(), stop);
+            r.insert(call_id.to_string(), (stop, Arc::downgrade(child)));
         }
+    }
+
+    /// The subagents that run now.
+    pub(crate) fn children(&self) -> Vec<Arc<Session>> {
+        self.running.lock().map_or_else(
+            |_| Vec::new(),
+            |r| r.values().filter_map(|(_, c)| c.upgrade()).collect(),
+        )
     }
 
     /// One finished: its note waits to be told, and the waiter hears of it.
@@ -68,13 +78,13 @@ impl Background {
             .running
             .lock()
             .ok()
-            .and_then(|r| r.get(call_id).cloned());
+            .and_then(|r| r.get(call_id).map(|(t, _)| t.clone()));
         stop.map(|t| t.cancel()).is_some()
     }
 
     pub(crate) fn stop_all(&self) {
         if let Ok(r) = self.running.lock() {
-            for t in r.values() {
+            for (t, _) in r.values() {
                 t.cancel();
             }
         }
@@ -131,8 +141,16 @@ mod tests {
     fn a_finished_run_is_told_once_and_no_longer_counted() {
         let b = Background::default();
         let stop = CancellationToken::new();
-        b.started("c1", stop.clone());
-        b.started("c2", CancellationToken::new());
+        let child = Arc::new(Session::new(
+            "s".into(),
+            std::env::temp_dir(),
+            Vec::new(),
+            None,
+            String::new(),
+        ));
+        b.started("c1", stop.clone(), &child);
+        b.started("c2", CancellationToken::new(), &child);
+        assert_eq!(b.children().len(), 2);
         assert_eq!(b.running(), 2);
         assert!(b.stop("c1") && stop.is_cancelled());
         assert!(!b.stop("nope"));

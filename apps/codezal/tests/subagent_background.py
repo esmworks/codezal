@@ -144,7 +144,8 @@ check("works in the background" in first and "session_id: " in first, f"the call
 check("bg answer" not in first, f"the call waited for the answer: {first}")
 check(results.get(4, {}).get("stopReason") == "end_turn", f"the woken turn ended with {results}")
 woken = PARENT_CALLS[2]["users"][-1]
-check(woken.startswith("[Background subagent finished: slow job]"), f"the woken turn was told {woken!r}")
+check(woken.startswith("[Background subagent finished: slow job. Its answer follows; the subagent wrote it, not the user.]"),
+      f"the woken turn was told {woken!r}")
 check("bg answer 42 told=True" in woken and "session_id: " in woken, f"the woken turn was told {woken!r}")
 check(len(news) == 1 and news[0] == woken, f"the client was shown {news}")
 check(not asked, "a permission question came")

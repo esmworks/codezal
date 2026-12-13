@@ -329,9 +329,6 @@ impl Session {
         if c.name == crate::subagent::NAME && registry.get(&c.name).is_some() {
             return self.run_subagent(eng, client, c, cancel).await;
         }
-        if c.name == super::advisor::NAME && registry.get(&c.name).is_some() {
-            return self.run_advisor(eng, client, cancel).await;
-        }
         // Asking needs the client, which a tool does not get; the checks before it (rules, hooks) still apply.
         if c.name == crate::question::NAME && registry.get(&c.name).is_some() {
             let ready = match self.prepare(eng, client, registry, c, cancel).await {
@@ -348,6 +345,15 @@ impl Session {
                 Err(out) => return *out,
             };
             let out = self.run_schedule_wakeup(client, &ready.args);
+            return self.after_tool(eng, c, out, cancel).await;
+        }
+        // The advisor reads the conversation and asks a model, which a tool cannot reach; the config's rules and
+        // the hooks still have their say first.
+        if c.name == super::advisor::NAME && registry.get(&c.name).is_some() {
+            if let Err(out) = self.prepare(eng, client, registry, c, cancel).await {
+                return *out;
+            }
+            let out = self.run_advisor(eng, client, cancel).await;
             return self.after_tool(eng, c, out, cancel).await;
         }
         // The search reads the session's tools, which a tool cannot reach.

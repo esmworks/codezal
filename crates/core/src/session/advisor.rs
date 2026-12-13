@@ -78,6 +78,16 @@ fn request_text(system: &str, transcript: &str) -> String {
     )
 }
 
+/// The conversation as text of about `room` tokens. The transcript leaves summaries out; in a compacted session
+/// the summary is all there is of the task and the work before it, so it goes first.
+fn conversation(items: &[Item], room: usize) -> String {
+    let summary = crate::compact::previous_summary(items)
+        .map(|s| format!("[Summary of the conversation before what follows]\n{s}\n\n"))
+        .unwrap_or_default();
+    let room = room.saturating_sub(crate::compact::text_tokens(&summary));
+    format!("{summary}{}", crate::compact::transcript(items, room))
+}
+
 /// The start of `text` up to `most` characters, cut at a character.
 fn clipped(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
@@ -124,7 +134,7 @@ impl Session {
             &self.system_prompt(eng, planning, client.wakes()),
             MOST_SYSTEM_CHARS.min(budget),
         );
-        let transcript = crate::compact::transcript(
+        let transcript = conversation(
             &items,
             budget.saturating_sub(crate::compact::text_tokens(&system)),
         );
@@ -168,6 +178,27 @@ mod tests {
     fn instructions_are_cut_at_a_character() {
         assert_eq!(clipped("abc", 5), "abc");
         assert_eq!(clipped("çğüş", 2), "çğ\n[… cut …]");
+    }
+
+    #[test]
+    fn a_compacted_session_s_summary_comes_first() {
+        let items = vec![
+            Item::summary("The user asked to port the parser to Rust."),
+            Item::user_text("go on"),
+            Item::Assistant {
+                text: "Porting the lexer now.".into(),
+            },
+        ];
+        let text = conversation(&items, 10_000);
+        assert!(
+            text.starts_with("[Summary of the conversation before what follows]\nThe user asked"),
+            "{text}"
+        );
+        assert!(
+            text.contains("go on") && text.contains("Porting the lexer"),
+            "{text}"
+        );
+        assert!(!conversation(&items[1..], 10_000).contains("Summary of"));
     }
 
     #[test]

@@ -2,9 +2,11 @@
 
 Usage: subagent_worktree.py <codezal binary> <scratch dir>. Exits non-zero with a message when a check fails.
 
-The project is a repository. The parent starts a subagent with isolation `worktree`, which writes a file; the file
-lands in the worktree, not in the project, and the answer names the branch and the file. The parent continues the
-subagent with its session_id, and the follow-up writes in the same worktree.
+The project is a repository. The parent starts a subagent with isolation `worktree`, which first finds the
+project's files there (the ignore file that hides the worktrees from the project must not hide the worktree's own
+files from it), then writes a file; the file lands in the worktree, not in the project, and the answer names the
+branch and the file. The parent continues the subagent with its session_id, and the follow-up writes in the same
+worktree.
 """
 
 import json
@@ -17,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXE, SCRATCH = sys.argv[1], sys.argv[2]
 RESULTS = []
+FOUND = []
 
 
 def text(m):
@@ -42,9 +45,15 @@ class Provider(BaseHTTPRequestHandler):
         tools = [text(m) for m in msgs if m["role"] == "tool"]
         last_is_tool = msgs[-1]["role"] == "tool"
         if "working as a subagent" in system:
+            name = "c.txt" if "WT2" in users[-1] else "b.txt"
+            if not last_is_tool and name == "b.txt":
+                return self.stream([{"tool_calls": [call("f", "find", {"pattern": "*.txt"})]}], "tool_calls")
+            if last_is_tool and name == "b.txt" and len(tools) == 1:
+                FOUND.append(tools[-1])
+                return self.stream([{"tool_calls": [call("w", "write", {"path": name, "content": "from child\n"})]}],
+                                   "tool_calls")
             if last_is_tool:
                 return self.stream([{"content": "child done"}], "stop")
-            name = "c.txt" if "WT2" in users[-1] else "b.txt"
             return self.stream([{"tool_calls": [call("w", "write", {"path": name, "content": "from child\n"})]}],
                                "tool_calls")
         if not tools:
@@ -127,6 +136,7 @@ agent.wait()
 
 check(result.get("stopReason") == "end_turn", f"the turn ended with {result}")
 check(len(RESULTS) == 2, f"the parent got {RESULTS}")
+check(len(FOUND) == 1 and "a.txt" in FOUND[0], f"the subagent's find in its worktree gave {FOUND}")
 first, second = RESULTS
 branch = re.search(r"branch (codezal/subagent-\w+)", first)
 check(branch is not None and "b.txt" in first and "child done" in first, f"the first answer was {first}")

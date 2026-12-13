@@ -78,12 +78,12 @@ pub(crate) async fn make(cwd: &Path, id: &str) -> Result<Made, String> {
     let folder = root.join(FOLDER);
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
-    // Ignores the folder's whole content, this file too, so neither the repository nor its searches see it.
+    // Ignores what is directly in the folder, the worktrees and this file, so neither the repository nor the
+    // parent's searches see them. Anchored, it matches nothing inside a worktree: a bare `*` would, and the
+    // subagent's own searches, which read the ignore files of the folders above them, would find nothing.
     let ignore = folder.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, "*\n")
-            .map_err(|e| format!("cannot write {}: {e}", ignore.display()))?;
-    }
+    std::fs::write(&ignore, "/*\n")
+        .map_err(|e| format!("cannot write {}: {e}", ignore.display()))?;
     let path = folder.join(&short);
     let branch = format!("{BRANCH_PREFIX}{short}");
     let shown = path.to_string_lossy().into_owned();
@@ -92,15 +92,20 @@ pub(crate) async fn make(cwd: &Path, id: &str) -> Result<Made, String> {
         &["worktree", "add", "-q", "-b", &branch, &shown, "HEAD"],
     )
     .await?;
-    // The same folder of the copy as the parent's of the repository.
-    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let inner = real.strip_prefix(&root).unwrap_or(Path::new(""));
+    // The same folder of the copy as the parent's of the repository, as git says it: a path of the folder would
+    // not compare with git's on Windows, where one is written `\\?\C:\…` and the other `C:/…`.
+    let inner = git(cwd, &["rev-parse", "--show-prefix"])
+        .await
+        .unwrap_or_default();
     let dirty = !git(&root, &["status", "--porcelain"])
         .await
         .unwrap_or_default()
         .is_empty();
     Ok(Made {
-        cwd: path.join(inner),
+        cwd: inner
+            .split('/')
+            .filter(|c| !c.is_empty())
+            .fold(path, |p, c| p.join(c)),
         note: dirty.then(|| {
             "Your folder has changes not committed yet; the worktree was made from the last commit and has none \
              of them."
@@ -136,7 +141,8 @@ pub(crate) async fn after_run(parent_cwd: &Path, child_cwd: &Path) -> Option<Str
             .is_ok()
             && git(parent_cwd, &["branch", "-d", &branch]).await.is_ok();
         return Some(if removed {
-            "It changed nothing, so its worktree was removed.".to_string()
+            "It changed nothing, so its worktree was removed; a follow-up needs a new subagent."
+                .to_string()
         } else {
             format!(
                 "It changed nothing. Its worktree {shown} (branch {branch}) could not be removed."
@@ -220,7 +226,11 @@ mod tests {
     async fn an_unchanged_worktree_is_removed_with_its_branch() {
         let (_d, root) = repo();
         let made = make(&root.join("src"), "1234abcd-ef").await.unwrap();
-        assert_eq!(made.cwd, root.join(".codezal/worktrees/1234abcd/src"));
+        assert!(
+            made.cwd.ends_with(Path::new("1234abcd").join("src")),
+            "{}",
+            made.cwd.display()
+        );
         assert!(made.cwd.join("a.txt").exists());
         assert!(made.note.is_none());
         // The repository does not see the worktrees.

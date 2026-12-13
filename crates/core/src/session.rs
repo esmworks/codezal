@@ -794,11 +794,13 @@ impl Session {
             self.turn_ended(eng, start).await;
         }
         // A better title than the message's first line, once the model has answered it; not for a subagent's
-        // session, which its task names, a turn that was stopped, or an unattended run (`codezal exec`), whose
-        // process often ends with the turn and would cut the call off after paying for it.
+        // session, which its task names, a skill run, which its command names, a turn that was stopped, or an
+        // unattended run (`codezal exec`), whose process often ends with the turn and would cut the call off after
+        // paying for it.
         if let (Some(derived), Ok(r)) = (derived, &result) {
             if eng.config.auto_title
                 && self.parent.is_none()
+                && !derived.starts_with("/skill:")
                 && matches!(r.stop_reason, StopReason::EndTurn)
                 && client.asking() != crate::Asking::Nobody
             {
@@ -1204,9 +1206,14 @@ impl Session {
                 "this system has no sandbox for commands",
             ));
         }
-        // A plan changes nothing, so nothing goes on changing files in the background either.
+        // A plan changes nothing, so nothing goes on changing files in the background either; another mode
+        // reaches the subagents working there at once.
         if mode == MODE_PLAN {
             self.background.stop_all();
+        } else {
+            for child in self.background.children() {
+                child.state.lock().await.mode = mode.into();
+            }
         }
         self.state.lock().await.mode = mode.into();
         Ok(())

@@ -118,9 +118,10 @@ pub mod method {
     /// show the subagent session `subagentId` of session `sessionId` as `session/load` would, without opening it.
     /// A `subagent` call names that session in `_meta.codezal.subagentSessionId` once it has one.
     pub const SESSION_HISTORY: &str = "_codezal/session/history";
-    /// Stops one subagent of the running turn, Codezal's own: `{sessionId, toolCallId}`, the `subagent` call
-    /// that runs it. One still waiting for its turn to start never starts. The turn goes on, and the call ends
-    /// as cancelled with what the subagent wrote so far.
+    /// Stops one subagent, Codezal's own: `{sessionId, toolCallId}`, the `subagent` call that runs it, in the
+    /// running turn or in the background. One still waiting for its turn to start never starts. The turn goes on,
+    /// and the call ends as cancelled with what the subagent wrote so far; a background one tells its answer as
+    /// news, as cancelled.
     pub const SESSION_STOP_SUBAGENT: &str = "_codezal/session/stop_subagent";
     /// Lists the commands the session's `bash` runs in the background, Codezal's own: `{sessionId}` gives
     /// [`JobsResult`]. Ended ones stay listed with how they ended.
