@@ -56,7 +56,9 @@ pub fn root(home: &Path) -> PathBuf {
 /// The project a working folder belongs to: its repository, or the folder itself outside one.
 fn project(cwd: &Path) -> PathBuf {
     let cwd = crate::folders::real(cwd);
-    crate::prompt::git_root(&cwd).unwrap_or(cwd)
+    let root = crate::prompt::git_root(&cwd).unwrap_or(cwd);
+    // A chat working in a worktree of the project keeps the project's memory, not one of its own.
+    PathBuf::from(codezal_worktree::project_of(&root.to_string_lossy()))
 }
 
 /// A path as one folder name: every character that is not a letter, a digit, `.` or `_` becomes `-`.
@@ -344,6 +346,21 @@ pub fn shared_section(home: &Path, cwd: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_s_worktree_keeps_its_project_s_memory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().canonicalize().unwrap().join("p");
+        let wt = p.join(".codezal/worktrees/abc");
+        std::fs::create_dir_all(p.join(".git")).unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let home = tmp.path().join("home");
+        assert_eq!(
+            dir(&home, &wt.join("src"), Scope::Project),
+            dir(&home, &p, Scope::Project)
+        );
+    }
 
     #[test]
     fn a_note_is_saved_with_its_index_line_changed_in_place_and_removed_with_it() {

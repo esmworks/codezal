@@ -129,6 +129,8 @@ enum Done {
         mode_error: Option<String>,
         /// The session left, to go back to if this one did not open.
         back: Option<Previous>,
+        /// The chat's worktree it was opened in, rather than the folder the TUI started in.
+        worktree: Option<String>,
     },
     /// Sessions for the picker, for the list it asked for.
     Listed(crate::picker::Listing, Result<Value, RpcError>),
@@ -873,8 +875,13 @@ impl App {
                 r,
                 mode_error,
                 back,
+                worktree,
             } => match r {
                 Ok(v) => {
+                    if let Some(dir) = worktree {
+                        self.branch = git_branch(std::path::Path::new(&dir));
+                        self.cwd = dir;
+                    }
                     self.apply_state(&v);
                     self.info(format!("session {id}"));
                     if let Some(e) = mode_error {

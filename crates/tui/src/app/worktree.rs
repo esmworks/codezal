@@ -33,16 +33,20 @@ impl Worktrees {
             home,
             setting,
             wanted: setting == Use::Always && !inside,
-            project: cwd.to_owned(),
+            // Its project is where chats go back to once that worktree is finished and gone.
+            project: if inside {
+                codezal_worktree::in_project(cwd)
+            } else {
+                cwd.to_owned()
+            },
             fresh: false,
         }
     }
 
     /// Back to what the setting says, for a new chat.
     fn reset(&mut self) {
-        let inside = codezal_worktree::project_of(&self.project) != self.project;
         self.wanted = match self.setting {
-            Use::Always => !inside,
+            Use::Always => true,
             // Asked each time: off until `/worktree on` says otherwise.
             Use::Ask | Use::Never => false,
         };
@@ -259,6 +263,27 @@ impl App {
     }
 }
 
+/// The folder of session `id` when it is a chat's worktree that is still there, as the agent lists it.
+pub(super) async fn kept_cwd(client: &codezal_client::AcpClient, id: &str) -> Option<String> {
+    let list = client
+        .request(
+            codezal_protocol::acp::method::SESSION_LIST,
+            serde_json::json!({}),
+        )
+        .await
+        .ok()?;
+    let cwd = list
+        .get("sessions")?
+        .as_array()?
+        .iter()
+        .find(|s| s.get("sessionId").and_then(serde_json::Value::as_str) == Some(id))?
+        .get("cwd")?
+        .as_str()?
+        .to_owned();
+    (codezal_worktree::project_of(&cwd) != cwd && std::path::Path::new(&cwd).is_dir())
+        .then_some(cwd)
+}
+
 #[derive(Clone, Copy)]
 enum Finish {
     Merge,
@@ -296,9 +321,10 @@ mod tests {
     }
 
     #[test]
-    fn a_tui_started_in_a_worktree_works_there() {
+    fn a_tui_started_in_a_worktree_works_there_and_goes_back_to_its_project() {
         let home = tempfile::tempdir().unwrap();
-        let w = Worktrees::new(home.path().into(), "/p/.codezal/worktrees/abc");
+        let w = Worktrees::new(home.path().into(), "/p/.codezal/worktrees/abc/src");
         assert!(!w.wanted);
+        assert_eq!(w.project, "/p/src");
     }
 }

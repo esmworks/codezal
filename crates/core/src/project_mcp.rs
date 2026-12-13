@@ -93,9 +93,15 @@ fn decisions(home: &Path) -> BTreeMap<String, Decision> {
 
 /// What was decided about this file as it is now: `Some(true)` allowed, `Some(false)` refused, `None` not asked
 /// (or changed since).
+/// What a decision about `p` is kept under: its path as in the project, so a chat's worktree of the project is not
+/// asked again about the same file.
+fn key(p: &ProjectMcp) -> String {
+    codezal_worktree::in_project(&p.path.display().to_string())
+}
+
 fn decision(home: &Path, p: &ProjectMcp) -> Option<bool> {
     decisions(home)
-        .get(&p.path.display().to_string())
+        .get(&key(p))
         .filter(|d| d.contents == p.contents)
         .map(|d| d.trusted)
 }
@@ -119,7 +125,7 @@ pub fn pending(cwd: &Path, home: &Path) -> Option<ProjectMcp> {
 pub fn decide(home: &Path, p: &ProjectMcp, trusted: bool) -> Result<()> {
     let mut all = decisions(home);
     all.insert(
-        p.path.display().to_string(),
+        key(p),
         Decision {
             contents: p.contents.clone(),
             trusted,

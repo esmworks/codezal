@@ -285,6 +285,9 @@ impl App {
         self.scroll_up.set(0);
         let (client, tx, cwd) = (self.client.clone(), self.done_tx.clone(), self.cwd.clone());
         tokio::spawn(async move {
+            // A chat whose worktree still holds its work goes on there, where its tools ran.
+            let worktree = super::worktree::kept_cwd(&client, &id).await;
+            let cwd = worktree.clone().unwrap_or(cwd);
             let mut r = client
                 .request(
                     method::SESSION_LOAD,
@@ -331,6 +334,7 @@ impl App {
                 r,
                 mode_error,
                 back,
+                worktree,
             });
         });
     }

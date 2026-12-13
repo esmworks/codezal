@@ -54,6 +54,9 @@ home, work = os.path.join(SCRATCH, "home"), os.path.join(SCRATCH, "work")
 os.makedirs(os.path.join(home, ".codezal"))
 os.makedirs(work)
 subprocess.run(["git", "init", "-q", work], check=True)
+# What this checks happens in the folder itself, not in a worktree of a chat's own.
+with open(os.path.join(home, ".codezal", "worktrees.json"), "w") as f:
+    json.dump({"use": "never"}, f)
 with open(os.path.join(home, ".codezal", "config.json"), "w") as f:
     json.dump(
         {

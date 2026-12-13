@@ -753,6 +753,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "codezal-providers",
+ "codezal-worktree",
  "dirs",
  "serde",
  "serde_json",

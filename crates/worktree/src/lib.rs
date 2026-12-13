@@ -72,6 +72,28 @@ pub fn project_of(path: &str) -> &str {
     path
 }
 
+/// `path` as it would be in the project a worktree of Codezal's was made from: the worktree's own folder taken out,
+/// so `/p/.codezal/worktrees/abc/src/a.rs` is `/p/src/a.rs`. What is keyed by a project's paths, such as its memory
+/// or a decision about one of its files, then stays the same for its chats in worktrees.
+pub fn in_project(path: &str) -> String {
+    let project = project_of(path);
+    if project.len() == path.len() {
+        return path.to_owned();
+    }
+    let rest = &path[project.len()..];
+    // `rest` is `/.codezal/worktrees/<name>` and what follows the name.
+    let after_mark = rest
+        .trim_start_matches(['/', '\\'])
+        .splitn(4, ['/', '\\'])
+        .nth(3)
+        .unwrap_or("");
+    if after_mark.is_empty() {
+        project.to_owned()
+    } else {
+        format!("{project}{}{after_mark}", std::path::MAIN_SEPARATOR)
+    }
+}
+
 /// The main checkout of the repository `dir` is in: the folder its shared `.git` folder is in, or the root of
 /// `dir`'s own checkout when git keeps it elsewhere.
 fn main_checkout(dir: &Path) -> Result<PathBuf, String> {
@@ -144,8 +166,18 @@ pub fn make(cwd: &Path) -> Result<Made, String> {
         return Err(e);
     }
     link(&project, &root);
+    let dir = root.join(prefix.trim_end_matches('/'));
+    // A folder git does not keep, as an empty or an ignored one, is not in the worktree: the chat would have no
+    // folder to work in.
+    if !dir.is_dir() {
+        let _ = finish::discard(&root);
+        return Err(format!(
+            "{} is not kept by git, so a worktree would not have it",
+            cwd.display()
+        ));
+    }
     Ok(Made {
-        dir: root.join(prefix.trim_end_matches('/')),
+        dir,
         root,
         branch,
         base,
@@ -195,8 +227,8 @@ fn link_list(project: &Path) -> Vec<String> {
 }
 
 /// Links what `.codezal/worktree-links` names from the main checkout into worktree `root`, where it is missing.
-/// Each is also kept out of git's status there: a pattern such as `/target/` in `.gitignore` matches a folder,
-/// not a link to one. What cannot be linked is left out; the work goes on without it.
+/// Each is also kept out of git's status, in the repository's shared `info/exclude`, which the main checkout reads
+/// too: a pattern such as `/target/` in `.gitignore` matches a folder, not a link to one. What cannot be linked is left out; the work goes on without it.
 fn link(project: &Path, root: &Path) {
     let paths = link_list(project);
     if paths.is_empty() {
@@ -397,6 +429,27 @@ pub(crate) mod tests {
         let head = run(&root, &["rev-parse", "HEAD"]);
         run(&root, &["checkout", "-q", &head]);
         assert!(make(&root).unwrap_err().contains("on none"));
+    }
+
+    #[test]
+    fn a_folder_git_does_not_keep_gets_no_worktree() {
+        let (_t, root) = repo();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        assert!(make(&root.join("empty"))
+            .unwrap_err()
+            .contains("not kept by git"));
+        assert_eq!(run(&root, &["worktree", "list"]).lines().count(), 1);
+        assert_eq!(run(&root, &["branch", "--list", "codezal/*"]), "");
+    }
+
+    #[test]
+    fn a_path_in_a_worktree_maps_to_the_project() {
+        assert_eq!(in_project("/p/.codezal/worktrees/abc"), "/p");
+        assert_eq!(
+            in_project("/p/.codezal/worktrees/abc/src/a.rs"),
+            "/p/src/a.rs"
+        );
+        assert_eq!(in_project("/p/src"), "/p/src");
     }
 
     #[test]

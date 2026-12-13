@@ -484,7 +484,8 @@ impl Store {
         })
     }
 
-    /// Sessions, most recently changed first; only those started in `cwd` when given. Left out are subagent
+    /// Sessions, most recently changed first; only those started in `cwd` when given, or in a worktree Codezal made
+    /// of it for a chat, which is the same project. Left out are subagent
     /// sessions, which belong to their parent's conversation, and sessions without any history, such as one only
     /// renamed before its first message. Archived ones are listed, marked.
     pub fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionSummary>> {
@@ -492,7 +493,12 @@ impl Store {
         let mut out: Vec<SessionSummary> = summaries::scan(&self.dir)?
             .into_iter()
             .filter(|(_, e)| e.parent.is_none() && e.side_of.is_none() && e.has_items)
-            .filter(|(_, e)| cwd.is_none_or(|c| c == e.cwd))
+            .filter(|(_, e)| {
+                cwd.is_none_or(|c| {
+                    c == e.cwd
+                        || Path::new(codezal_worktree::project_of(&e.cwd.to_string_lossy())) == c
+                })
+            })
             .map(|(id, e)| SessionSummary {
                 archived: archived.contains(&id),
                 updated_at: e.updated_at(),
@@ -889,6 +895,24 @@ mod tests {
         assert!(store.delete("a").unwrap());
         assert!(store.load("s").unwrap().is_none());
         assert!(store.load("t").unwrap().is_some(), "made its own, it stays");
+    }
+
+    #[test]
+    fn a_folder_s_list_holds_its_chats_in_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        for (id, cwd) in [("a", "/p"), ("b", "/p/.codezal/worktrees/abc"), ("c", "/q")] {
+            store.create(id, Path::new(cwd), None, None).unwrap();
+            store.append_items(id, &[Item::user_text("x")]).unwrap();
+        }
+        let mut ids: Vec<String> = store
+            .list(Some(Path::new("/p")))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]

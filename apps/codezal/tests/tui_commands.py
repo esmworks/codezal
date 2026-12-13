@@ -74,6 +74,9 @@ git_identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsi
 subprocess.run(["git", *git_identity, "add", "notes.txt"], cwd=work, check=True)
 subprocess.run(["git", *git_identity, "commit", "-q", "-m", "first"], cwd=work, check=True)
 REQUESTS = []
+# What this checks happens in the folder itself, not in a worktree of a chat's own.
+with open(os.path.join(home, ".codezal", "worktrees.json"), "w") as f:
+    json.dump({"use": "never"}, f)
 with open(os.path.join(home, ".codezal", "config.json"), "w") as f:
     json.dump(
         {

@@ -162,6 +162,7 @@ impl Host {
 
     pub fn new(cwd: String) -> Self {
         let mut s = Host::bare(cwd);
+        s.worktree = crate::worktree::State::load();
         s.record_path = crate::record::path();
         s.record = crate::record::Record::load(s.record_path.as_deref());
         crate::welcome::known(&mut s);
@@ -184,7 +185,10 @@ impl Host {
     /// A window with nothing started and nothing read but the settings, for tests.
     #[cfg(test)]
     pub fn for_test(cwd: &str) -> Self {
-        Host::bare(cwd.to_owned())
+        let mut s = Host::bare(cwd.to_owned());
+        // A test's chats work in its folder unless the test is about worktrees.
+        s.worktree.setting = codezal_worktree::Use::Never;
+        s
     }
 
     fn bare(cwd: String) -> Self {
@@ -225,7 +229,7 @@ impl Host {
             sidebar: crate::sidebar::Sidebar::load(),
             settings: crate::settings::Settings::load(),
             choices: crate::choices::State::default(),
-            worktree: crate::worktree::State::load(),
+            worktree: crate::worktree::State::default(),
             models: crate::models::State::default(),
             cards: crate::cards::State::default(),
             detached: crate::detached::Detached::default(),
@@ -294,9 +298,9 @@ impl Host {
 
     /// Opens a stored session: the agent replays its history into a fresh fold.
     pub fn open_session(&mut self, id: &str, cwd: &str) {
-        let cwd = &crate::worktree::usable(cwd);
         self.sidebar.unread.remove(id);
         crate::worktree::leave(self);
+        let cwd = &crate::worktree::reopen(self, cwd);
         self.leave();
         crate::subagent::back(self);
         crate::compose::drafts::restore(self, id);

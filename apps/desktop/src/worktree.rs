@@ -195,10 +195,26 @@ pub fn opened(s: &mut Host, session: &str) {
 /// where the chat goes on.
 pub fn usable(cwd: &str) -> String {
     if inside(cwd) && !std::path::Path::new(cwd).exists() {
-        codezal_worktree::project_of(cwd).to_owned()
+        codezal_worktree::in_project(cwd)
     } else {
         cwd.to_owned()
     }
+}
+
+/// The folder a stored chat in `cwd` opens in, as [`usable`] says; one moved out of its removed worktree says so
+/// in the chat, since what it does now lands in the project's own folder.
+pub fn reopen(s: &mut Host, cwd: &str) -> String {
+    let to = usable(cwd);
+    if to != cwd {
+        s.worktree.note = Some(
+            pick(
+                "Bu sohbetin çalışma ağacı kaldırılmış; sohbet proje klasörünün kendisinde sürüyor.",
+                "This chat's worktree was removed; the chat goes on in the project's folder itself.",
+            )
+            .to_owned(),
+        );
+    }
+    to
 }
 
 /// The window leaves the chat shown for another or a new one: a worktree that changed nothing is removed, unless
@@ -256,7 +272,9 @@ pub fn poll(s: &mut Host, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    // Once the chat's history is in, so the line comes after it.
     if s.session.is_some()
+        && !s.opening
         && !s.fold.transcript.messages.is_empty()
         && let Some(note) = s.worktree.note.take()
     {
@@ -522,15 +540,17 @@ fn finished(s: &mut Host, tx: &mut Tx) -> bool {
         .to_owned(),
         Err(why) => why.to_string(),
     };
-    if shown {
-        s.fold.marker(NoticeKind::Text(line));
-    }
     if result.is_ok() {
         s.worktree.here = None;
         if shown {
+            // Opened again, its history is replayed; the line is said once that is in.
             s.open_session(&session, &project);
+            s.worktree.note = Some(line);
         }
     } else {
+        if shown {
+            s.fold.marker(NoticeKind::Text(line));
+        }
         s.worktree.stale = true;
     }
     tx.instant();
@@ -661,6 +681,16 @@ mod tests {
     #[test]
     fn a_chat_whose_worktree_is_gone_opens_in_its_project() {
         assert_eq!(usable("/nowhere/p/.codezal/worktrees/abc"), "/nowhere/p");
+        assert_eq!(
+            usable("/nowhere/p/.codezal/worktrees/abc/src"),
+            "/nowhere/p/src"
+        );
+        let mut s = Host::for_test("/nowhere/p");
+        assert_eq!(
+            reopen(&mut s, "/nowhere/p/.codezal/worktrees/abc"),
+            "/nowhere/p"
+        );
+        assert!(s.worktree.note.is_some());
         assert_eq!(usable("/nowhere/p"), "/nowhere/p");
     }
 
