@@ -152,38 +152,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn brave_takes_its_key_from_a_command_a_named_variable_or_its_own() {
+    fn brave_key(value: Value) -> (Option<String>, Vec<String>) {
         let env = |k: &str| match k {
             "BRAVE_API_KEY" => Some("from-short".to_string()),
             "MINE" => Some("from-mine".to_string()),
             _ => None,
         };
-        let key = |value: Value| match engine(value, &env) {
+        match engine(value, &env) {
             (Some(Engine::Brave { key, .. }), p) => (key, p),
             other => panic!("{other:?}"),
-        };
+        }
+    }
+
+    #[test]
+    fn brave_takes_its_key_from_a_named_variable_or_its_own() {
         assert_eq!(
-            key(json!({"engine": "brave"})).0.as_deref(),
+            brave_key(json!({"engine": "brave"})).0.as_deref(),
             Some("from-short")
         );
         assert_eq!(
-            key(json!({"engine": "brave", "apiKeyEnv": "MINE"}))
+            brave_key(json!({"engine": "brave", "apiKeyEnv": "MINE"}))
                 .0
                 .as_deref(),
             Some("from-mine")
         );
+        // No key anywhere: Brave stays, so a search says what is missing, and the config says it too.
+        let (k, p) = brave_key(json!({"engine": "brave", "apiKeyEnv": "NONE"}));
+        assert!(k.is_none());
+        assert!(p.iter().any(|p| p.contains("NONE")), "{p:?}");
+    }
+
+    // The commands are written for `sh`.
+    #[cfg(unix)]
+    #[test]
+    fn brave_takes_the_first_key_a_command_prints_else_a_variable() {
         assert_eq!(
-            key(json!({"engine": "brave", "apiKeyCommand": "printf 'k-1\\nk-2\\n'"}))
+            brave_key(json!({"engine": "brave", "apiKeyCommand": "printf 'k-1\\nk-2\\n'"}))
                 .0
                 .as_deref(),
             Some("k-1")
         );
-        // No key anywhere: Brave stays, so a search says what is missing, and the config says it too.
-        let (k, p) = key(json!({"engine": "brave", "apiKeyEnv": "NONE"}));
-        assert!(k.is_none());
-        assert!(p.iter().any(|p| p.contains("NONE")), "{p:?}");
-        let (k, p) = key(json!({"engine": "brave", "apiKeyCommand": "exit 3"}));
+        let (k, p) = brave_key(json!({"engine": "brave", "apiKeyCommand": "exit 3"}));
         assert_eq!(k.as_deref(), Some("from-short"));
         assert!(p.iter().any(|p| p.contains("apiKeyCommand")), "{p:?}");
     }

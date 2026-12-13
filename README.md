@@ -623,9 +623,10 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   (`anthropic`) and OpenAI Responses (`_openai-responses`) APIs have one, and the tool is offered on their own
   endpoints (`api.anthropic.com`, `api.openai.com`). Other services speaking those APIs often leave the search out,
   so they get the tool only with `"webSearch": true` in the config; `"webSearch": false` turns it off everywhere.
-  Chat Completions providers (`openai`) never get it. Each search is a model request and a search the provider
-  charges for (Anthropic: at most five searches a call), so it is asked about in every mode but full access, and
-  "always allow" covers later searches. The tokens it uses are not counted in the session's usage.
+  Chat Completions providers (`openai`) have no search of their own, so they get the tool only from a search engine
+  in the config (below). Each search is a model request and a search the provider charges for (Anthropic: at
+  most five searches a call), so it is asked about in every mode but full access, and "always allow" covers later
+  searches. The tokens it uses are not counted in the session's usage.
 
   A search engine in the config takes the provider's place, for every provider, including those without a search;
   `"webSearch": false` still turns searching off. The model then gets a numbered list of pages (title, address,
