@@ -118,10 +118,14 @@ fn chat_row(s: &Host, p: &Pal, r: &Row, archived: bool) -> El {
         .center_y()
         .hover(p.hover)
         .hover_group();
-    // A dot for a chat whose turn is running, shown or not.
+    // The chat's dot, in the text's colour: it pulses while the chat's turn runs, shown or not, and stays lit after
+    // a turn ended unseen, until the chat is opened.
     let dot = el().size(6.0, 6.0).radius(3.0);
     line = line.child(if (open && s.live) || crate::away::running(s, r.id) {
-        dot.fill(p.accent)
+        dot.fill(p.text)
+            .looping(rune::LoopSpec::opacity(2.0, 0.0, 0.35, 1.0))
+    } else if !open && s.sidebar.unread.contains(r.id) {
+        dot.fill(p.text)
     } else {
         dot
     });

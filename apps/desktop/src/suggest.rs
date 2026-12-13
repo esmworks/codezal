@@ -418,6 +418,9 @@ pub fn overlay(s: &Host, p: &Pal) -> Vec<El> {
             )
             .children(rows)
             .child(el().h(0.0))
+            // The list shows only while the composer has focus. A press that took it away would close the list
+            // on the way down, and the row would be gone before the release that chooses it.
+            .preserve_focus_on_press(true)
             .above("composer", 8.0),
     ]
 }

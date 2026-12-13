@@ -61,6 +61,8 @@ pub struct Sidebar {
     pub boxes: Vec<(String, f32, f32)>,
     /// A drag from the file manager carrying a folder is over the window.
     pub dropping: bool,
+    /// The chats whose turn ended while another was shown, lit in the list until they are opened.
+    pub unread: HashSet<String>,
 }
 
 impl Sidebar {
@@ -81,6 +83,7 @@ impl Sidebar {
             drag: None,
             boxes: Vec::new(),
             dropping: false,
+            unread: HashSet::new(),
         }
     }
 
@@ -149,6 +152,25 @@ fn layout(s: &Host) -> List<'_> {
         chrono::Utc::now(),
         kept,
     )
+}
+
+/// Chat `session` has news the person did not see come in: its turn ended, or its agent wrote into it, while another
+/// chat was shown. A turn they stopped themselves is none.
+pub fn unseen(s: &mut Host, session: &str, how: &crate::fold::Ended) {
+    if matches!(how, crate::fold::Ended::Stopped) || s.session.as_deref() == Some(session) {
+        return;
+    }
+    s.sidebar.unread.insert(session.to_owned());
+}
+
+/// The chat shown has been seen; true when it was lit. Checked on every poll rather than where a chat is opened,
+/// since a chat comes to be shown by several ways (opened from the list, back from away, from the background panel,
+/// a branch) and one of them missed would leave its dot lit.
+pub fn seen(s: &mut Host) -> bool {
+    match s.session.as_deref() {
+        Some(id) => s.sidebar.unread.remove(id),
+        None => false,
+    }
 }
 
 /// The folders the sidebar lists, in its order: the ones to start a chat in.
@@ -326,6 +348,10 @@ fn set_pinned(s: &mut Host, ids: &[String], on: bool) {
 fn set_archived(s: &mut Host, ids: &[String], on: bool) {
     let mut recorded = false;
     for id in ids {
+        // Putting a chat away is as good as having looked at it.
+        if on {
+            s.sidebar.unread.remove(id);
+        }
         s.sidebar.saved.set_archived(id, on);
         if let Some(v) = s
             .sessions
@@ -415,6 +441,7 @@ fn delete(s: &mut Host, ids: &[String]) {
         }
         s.sidebar.saved.set_pinned(id, false);
         s.sidebar.saved.set_archived(id, false);
+        s.sidebar.unread.remove(id);
     }
     s.sessions.retain(|v| {
         !v["sessionId"]
@@ -575,4 +602,45 @@ pub fn unarchive(s: &mut Host, id: &str) {
 /// Asks before a chat is deleted for good, with the same question the sidebar asks.
 pub fn ask_delete(s: &mut Host, id: String, title: String) {
     s.sidebar.confirm = Some(Confirm::Delete(vec![(id, title)]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fold::Ended;
+
+    #[test]
+    fn a_turn_ending_in_a_chat_not_shown_lights_it_but_one_stopped_or_shown_does_not() {
+        let mut s = Host::for_test("/p");
+        s.session = Some("shown".into());
+        unseen(&mut s, "other", &Ended::Done);
+        unseen(&mut s, "failed", &Ended::Failed("x".into()));
+        unseen(&mut s, "stopped", &Ended::Stopped);
+        unseen(&mut s, "shown", &Ended::Done);
+        let mut lit: Vec<_> = s.sidebar.unread.iter().cloned().collect();
+        lit.sort();
+        assert_eq!(lit, ["failed", "other"]);
+    }
+
+    #[test]
+    fn a_chat_shown_by_any_way_is_seen() {
+        let mut s = Host::for_test("/p");
+        s.sidebar.unread.insert("a".into());
+        // Shown without `open_session`, as coming back from away or the background panel do.
+        s.session = Some("a".into());
+        assert!(seen(&mut s));
+        assert!(s.sidebar.unread.is_empty());
+        assert!(!seen(&mut s), "nothing more to clear");
+    }
+
+    #[test]
+    fn a_chat_deleted_or_archived_is_no_longer_lit() {
+        let mut s = Host::for_test("/p");
+        s.sidebar
+            .unread
+            .extend(["gone".to_owned(), "away".to_owned()]);
+        delete(&mut s, &["gone".to_owned()]);
+        set_archived(&mut s, &["away".to_owned()], true);
+        assert!(s.sidebar.unread.is_empty());
+    }
 }

@@ -209,6 +209,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         | settings::poll(s, tx)
         | search::tick(s)
         | suggest::tick(s)
+        | sidebar::seen(s)
         | find::poll(s, tx)
         | open_in::tick(s)
         | notify::tick(s, tx)
