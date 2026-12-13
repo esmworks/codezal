@@ -1063,7 +1063,10 @@ impl ComposerHost for Host {
         &mut self.edit
     }
     fn composer_send(&mut self, tx: &mut Tx) {
-        let typed = self.edit.text.trim().to_owned();
+        // A long paste folded into a token goes out whole.
+        let typed = crate::compose::paste::unfolded(self, &self.edit)
+            .trim()
+            .to_owned();
         if typed.is_empty() && self.attach.files.is_empty() {
             return;
         }

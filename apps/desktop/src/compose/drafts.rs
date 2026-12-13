@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use opencode_kit::model::Attachment;
 use rune::TextEdit;
+use session_view::composer::history::Entry;
 
 use crate::host::Host;
 
@@ -16,25 +17,30 @@ pub struct State {
 }
 
 struct Draft {
-    text: String,
+    /// The words with their tokens (a folded paste stays folded).
+    entry: Entry,
     caret: usize,
     files: Vec<Attachment>,
 }
 
 /// Keeps what the composer holds for chat `key`, which is being left, and empties it.
 pub fn keep(s: &mut Host, key: &str) {
-    let text = std::mem::take(&mut s.edit.text);
+    let entry = Entry::of(&s.edit);
     let files = std::mem::take(&mut s.attach.files);
-    let caret = s.edit.focus.min(text.len());
+    let caret = s.edit.focus.min(entry.text.len());
     s.edit = TextEdit::new("");
-    if text.trim().is_empty() && files.is_empty() {
+    if entry.text.trim().is_empty() && files.is_empty() {
         s.compose.drafts.kept.remove(key);
         return;
     }
-    s.compose
-        .drafts
-        .kept
-        .insert(key.to_owned(), Draft { text, caret, files });
+    s.compose.drafts.kept.insert(
+        key.to_owned(),
+        Draft {
+            entry,
+            caret,
+            files,
+        },
+    );
 }
 
 /// Puts back what chat `key`'s composer held when it was left, after anything already there.
@@ -43,15 +49,16 @@ pub fn restore(s: &mut Host, key: &str) {
         return;
     };
     let typed = s.edit.text.trim().to_owned();
-    let (text, caret) = if typed.is_empty() {
-        (d.text, d.caret)
+    s.edit = TextEdit::new("");
+    if typed.is_empty() {
+        d.entry.put(&mut s.edit, d.caret.min(d.entry.text.len()));
     } else {
-        let joined = format!("{}\n\n{typed}", d.text);
+        // Something came back to the composer meanwhile: the draft goes before it, its tokens as words.
+        let joined = format!("{}\n\n{typed}", d.entry.text);
         let end = joined.len();
-        (joined, end)
-    };
-    s.edit = TextEdit::new(&text);
-    s.edit.set_caret(caret.min(text.len()));
+        s.edit = TextEdit::new(&joined);
+        s.edit.set_caret(end);
+    }
     s.edit.focused = true;
     for a in d.files {
         session_view::composer::attachments::push_unique(&mut s.attach.files, a);

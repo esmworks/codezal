@@ -3,6 +3,7 @@
 
 pub mod drafts;
 pub mod history;
+pub mod paste;
 
 use rune::{KeyEvent, Tx};
 
@@ -12,12 +13,17 @@ use crate::host::Host;
 pub struct State {
     pub history: history::State,
     pub drafts: drafts::State,
+    pub paste: paste::State,
 }
 
 /// A key in the composer, before the field takes it: the suggestion list's first, while it shows, then the sent
 /// messages', then Escape (or Ctrl+G) stopping a running turn.
 pub fn key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::suggest::key(s, ev, tx) || history::key(s, ev, tx) || stop(s, ev, tx) || queue(s, ev, tx)
+    crate::suggest::key(s, ev, tx)
+        || history::key(s, ev, tx)
+        || stop(s, ev, tx)
+        || queue(s, ev, tx)
+        || paste::key(s, ev, tx)
 }
 
 /// ⌘Return while the chat's turn runs holds the message for the turn's end instead of adding it to the turn, for
@@ -31,7 +37,7 @@ fn queue(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         session_view::composer::ComposerHost::composer_send(s, tx);
         return true;
     }
-    let typed = s.edit.text.trim().to_owned();
+    let typed = paste::unfolded(s, &s.edit).trim().to_owned();
     if typed.is_empty() && s.attach.files.is_empty() {
         return true;
     }
