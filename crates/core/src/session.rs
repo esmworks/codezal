@@ -864,6 +864,10 @@ impl Session {
                 &mut items,
                 crate::pictures::pdf_input(eng, provider_id.as_deref(), &model, provider.as_ref()),
             );
+            codezal_providers::images::fit_images(
+                &mut items,
+                crate::pictures::max_images(provider_id.as_deref(), &model),
+            );
             let req = ModelRequest {
                 model: model.clone(),
                 system: self.system_prompt(eng, planning, client.wakes()),

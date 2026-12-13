@@ -7,6 +7,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod documents;
 pub mod history;
+pub mod images;
 mod keys;
 pub mod mask;
 pub mod models;
