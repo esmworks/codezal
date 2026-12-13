@@ -75,8 +75,9 @@ pub struct AcpClient {
     options: options::Options,
     /// The `codezal` program that gives another agent Codezal's memory; see [`AcpClient::share_memory`].
     memory: OnceLock<PathBuf>,
-    /// The memory each session was opened with, given again when it opens again; see [`memory`].
-    memory_given: Mutex<HashMap<String, String>>,
+    /// The memory each session was opened with (`None`: it got none), given again when it opens again; see
+    /// [`memory`].
+    memory_given: Mutex<HashMap<String, Option<String>>>,
 }
 
 #[cfg(windows)]
@@ -283,11 +284,16 @@ impl AcpClient {
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_string);
+        if let Some(cwd) = self.memory_server_for(method, &params) {
+            if let Some(codezal) = self.memory.get() {
+                memory::add_server(&mut params, codezal, &cwd);
+            }
+        }
         let memory = self.memory_for(method, &params, asked.as_deref()).await;
-        if let Some((text, way)) = &memory {
+        if let Some((Some(text), way)) = &memory {
             memory::add(&mut params, text.clone(), *way);
         }
-        if method == "session/close" {
+        if method == method::SESSION_CLOSE {
             if let (Some(sid), Ok(mut given)) = (&asked, self.memory_given.lock()) {
                 given.remove(sid);
             }
@@ -312,14 +318,27 @@ impl AcpClient {
         let _ = self.memory.set(codezal);
     }
 
-    /// The memory to add to the system prompt of the session request `method` opens, if any, and how the agent
-    /// takes it: what `session` was opened with before, else what `codezal` prints now.
+    /// The working folder whose memory's MCP server goes in the session request `method` opens: for another agent
+    /// that takes no text for its system prompt. The server reads the notes anew each time it starts, and its
+    /// command is the same each time, so a session opened again is asked for nothing new.
+    fn memory_server_for(&self, method: &str, params: &Value) -> Option<String> {
+        self.memory.get()?;
+        let cwd = memory::wants(method, params)?;
+        self.peer
+            .get()
+            .filter(|p| !p.codezal && p.adds_to_prompt.is_none())?;
+        Some(cwd)
+    }
+
+    /// The memory to add to the system prompt of the session request `method` opens, and how the agent takes it;
+    /// `None` when it is not for this request. The text is what `session` was opened with before, which may be
+    /// none, else what `codezal` prints now.
     async fn memory_for(
         &self,
         method: &str,
         params: &Value,
         session: Option<&str>,
-    ) -> Option<(String, AddsToPrompt)> {
+    ) -> Option<(Option<String>, AddsToPrompt)> {
         let codezal = self.memory.get()?;
         let cwd = memory::wants(method, params)?;
         let way = self
@@ -329,11 +348,11 @@ impl AcpClient {
             .and_then(|p| p.adds_to_prompt)?;
         // A fork is a session of its own, which reads the notes anew.
         let before = session
-            .filter(|_| method != "session/fork")
+            .filter(|_| method != method::SESSION_FORK_AT_CURSOR)
             .and_then(|sid| self.memory_given.lock().ok()?.get(sid).cloned());
         let text = match before {
             Some(text) => text,
-            None => memory::section(codezal, &cwd).await?,
+            None => memory::section(codezal, &cwd).await,
         };
         Some((text, way))
     }
@@ -516,22 +535,22 @@ mod tests {
         );
     }
 
-    /// Another agent that takes ACP's `systemPrompt` gets the memory as a session opens, and the same text when
-    /// that session opens again, however the notes changed; a closed session gets them anew.
+    /// Writes an executable script `name` holding `text` in `dir`.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn another_agent_s_session_keeps_the_memory_it_opened_with() {
+    fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let script = |name: &str, text: &str| {
-            let p = dir.join(name);
-            std::fs::write(&p, text).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
-        // Answers every request, the first with its capabilities, and writes down what it was asked.
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Starts an agent that answers `initialize` with `capabilities` and every other request with a session, and
+    /// writes down what it was asked in `dir/asked`; it gets the memory from a `codezal` that prints `dir/notes`.
+    #[cfg(unix)]
+    async fn fake_agent(dir: &Path, capabilities: &str) -> Arc<AcpClient> {
         let agent = script(
+            dir,
             "agent",
             &format!(
                 r#"#!/bin/sh
@@ -540,7 +559,7 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   [ -z "$id" ] && continue
   case "$line" in
-    *'"initialize"'*) r='{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"systemPrompt":{{}}}}}},"agentInfo":{{"name":"other"}}}}' ;;
+    *'"initialize"'*) r='{{"protocolVersion":1,"agentCapabilities":{capabilities},"agentInfo":{{"name":"other"}}}}' ;;
     *) r='{{"sessionId":"s1"}}' ;;
   esac
   printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$r"
@@ -549,11 +568,10 @@ done
                 log = dir.join("asked").display()
             ),
         );
-        let notes = dir.join("notes");
-        std::fs::write(&notes, "first").unwrap();
         let codezal = script(
+            dir,
             "codezal",
-            &format!("#!/bin/sh\ncat '{}'\n", notes.display()),
+            &format!("#!/bin/sh\ncat '{}'\n", dir.join("notes").display()),
         );
         let launch = Launch {
             program: agent,
@@ -564,27 +582,68 @@ done
         let (client, _events) = AcpClient::start(&launch, None).await.unwrap();
         client.initialize(true).await.unwrap();
         client.share_memory(codezal);
+        client
+    }
+
+    /// The `params` at `pointer` of each request the fake agent was asked.
+    #[cfg(unix)]
+    fn asked(dir: &Path, pointer: &str) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("asked"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| v.pointer(pointer).cloned())
+            .collect()
+    }
+
+    /// Another agent that takes ACP's `systemPrompt` gets the memory as a session opens, and the same text when
+    /// that session opens again, however the notes changed; a closed session gets them anew.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_agent_s_session_keeps_the_memory_it_opened_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("notes"), "first").unwrap();
+        let client = fake_agent(dir, r#"{"sessionCapabilities":{"systemPrompt":{}}}"#).await;
         let open = json!({"cwd": "/p", "mcpServers": []});
-        client.request("session/new", open.clone()).await.unwrap();
-        std::fs::write(&notes, "second").unwrap();
+        client.request("session/new", open).await.unwrap();
+        std::fs::write(dir.join("notes"), "second").unwrap();
         let load = json!({"sessionId": "s1", "cwd": "/p", "mcpServers": []});
         client.request("session/load", load.clone()).await.unwrap();
         client
-            .request("session/close", json!({"sessionId": "s1"}))
+            .request(method::SESSION_CLOSE, json!({"sessionId": "s1"}))
             .await
             .unwrap();
         client.request("session/load", load).await.unwrap();
         client.shutdown().await;
-        let given: Vec<String> = std::fs::read_to_string(dir.join("asked"))
-            .unwrap()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|v| {
-                v.pointer("/params/systemPrompt/content/0/text")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .collect();
-        assert_eq!(given, ["first", "first", "second"]);
+        assert_eq!(
+            asked(dir, "/params/systemPrompt/content/0/text"),
+            ["first", "first", "second"]
+        );
+        // It has the memory in its prompt, so no server of it.
+        assert!(asked(dir, "/params/mcpServers")
+            .iter()
+            .all(|s| s == &json!([])));
+    }
+
+    /// Another agent that takes no text for its system prompt gets the memory's MCP server in its sessions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_without_a_prompt_to_add_to_gets_the_memory_s_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let client = fake_agent(dir, r#"{"loadSession":true}"#).await;
+        let open = json!({"cwd": "/p", "mcpServers": [{"name": "docs", "command": "docs", "args": [], "env": []}]});
+        client.request("session/new", open).await.unwrap();
+        client.shutdown().await;
+        let servers = asked(dir, "/params/mcpServers");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0][0]["name"], "docs");
+        assert_eq!(servers[0][1]["name"], "codezal-memory");
+        assert_eq!(
+            servers[0][1]["args"],
+            json!(["memory", "mcp", "--cwd", "/p"])
+        );
+        assert!(asked(dir, "/params/systemPrompt").is_empty());
     }
 }

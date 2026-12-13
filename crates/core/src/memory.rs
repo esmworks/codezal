@@ -273,26 +273,28 @@ fn index_text(dir: &Path) -> String {
     )
 }
 
-/// The system prompt's part on memory: how to keep it, where it is, and both indexes.
-pub fn prompt_section(home: &Path, cwd: &Path) -> String {
-    let global = dir(home, cwd, Scope::Global);
-    let project = dir(home, cwd, Scope::Project);
-    let mut p = format!(
-        "\n# Memory\nYou keep a memory across sessions as Markdown notes: one folder for everything and one for this \
+/// What a note is, when to save and read one; `keep` says how notes are written and removed.
+fn guidance(keep: &str) -> String {
+    format!(
+        "You keep a memory across sessions as Markdown notes: one folder for everything and one for this \
          project. A note is a file with front matter (`name`, `description`, `type`: user, feedback, project or \
          reference) and the fact as its body; for feedback and project notes, say why and how to apply it. Each \
          folder's {INDEX} lists its notes, one line each: `- [name](file.md) — description`. Save a note when the \
          user asks you to remember something, or tells you something worth knowing in later sessions: who they \
-         are, how they want you to work, a decision about the project, where something is kept. Write the note \
-         and add its line to {INDEX}; update a note rather than adding another on the same thing, and delete one \
-         that turned out wrong. Do not save what the code, the git history or the instruction files already say. \
-         Read a note when its line is relevant to the task. What the user says in this session comes before a \
-         note that disagrees.\nGlobal memory: {}\nProject memory: {}\n",
-        global.display(),
-        project.display()
-    );
-    for (scope, d) in [("global", &global), ("project", &project)] {
-        let text = index_text(d);
+         are, how they want you to work, a decision about the project, where something is kept. {keep} Do not \
+         save what the code, the git history or the instruction files already say. Read a note when its line is \
+         relevant to the task. What the user says in this session comes before a note that disagrees."
+    )
+}
+
+/// Both folders' indexes, each in a `memory_index` element; nothing for an empty one.
+pub(crate) fn indexes(home: &Path, cwd: &Path) -> String {
+    let mut p = String::new();
+    for (scope, d) in [
+        ("global", dir(home, cwd, Scope::Global)),
+        ("project", dir(home, cwd, Scope::Project)),
+    ] {
+        let text = index_text(&d);
         if !text.is_empty() {
             p.push_str(&format!(
                 "\n<memory_index scope=\"{scope}\">\n{text}\n</memory_index>\n"
@@ -302,15 +304,40 @@ pub fn prompt_section(home: &Path, cwd: &Path) -> String {
     p
 }
 
+/// Shared by every agent the user runs through Codezal, said to another agent.
+const SHARED: &str = "This memory is shared by every agent the user runs through Codezal. Keep notes here and \
+     nowhere else: not in a memory of your own, which the other agents never read.";
+
+/// The system prompt's part on memory: how to keep it, where it is, and both indexes.
+pub fn prompt_section(home: &Path, cwd: &Path) -> String {
+    format!(
+        "\n# Memory\n{}\nGlobal memory: {}\nProject memory: {}\n{}",
+        guidance(&format!(
+            "Write the note and add its line to {INDEX}; update a note rather than adding another on the same \
+             thing, and delete one that turned out wrong."
+        )),
+        dir(home, cwd, Scope::Global).display(),
+        dir(home, cwd, Scope::Project).display(),
+        indexes(home, cwd)
+    )
+}
+
+/// The instructions of the memory's MCP server ([`crate::memory_mcp`]): the same notes, kept with its tools.
+pub fn tools_section(home: &Path, cwd: &Path) -> String {
+    format!(
+        "# Memory\n{}\n{SHARED}\n{}",
+        guidance(
+            "Save a note with memory_save, giving `file` to change a note rather than adding another on the same \
+             thing; delete one that turned out wrong with memory_remove. The index lines are kept for you."
+        ),
+        indexes(home, cwd)
+    )
+}
+
 /// The memory part of another ACP agent's system prompt (Claude Code, Codex and the like), which a front end
 /// hands it when a session opens: the same notes, so whichever agent a chat runs on reads and keeps one memory.
 pub fn shared_section(home: &Path, cwd: &Path) -> String {
-    let mut p = prompt_section(home, cwd);
-    p.push_str(
-        "\nThis memory is shared by every agent the user runs through Codezal. Keep notes here and nowhere else: \
-         not in a memory of your own, which the other agents never read.\n",
-    );
-    p
+    format!("{}\n{SHARED}\n", prompt_section(home, cwd))
 }
 
 #[cfg(test)]

@@ -100,6 +100,12 @@ enum MemoryCommand {
         #[arg(long)]
         cwd: PathBuf,
     },
+    /// Serve the memory of a working folder as an MCP server on stdin and stdout, for an ACP agent that takes no
+    /// text for its system prompt: its tools keep the same notes.
+    Mcp {
+        #[arg(long)]
+        cwd: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -240,6 +246,17 @@ fn main() -> Result<()> {
                 if codezal_core::Config::load(&home)?.memory {
                     print!("{}", codezal_core::memory::shared_section(&home, &cwd));
                 }
+                Ok(())
+            }
+            Some(Command::Memory {
+                command: MemoryCommand::Mcp { cwd },
+            }) => {
+                let home = codezal_store::default_home();
+                let on = codezal_core::Config::load(&home)?.memory;
+                let server = codezal_core::memory_mcp::Server::new(&home, &cwd, on);
+                tokio::task::block_in_place(|| {
+                    server.serve(std::io::stdin().lock(), std::io::stdout().lock())
+                })?;
                 Ok(())
             }
             Some(Command::Update { check }) => update::run(check).await,
