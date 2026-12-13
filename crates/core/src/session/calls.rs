@@ -101,7 +101,7 @@ impl Session {
         // The notice around text from outside is for the model; a person is shown what came.
         let shown = codezal_tools::untrusted::unwrap(&out.text);
         content.push(ToolCallContent::Content {
-            content: ContentBlock::text(clip(shown)),
+            content: ContentBlock::text(clip(&shown)),
         });
         self.notify(
             client,
@@ -114,7 +114,7 @@ impl Session {
                 }),
                 content: Some(content),
                 locations: (!out.locations.is_empty()).then(|| out.locations.clone()),
-                raw_output: Some(json!({ "output": clip(shown), "isError": out.is_error })),
+                raw_output: Some(json!({ "output": clip(&shown), "isError": out.is_error })),
                 ..Default::default()
             }),
         );

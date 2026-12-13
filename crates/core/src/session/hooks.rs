@@ -104,7 +104,11 @@ impl Session {
         let data = json!({
             "tool": c.name,
             "input": parse_args(&c.arguments).unwrap_or(Value::Null),
-            "output": crate::hooks::clipped(&out.text, crate::hooks::RESULT_CHARS),
+            // The hook is the person's own program: it gets what came, without the notice meant for the model.
+            "output": crate::hooks::clipped(
+                &codezal_tools::untrusted::unwrap(&out.text),
+                crate::hooks::RESULT_CHARS,
+            ),
             "isError": out.is_error,
         });
         let said = crate::hooks::run(
