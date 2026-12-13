@@ -565,7 +565,7 @@ impl App {
             if self.busy() {
                 self.steer(text);
             } else {
-                self.send_prompt(text);
+                self.prompt_first(text).await;
             }
         } else if let Some(command) = text.strip_prefix('!') {
             self.run_shell(command.trim().to_string());
@@ -574,7 +574,7 @@ impl App {
         } else if self.busy() {
             self.steer(text);
         } else {
-            self.send_prompt(text);
+            self.prompt_first(text).await;
         }
     }
 

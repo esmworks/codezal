@@ -48,6 +48,7 @@ mod status;
 mod subagents;
 mod update;
 mod wake;
+mod worktree;
 
 pub use commands::start_line;
 use composer::Composer;
@@ -196,6 +197,8 @@ pub struct App {
     /// session the agent opens announces its own, which replace these.
     pub commands: Vec<crate::slash::AgentCommand>,
     pub cwd: String,
+    /// Whether new chats get a worktree of their own, and the folder they start in.
+    pub(crate) worktrees: worktree::Worktrees,
     pub session: Option<String>,
     pub title: Option<String>,
     pub entries: Vec<Entry>,
@@ -351,6 +354,7 @@ pub async fn run(mut opts: Options) -> Result<()> {
         client,
         agent: agents::Agents::new(&opts),
         cwd: opts.cwd.display().to_string(),
+        worktrees: worktree::Worktrees::new(opts.home.clone(), &opts.cwd.display().to_string()),
         session: None,
         title: None,
         entries: vec![Entry::Banner(None)],
@@ -642,6 +646,10 @@ pub async fn run(mut opts: Options) -> Result<()> {
         }
     }
     app.client.shutdown().await;
+    // Once the agent is stopped nothing works in the chat's worktree any more: one that changed nothing goes.
+    if let Some(note) = app.worktree_at_exit() {
+        println!("{note}");
+    }
     if app.agent_gone {
         anyhow::bail!(
             "the agent stopped unexpectedly; its log is {}",

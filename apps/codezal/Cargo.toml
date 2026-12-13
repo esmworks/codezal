@@ -22,6 +22,7 @@ codezal-store.workspace = true
 codezal-core.workspace = true
 codezal-client.workspace = true
 codezal-tui.workspace = true
+codezal-worktree.workspace = true
 codezal-protocol.workspace = true
 mimalloc.workspace = true
 

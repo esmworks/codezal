@@ -123,6 +123,11 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         None,
         "the working tree's changes against HEAD; or /diff <path>",
     ),
+    (
+        "worktree",
+        Some("[merge|keep|discard|commit|on|off|always|ask|never]"),
+        "where this chat works; bring its worktree's work back, keep or drop it",
+    ),
     ("copy", None, "copy the last answer"),
     (
         "export",

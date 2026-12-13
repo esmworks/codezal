@@ -123,6 +123,7 @@ impl App {
                 self.title = None;
                 self.context = None;
                 self.cost = None;
+                self.worktrees.fresh = true;
                 let wanted = self.model.clone();
                 let wanted_mode = self.mode.clone();
                 self.apply_state(&v);
@@ -267,6 +268,8 @@ impl App {
     /// mode; then closes the one left, whose MCP servers would otherwise keep running. Both wait until it opened,
     /// so a session that fails to open leaves the one before as it was.
     pub(super) fn load(&mut self, id: String) {
+        self.leave_worktree();
+        self.worktrees.fresh = false;
         let leaving = self.session.clone();
         let mode = self.mode.clone();
         let banner = self.banner();

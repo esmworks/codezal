@@ -66,6 +66,10 @@ enum Command {
         /// Also write the last answer to this file.
         #[arg(long, short = 'o', value_name = "FILE")]
         output_last_message: Option<PathBuf>,
+        /// Work in a git worktree of its own on a new branch, kept when the work changed something and removed
+        /// when it did not. Off unless asked, since a script expects its output where it ran.
+        #[arg(long, conflicts_with_all = ["resume", "continue_last"])]
+        worktree: bool,
         prompt: Vec<String>,
     },
     /// Add, list and remove MCP servers, and sign in to those that ask for it.
@@ -224,6 +228,7 @@ fn main() -> Result<()> {
                 continue_last,
                 resume,
                 output_last_message,
+                worktree,
                 prompt,
             }) => {
                 exec::run(exec::Options {
@@ -234,6 +239,7 @@ fn main() -> Result<()> {
                     continue_last,
                     resume,
                     output_last_message,
+                    worktree,
                     prompt,
                 })
                 .await

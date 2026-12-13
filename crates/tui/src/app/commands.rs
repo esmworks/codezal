@@ -226,7 +226,7 @@ impl App {
             if self.busy() {
                 self.error("a turn is running; stop it with Esc first");
             } else {
-                self.send_prompt(line.to_string());
+                self.prompt_first(line.to_string()).await;
             }
             return;
         }
@@ -261,10 +261,12 @@ impl App {
             "/quit" | "/exit" => self.quit = true,
             "/status" => self.show_status(),
             "/diff" => self.show_diff(arg),
+            "/worktree" => self.worktree_command(&arg).await,
             // Both start a session with the same model and mode. /new leaves the one before open; /clear closes
             // it, which stops its MCP servers, once the new one has started.
             "/new" | "/clear" => {
                 let leaving = self.session.clone();
+                self.leave_worktree();
                 self.entries = vec![self.banner()];
                 self.forget_turns();
                 self.forget_shell();

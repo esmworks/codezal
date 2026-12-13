@@ -24,6 +24,8 @@ pub struct Options {
     pub resume: Option<String>,
     /// Where to write the last answer as well.
     pub output_last_message: Option<PathBuf>,
+    /// Work in a git worktree of its own.
+    pub worktree: bool,
     pub prompt: Vec<String>,
 }
 
@@ -43,6 +45,13 @@ pub async fn run(o: Options) -> Result<()> {
         Some(c) => std::fs::canonicalize(c).with_context(|| format!("{}", c.display()))?,
         None => std::env::current_dir()?,
     };
+    let made = if o.worktree {
+        let made = codezal_worktree::make(&cwd).map_err(|why| anyhow::anyhow!("{why}"))?;
+        Some(made)
+    } else {
+        None
+    };
+    let cwd = made.as_ref().map_or(cwd, |m| m.dir.clone());
     let exe = std::env::current_exe()?;
     let (client, mut events) = AcpClient::spawn(&exe, &["acp"], None).await?;
     // No one answers the model's questions here; the agent tells the model to decide itself.
@@ -228,6 +237,25 @@ pub async fn run(o: Options) -> Result<()> {
         println!();
     }
     client.shutdown().await;
+    // A worktree the turn changed nothing in goes; one with work stays, and where is said, for the caller to merge.
+    if let Some(made) = &made {
+        if codezal_worktree::tidy(&made.dir) {
+            out.event(json!({"type": "worktree", "removed": true}));
+        } else {
+            out.event(json!({
+                "type": "worktree", "removed": false, "path": made.root, "branch": made.branch,
+                "base": made.base,
+            }));
+            if !o.json {
+                eprintln!(
+                    "the work is in {} on branch {}, to merge into {}",
+                    made.root.display(),
+                    made.branch,
+                    made.base
+                );
+            }
+        }
+    }
     if let Some(path) = &o.output_last_message {
         std::fs::write(path, &last).with_context(|| format!("writing {}", path.display()))?;
     }

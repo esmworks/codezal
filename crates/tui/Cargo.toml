@@ -19,6 +19,7 @@ ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 codezal-client.workspace = true
 codezal-exec.workspace = true
 codezal-protocol.workspace = true
+codezal-worktree.workspace = true
 pulldown-cmark.workspace = true
 similar = "3"
 # Code blocks in answers are coloured by language. Pure-Rust regexes keep the build free of C code on every

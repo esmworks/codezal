@@ -12,7 +12,7 @@ pub enum Use {
     /// Every new chat does.
     #[default]
     Always,
-    /// Each new chat says, from the composer; it starts ticked.
+    /// Each new chat says: the desktop app's composer has a box for it, the TUI `/worktree on`.
     Ask,
     /// None does: chats work in the project's own folder.
     Never,
