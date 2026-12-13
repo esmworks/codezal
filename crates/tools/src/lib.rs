@@ -13,6 +13,7 @@ pub mod removal;
 pub mod search;
 pub mod sending;
 pub mod untrusted;
+pub mod web_engine;
 pub mod websearch;
 
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ pub struct ToolContext {
     pub model: Option<SessionModel>,
     /// The sandbox commands run in, in the `sandbox` mode.
     pub sandbox: Option<Arc<codezal_exec::Sandbox>>,
+    /// Where `web_search` searches ([`websearch::route`]).
+    pub search: websearch::Route,
 }
 
 /// A provider client with the model to ask it for.

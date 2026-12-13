@@ -19,8 +19,7 @@ use codezal_protocol::{
     Usage,
 };
 use codezal_providers::{
-    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, SearchSupport,
-    ToolSpec,
+    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, ToolSpec,
 };
 use codezal_store::Record;
 use codezal_tools::command::Rule;
@@ -859,7 +858,12 @@ impl Session {
             self.note_called(&items);
             let tools = self.declared_tools(
                 eng,
-                offered(&registry, provider.as_ref(), eng.config.web_search),
+                offered(
+                    &registry,
+                    provider.as_ref(),
+                    eng.config.web_search,
+                    eng.config.search_engine.as_ref(),
+                ),
                 eng.context_window(model_override.as_deref()),
             );
             codezal_providers::documents::fit_documents(
@@ -1175,19 +1179,16 @@ impl Session {
     }
 }
 
-/// The tool definitions a request carries: all of the session's, but `web_search` only where the provider can search
-/// the web itself, since elsewhere every call of it would fail. A service speaking Anthropic's or OpenAI's API often
-/// leaves the search out, so there it is offered only when the config's `webSearch` asks for it.
+/// The tool definitions a request carries: all of the session's, but `web_search` only where it has somewhere to
+/// search ([`codezal_tools::websearch::route`]), since elsewhere every call of it would fail.
 fn offered(
     registry: &Registry,
     provider: &dyn Provider,
     web_search: Option<bool>,
+    engine: Option<&Arc<codezal_tools::web_engine::Engine>>,
 ) -> Vec<ToolSpec> {
-    let searches = match (web_search, provider.search_support()) {
-        (Some(false), _) | (_, SearchSupport::None) => false,
-        (_, SearchSupport::Own) => true,
-        (choice, SearchSupport::Relayed) => choice == Some(true),
-    };
+    let searches = codezal_tools::websearch::route(web_search, engine, provider.search_support())
+        != codezal_tools::websearch::Route::Off;
     registry
         .specs()
         .into_iter()
@@ -1254,7 +1255,7 @@ mod tests {
                 ProviderConfig::with_key("p", api, base, "k"),
                 codezal_providers::http_client(),
             );
-            offered(&registry, p.as_ref(), choice)
+            offered(&registry, p.as_ref(), choice, None)
                 .iter()
                 .any(|t| t.name == codezal_tools::websearch::NAME)
         };
@@ -1290,9 +1291,18 @@ mod tests {
             codezal_providers::http_client(),
         );
         assert_eq!(
-            offered(&registry, p.as_ref(), Some(true)).len() + 1,
+            offered(&registry, p.as_ref(), Some(true), None).len() + 1,
             registry.specs().len()
         );
+        // A search engine in the config gives every provider the search, unless `webSearch` turns it off.
+        let engine = Arc::new(codezal_tools::web_engine::Engine::brave(None));
+        let searches = |choice| {
+            offered(&registry, p.as_ref(), choice, Some(&engine))
+                .iter()
+                .any(|t| t.name == codezal_tools::websearch::NAME)
+        };
+        assert!(searches(None));
+        assert!(!searches(Some(false)));
     }
 
     #[test]

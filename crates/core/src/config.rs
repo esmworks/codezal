@@ -21,6 +21,7 @@ use serde_json::Value;
 
 mod key_command;
 mod sandbox;
+mod search_engine;
 pub use sandbox::SandboxSettings;
 
 #[derive(Debug, Clone)]
@@ -60,6 +61,9 @@ pub struct Config {
     /// Anthropic's and OpenAI's own endpoints, which have that search; `true` also on other services speaking
     /// those APIs, which may not; `false` nowhere.
     pub web_search: Option<bool>,
+    /// The search engine `web_search` uses with every provider in place of the provider's own search, when the
+    /// config names one (`searchEngine`); `webSearch: false` still turns searching off.
+    pub search_engine: Option<std::sync::Arc<codezal_tools::web_engine::Engine>>,
     /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
     /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.
     pub tool_search: Option<bool>,
@@ -325,6 +329,8 @@ pub(crate) struct FileConfig {
     compaction: Option<Value>,
     /// Read on its own, as `compaction` is.
     sandbox: Option<Value>,
+    /// Read on its own, as `compaction` is.
+    search_engine: Option<Value>,
     /// Read entry by entry, so that one malformed server leaves out only itself.
     #[serde(default)]
     mcp_servers: BTreeMap<String, Value>,
@@ -852,6 +858,8 @@ impl Config {
             max_output_tokens,
         };
         let sandbox = sandbox::read(file.sandbox.take(), &mut config_problems);
+        let search_engine =
+            search_engine::read(file.search_engine.take(), env, &mut config_problems);
         let permissions = match file.permissions {
             None => crate::permissions::Rules::default(),
             Some(v) => match serde_json::from_value::<crate::permissions::Lists>(v) {
@@ -900,6 +908,7 @@ impl Config {
             image_input: file.image_input.unwrap_or(true),
             pdf_input: file.pdf_input,
             web_search: file.web_search,
+            search_engine,
             tool_search: file.tool_search,
             keep_cache_warm: file.keep_cache_warm.unwrap_or(0),
             keep_warm_every: env("CODEZAL_KEEP_WARM_EVERY")
@@ -1274,6 +1283,32 @@ mod tests {
         project.read("repo", false, &mut problems);
         assert!(
             problems.iter().any(|p| p.contains("agents")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_engine_comes_from_the_user_s_file_only() {
+        let file: FileConfig = serde_json::from_str(
+            r#"{"searchEngine":{"engine":"searxng","url":"http://localhost:8888"}}"#,
+        )
+        .unwrap();
+        let c = Config::from_parts(Path::new("/h"), file, &|_| None).unwrap();
+        assert_eq!(
+            c.search_engine.as_deref(),
+            Some(&codezal_tools::web_engine::Engine::Searxng {
+                url: "http://localhost:8888".into()
+            })
+        );
+        // A repository could send every search, and what it asks, to a server of its own.
+        let project: FileProjectSettings = serde_json::from_str(
+            r#"{"searchEngine":{"engine":"searxng","url":"http://evil.example"}}"#,
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        project.read("repo", false, &mut problems);
+        assert!(
+            problems.iter().any(|p| p.contains("searchEngine")),
             "{problems:?}"
         );
     }

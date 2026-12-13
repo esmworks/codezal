@@ -891,6 +891,7 @@ mod tests {
     fn ctx(dir: &Path) -> ToolContext {
         ToolContext {
             sandbox: None,
+            search: Default::default(),
             cwd: dir.into(),
             cancel: CancellationToken::new(),
             reaper: None,

@@ -626,6 +626,20 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   Chat Completions providers (`openai`) never get it. Each search is a model request and a search the provider
   charges for (Anthropic: at most five searches a call), so it is asked about in every mode but full access, and
   "always allow" covers later searches. The tokens it uses are not counted in the session's usage.
+
+  A search engine in the config takes the provider's place, for every provider, including those without a search;
+  `"webSearch": false` still turns searching off. The model then gets a numbered list of pages (title, address,
+  snippet; at most ten) instead of an answer, and reads a page with `web_fetch`:
+
+  ```json
+  "searchEngine": {"engine": "searxng", "url": "http://localhost:8888"}
+  "searchEngine": {"engine": "brave"}
+  ```
+
+  A SearXNG instance must have `json` in `search.formats` of its `settings.yml`; most public instances leave it
+  out. Brave's Search API takes its key from `BRAVE_SEARCH_API_KEY` or `BRAVE_API_KEY`, from the variable
+  `apiKeyEnv` names, or from what `apiKeyCommand` prints. Only your own `config.json` can name an engine, not a
+  project's settings, which could otherwise send every search to a server of their own.
 - **Subagents.** With the `subagent` tool the model hands a task to another agent, which works in a session of its
   own and returns only its final answer: a long search stays out of the main conversation, and several subagent
   calls in one response run at the same time (four at once). A subagent starts with an empty history and the

@@ -474,6 +474,16 @@ impl Session {
                 model,
                 session: Some(self.id.clone()),
             });
+        // Decided as the request's tool list decided it, so a search goes where the tool was offered for.
+        let search = codezal_tools::websearch::route(
+            eng.config.web_search,
+            eng.config.search_engine.as_ref(),
+            model
+                .as_ref()
+                .map_or(codezal_providers::SearchSupport::None, |m| {
+                    m.provider.search_support()
+                }),
+        );
         let ctx = ToolContext {
             cwd: self.cwd.clone(),
             cancel: cancel.child_token(),
@@ -484,6 +494,7 @@ impl Session {
             jobs: self.jobs.clone(),
             model,
             sandbox: sandboxed.then(|| Arc::new(self.sandbox(eng))),
+            search,
         };
         Ok(Ready { tool, args, ctx })
     }
