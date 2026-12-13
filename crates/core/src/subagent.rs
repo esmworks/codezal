@@ -317,7 +317,7 @@ pub(crate) fn narrow(s: &Session) {
 }
 
 /// The text of the model's last answer: the assistant messages after its last tool result or user message.
-fn final_answer(items: &[Item]) -> String {
+pub(crate) fn final_answer(items: &[Item]) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for item in items.iter().rev() {
         match item {

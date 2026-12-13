@@ -67,6 +67,10 @@ pub struct Config {
     /// The model the `advisor` tool asks (`advisorModel`, `provider::model` or a model of the provider in use);
     /// unset, the model gets no advisor. Only the person's own config names it: the whole conversation goes there.
     pub advisor_model: Option<String>,
+    /// Whether the session's model titles a new session after its first answer (`autoTitle`, on unless `false`);
+    /// off, the title is the first message's first line. `CODEZAL_AUTO_TITLE=0` turns it off too, for tests whose
+    /// scripted provider counts the calls a turn makes.
+    pub auto_title: bool,
     /// Whether MCP servers' tools are held back behind `tool_search` and `call_tool`. Unset, they are once they
     /// would take more than about 20k tokens, or a tenth of a smaller window; `true` always; `false` never.
     pub tool_search: Option<bool>,
@@ -323,6 +327,7 @@ pub(crate) struct FileConfig {
     pdf_input: Option<bool>,
     web_search: Option<bool>,
     advisor_model: Option<String>,
+    auto_title: Option<bool>,
     tool_search: Option<bool>,
     keep_cache_warm: Option<u64>,
     thinking: Option<String>,
@@ -917,6 +922,8 @@ impl Config {
                 .advisor_model
                 .map(|m| m.trim().to_string())
                 .filter(|m| !m.is_empty()),
+            auto_title: file.auto_title.unwrap_or(true)
+                && env("CODEZAL_AUTO_TITLE").as_deref() != Some("0"),
             tool_search: file.tool_search,
             keep_cache_warm: file.keep_cache_warm.unwrap_or(0),
             keep_warm_every: env("CODEZAL_KEEP_WARM_EVERY")

@@ -117,6 +117,7 @@ def configure(image_input):
 
 env = {
     "PATH": os.environ["PATH"],
+    "CODEZAL_AUTO_TITLE": "0",
     "HOME": home,
     "CODEZAL_HOME": codezal_home,
     "FAKE_KEY": "k",

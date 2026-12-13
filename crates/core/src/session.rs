@@ -46,6 +46,7 @@ pub(crate) mod keep_warm;
 mod mcp_prompts;
 pub(crate) mod on_demand;
 mod permission;
+mod title;
 pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
 use compaction::{context_estimate, Why};
@@ -733,14 +734,18 @@ impl Session {
         Ok(())
     }
 
-    async fn set_title_from(&self, eng: &Engine, client: &Arc<dyn Client>, parts: &[Part]) {
+    /// Titles a session that has none by its first message; the title, when it gave one.
+    async fn set_title_from(
+        &self,
+        eng: &Engine,
+        client: &Arc<dyn Client>,
+        parts: &[Part],
+    ) -> Option<String> {
         let mut st = self.state.lock().await;
         if st.title.is_some() {
-            return;
+            return None;
         }
-        let Some(title) = title_from(parts) else {
-            return;
-        };
+        let title = title_from(parts)?;
         st.title = Some(title.clone());
         drop(st);
         if let Err(e) = eng.store.append(
@@ -754,11 +759,12 @@ impl Session {
         self.notify(
             client,
             SessionUpdate::SessionInfoUpdate {
-                title: Some(title),
+                title: Some(title.clone()),
                 updated_at: Some(chrono::Utc::now().to_rfc3339()),
                 meta: None,
             },
         );
+        Some(title)
     }
 
     async fn run_turn(
@@ -772,7 +778,7 @@ impl Session {
         // Fail before storing anything when no provider or model is set, so retries do not pile up messages.
         let model_override = self.state.lock().await.model.clone();
         eng.resolve(model_override.as_deref())?;
-        self.set_title_from(eng, client, &parts).await;
+        let derived = self.set_title_from(eng, client, &parts).await;
         self.state.lock().await.redo = None;
         let checkpoint = self.checkpoint(eng).await;
         self.push(
@@ -786,6 +792,21 @@ impl Session {
         let result = self.turn_loop(eng, client, cancel, steer_rx).await;
         if let Some(start) = &checkpoint {
             self.turn_ended(eng, start).await;
+        }
+        // A better title than the message's first line, once the model has answered it; not for a subagent's
+        // session, which its task names, a turn that was stopped, or an unattended run (`codezal exec`), whose
+        // process often ends with the turn and would cut the call off after paying for it.
+        if let (Some(derived), Ok(r)) = (derived, &result) {
+            if eng.config.auto_title
+                && self.parent.is_none()
+                && matches!(r.stop_reason, StopReason::EndTurn)
+                && client.asking() != crate::Asking::Nobody
+            {
+                tokio::spawn(
+                    self.clone()
+                        .title_by_model(eng.clone(), client.clone(), derived),
+                );
+            }
         }
         result
     }

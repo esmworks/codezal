@@ -776,7 +776,11 @@ put back); the last two replay the history as `session/update`s before they answ
 (`{sessionId, index}` → `{sessionId, text}`) starts a branch with the conversation before that message, for the
 client to open with `session/load`; `session/list` names the session a branch came from in
 `_meta.codezal.branchOf`. `_codezal/session/rename` (`{sessionId, title}`) gives a session a title in place of
-the one taken from its first message, and says so in a `session_info_update`. `_codezal/session/goal` (`{sessionId, action}`, action
+the one taken from its first message, and says so in a `session_info_update`. A new session is titled by its
+first message's first line at once; after the model's first answer, the session's model writes a title of a few
+words from that message and the answer, sent in another `session_info_update` unless the session was renamed
+meanwhile. That is one more small model call per session; `"autoTitle": false` in the config leaves the first
+line, and an unattended client (`codezal exec`) never asks for it. `_codezal/session/goal` (`{sessionId, action}`, action
 `pause`, `resume` or `stop`) changes the goal without a turn; `session_info_update`'s `_meta.codezal.goal`
 (`{text, iter, maxIter, paused}`, or null with `goalEnded`: `done`, `blocked`, `maxIter` or `stopped`) tells each
 change, and the goal again when a session is opened. `_codezal/session/side` (`{sessionId}` → `{sessionId}`) starts a side chat: a

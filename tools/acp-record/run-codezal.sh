@@ -38,6 +38,6 @@ LIMIT=""
 if command -v timeout >/dev/null; then LIMIT="timeout 600"; elif command -v gtimeout >/dev/null; then LIMIT="gtimeout 600"; fi
 
 env -i PATH="$PATH" HOME="$ISO/home" TMPDIR="$ISO/tmp/" LANG=C.UTF-8 \
-  CODEZAL_HOME="$ISO/home/.codezal" \
+  CODEZAL_HOME="$ISO/home/.codezal" CODEZAL_AUTO_TITLE=0 \
   REC_WORKDIR="$ISO/work" REC_AGENT="$BIN acp" REC_MODE=ask REC_PROVIDER="$PROVIDER" REC_STATE="$OUT/state.json" \
   $LIMIT python3 -I "$HERE/record.py" "$OUT" "$@"
