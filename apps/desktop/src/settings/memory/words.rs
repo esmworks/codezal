@@ -17,10 +17,12 @@ pub fn about() -> &'static str {
     pick(
         "Ajan oturumlar arasında hatırlaması gerekenleri not olarak saklar. Her oturumun istemine iki dizin (MEMORY.md) \
          girer; ajan ilgili notu gerektiğinde okur, ona bir şey hatırlamasını söylediğinde ya da ileride işe \
-         yarayacak bir şey anlattığında not yazar.",
+         yarayacak bir şey anlattığında not yazar. Bu notları Codezal'ın kendi ajanı da Claude gibi öteki ACP \
+         ajanları da kullanır; öteki ajan, oturuma ek istem kabul ediyorsa notları oradan alır.",
         "The agent keeps what it should remember across sessions as notes. Every session's prompt gets both \
          indexes (MEMORY.md); the agent reads a note when it is relevant, and writes one when you ask it to remember \
-         something or tell it something worth keeping.",
+         something or tell it something worth keeping. Codezal's own agent and other ACP agents such as Claude use \
+         the same notes; another agent gets them when it takes an added system prompt for a session.",
     )
 }
 

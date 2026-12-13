@@ -155,7 +155,7 @@ pub(super) async fn start_first(
     mpsc::UnboundedReceiver<Event>,
     Option<String>,
 )> {
-    let why = match foreign::start(&opts.agent, &opts.log).await {
+    let why = match foreign::start(&opts.agent, &opts.own, &opts.log).await {
         Ok((client, events)) => return Ok((client, events, None)),
         Err(e) if opts.remembered && !opts.agent.is_codezal() => e,
         Err(e) => return Err(e),
@@ -164,7 +164,7 @@ pub(super) async fn start_first(
     let title = Subscription::named(&name).map_or(name.clone(), |s| s.title.to_string());
     opts.agent = opts.own.clone();
     opts.log = crate::agent_log(&opts.home, &opts.agent);
-    let (client, events) = foreign::start(&opts.agent, &opts.log).await?;
+    let (client, events) = foreign::start(&opts.agent, &opts.own, &opts.log).await?;
     Ok((
         client,
         events,
@@ -243,9 +243,9 @@ impl App {
         }
         self.agent.starting = Some((title, subscription.map(|s| s.via)));
         let log = crate::agent_log(&self.agent.home, &launch);
-        let tx = self.done_tx.clone();
+        let (tx, own) = (self.done_tx.clone(), self.agent.own.clone());
         tokio::spawn(async move {
-            let r = foreign::start(&launch, &log)
+            let r = foreign::start(&launch, &own, &log)
                 .await
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Done::Started(launch, log, r));
@@ -276,7 +276,7 @@ impl App {
         let (own, tx) = (self.agent.own.clone(), self.done_tx.clone());
         let log = crate::default_log(&self.agent.home);
         tokio::spawn(async move {
-            let r = match foreign::start(&own, &log).await {
+            let r = match foreign::start(&own, &own, &log).await {
                 Ok((client, _events)) => {
                     let r = client.request(method::PROVIDERS_REACHABLE, json!({})).await;
                     client.shutdown().await;

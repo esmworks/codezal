@@ -30,6 +30,8 @@ pub struct Subscription {
     /// Variables to set to where a program is found on `PATH`, unless the environment sets them: the adapter
     /// then runs the person's own installation, signed in as they signed it in.
     pub finds: &'static [(&'static str, &'static str)],
+    /// Variables set for it, unless the environment sets them.
+    pub sets: &'static [(&'static str, &'static str)],
 }
 
 pub const SUBSCRIPTIONS: &[Subscription] = &[
@@ -43,6 +45,8 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         sign_in: "claude",
         // Without it the adapter looks for a copy of Claude Code it may not have been installed with.
         finds: &[("CLAUDE_CODE_EXECUTABLE", "claude")],
+        // Its sessions keep Codezal's memory (see `memory`), which a memory of Claude Code's own would split.
+        sets: &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")],
     },
     Subscription {
         name: "chatgpt",
@@ -53,6 +57,7 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         install: "npm install -g @openai/codex @zed-industries/codex-acp",
         sign_in: "codex login",
         finds: &[],
+        sets: &[],
     },
     Subscription {
         name: "gemini",
@@ -63,6 +68,7 @@ pub const SUBSCRIPTIONS: &[Subscription] = &[
         install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         sign_in: "agy",
         finds: &[],
+        sets: &[],
     },
 ];
 
@@ -87,6 +93,12 @@ impl Subscription {
                 )?;
                 Some((var.to_string(), found.display().to_string()))
             })
+            .chain(
+                self.sets
+                    .iter()
+                    .filter(|(var, _)| std::env::var_os(var).is_none())
+                    .map(|(var, value)| (var.to_string(), value.to_string())),
+            )
             .collect();
         Ok(Launch {
             program: PathBuf::from(self.program),
@@ -152,6 +164,15 @@ mod tests {
             "/opt/agy acp --sandbox"
         );
         assert!(Subscription::named("nobody").is_none());
+    }
+
+    #[test]
+    fn claude_code_starts_without_a_memory_of_its_own() {
+        let claude = Subscription::named("claude").unwrap();
+        let env = claude.launch(&Value::Null).unwrap().env;
+        if std::env::var_os("CLAUDE_CODE_DISABLE_AUTO_MEMORY").is_none() {
+            assert!(env.contains(&("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())));
+        }
     }
 
     #[test]

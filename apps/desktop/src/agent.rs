@@ -443,6 +443,8 @@ async fn run(launch: Result<Launch, String>, mut asks: mpsc::UnboundedReceiver<A
                 log.display()
             )));
         }
+        // Its sessions open with Codezal's memory, so a chat keeps the same notes whichever agent it runs on.
+        client.share_memory(crate::agents::codezal());
     }
     let peer = client.peer().cloned().unwrap_or_default();
     post.send(Incoming::Ready(peer));

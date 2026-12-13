@@ -18,6 +18,8 @@ pub struct Peer {
     pub list_sessions: bool,
     /// Whether it takes pictures in a message.
     pub images: bool,
+    /// Whether it adds to its system prompt what a session's request gives in `systemPrompt`.
+    pub system_prompt: bool,
     /// How it can be signed in to, as it lists them.
     pub auth_methods: Vec<AuthMethod>,
 }
@@ -78,6 +80,9 @@ impl Peer {
                 .pointer("/promptCapabilities/image")
                 .and_then(Value::as_bool)
                 == Some(true),
+            system_prompt: caps
+                .pointer("/sessionCapabilities/systemPrompt")
+                .is_some_and(Value::is_object),
             auth_methods,
         }
     }
@@ -138,7 +143,7 @@ mod tests {
             "_meta": {"steering": {"supported": true}}
         }));
         assert!(!p.codezal && p.steering && p.load_session);
-        assert!(!p.list_sessions && !p.images);
+        assert!(!p.list_sessions && !p.images && !p.system_prompt);
         assert_eq!(p.title, "@example/agent-acp");
         let hint = p.sign_in_hint();
         assert!(
@@ -147,6 +152,9 @@ mod tests {
         );
         assert!(hint.ends_with("\n  key"), "{hint}");
         assert_eq!(Peer::from_initialize(&json!({})).title, "the agent");
+        // Claude Code's adapter announces the system prompt it adds to as an object of the modes it takes.
+        let takes = json!({"agentCapabilities": {"sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}}});
+        assert!(Peer::from_initialize(&takes).system_prompt);
         // Codezal's agent is known by its name too, should a build lack the meta.
         assert!(Peer::from_initialize(&json!({"agentInfo": {"name": "codezal"}})).codezal);
     }

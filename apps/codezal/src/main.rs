@@ -84,6 +84,22 @@ enum Command {
         #[command(subcommand)]
         command: PricesCommand,
     },
+    /// Codezal's memory for the front ends.
+    #[command(hide = true)]
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum MemoryCommand {
+    /// Print the memory part of another ACP agent's system prompt for a working folder; nothing when the memory
+    /// is off. A front end hands it to the agent as a session opens, so every agent keeps the same notes.
+    Prompt {
+        #[arg(long)]
+        cwd: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -217,6 +233,15 @@ fn main() -> Result<()> {
                 .await
             }
             Some(Command::Mcp { command }) => mcp::run(command).await,
+            Some(Command::Memory {
+                command: MemoryCommand::Prompt { cwd },
+            }) => {
+                let home = codezal_store::default_home();
+                if codezal_core::Config::load(&home)?.memory {
+                    print!("{}", codezal_core::memory::shared_section(&home, &cwd));
+                }
+                Ok(())
+            }
             Some(Command::Update { check }) => update::run(check).await,
             Some(Command::Prices {
                 command: PricesCommand::Update { from, out },

@@ -5,6 +5,7 @@
 //! named in the config file ([`Launch`]); what that agent offers is read from its `initialize` answer ([`Peer`]).
 
 mod launch;
+mod memory;
 mod options;
 mod peer;
 mod subscriptions;
@@ -14,7 +15,7 @@ pub use peer::{AuthMethod, Peer};
 pub use subscriptions::{installed, Subscription, SUBSCRIPTIONS};
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -72,6 +73,8 @@ pub struct AcpClient {
     stop_group: bool,
     /// What it takes to show each session's options in the front ends' forms; see [`options`].
     options: options::Options,
+    /// The `codezal` program that gives another agent Codezal's memory; see [`AcpClient::share_memory`].
+    memory: OnceLock<PathBuf>,
 }
 
 #[cfg(windows)]
@@ -79,7 +82,7 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 /// The agent talks over pipes and runs its own commands without a console, so it needs none either. Without this,
 /// a window app (which has no console) starting it would open an empty console window beside it.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl AcpClient {
     /// Starts `exe args...` with stderr going to `stderr_log` (or nowhere).
@@ -163,6 +166,7 @@ impl AcpClient {
             peer: OnceLock::new(),
             stop_group: !launch.is_codezal(),
             options: options::Options::default(),
+            memory: OnceLock::new(),
         });
         let pending = client.pending.clone();
         let out = client.out.clone();
@@ -271,7 +275,10 @@ impl AcpClient {
             .await?;
             return Ok(self.options.switched(&sid, &value));
         }
-        let params = self.options.outgoing(method, params);
+        let mut params = self.options.outgoing(method, params);
+        if let Some(text) = self.memory_for(method, &params).await {
+            memory::add(&mut params, text);
+        }
         let asked = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -279,6 +286,22 @@ impl AcpClient {
         let mut answer = self.call(method, params).await?;
         self.options.adapt(method, asked.as_deref(), &mut answer);
         Ok(answer)
+    }
+
+    /// Has the sessions of another agent opened with Codezal's memory, which `codezal` (the program at that path)
+    /// prints for each working folder; see [`memory`]. Codezal's own agent has it in its prompt already.
+    pub fn share_memory(&self, codezal: PathBuf) {
+        let _ = self.memory.set(codezal);
+    }
+
+    /// The memory to add to the system prompt of the session request `method` opens, if any.
+    async fn memory_for(&self, method: &str, params: &Value) -> Option<String> {
+        let codezal = self.memory.get()?;
+        let cwd = memory::wants(method, params)?;
+        self.peer
+            .get()
+            .filter(|p| !p.codezal && p.system_prompt)?;
+        memory::section(codezal, &cwd).await
     }
 
     /// Sends request `method` and waits for its answer.

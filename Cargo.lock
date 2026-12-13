@@ -344,6 +344,7 @@ dependencies = [
  "codezal-protocol",
  "libc",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

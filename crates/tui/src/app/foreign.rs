@@ -9,9 +9,11 @@ const FOREIGN_START: Duration = Duration::from_secs(120);
 
 /// Starts `agent`, its stderr going to `log`, and opens the connection. Another agent that does not answer in
 /// time, or not as an ACP agent of this version, is stopped with the command and the log named: one that never
-/// answers would leave the terminal waiting with nothing on screen.
+/// answers would leave the terminal waiting with nothing on screen. Another agent's sessions get Codezal's memory
+/// from `own`, Codezal's own agent's program.
 pub(super) async fn start(
     agent: &codezal_client::Launch,
+    own: &codezal_client::Launch,
     log: &std::path::Path,
 ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<Event>)> {
     let (client, events) = AcpClient::start(agent, Some(log)).await?;
@@ -35,6 +37,7 @@ pub(super) async fn start(
             log.display()
         );
     }
+    client.share_memory(own.program.clone());
     Ok((client, events))
 }
 

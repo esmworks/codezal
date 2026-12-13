@@ -302,6 +302,17 @@ pub fn prompt_section(home: &Path, cwd: &Path) -> String {
     p
 }
 
+/// The memory part of another ACP agent's system prompt (Claude Code, Codex and the like), which a front end
+/// hands it when a session opens: the same notes, so whichever agent a chat runs on reads and keeps one memory.
+pub fn shared_section(home: &Path, cwd: &Path) -> String {
+    let mut p = prompt_section(home, cwd);
+    p.push_str(
+        "\nThis memory is shared by every agent the user runs through Codezal. Keep notes here and nowhere else: \
+         not in a memory of your own, which the other agents never read.\n",
+    );
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +412,25 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(INDEX), "x".repeat(MAX_INDEX_BYTES + 10)).unwrap();
         assert!(prompt_section(&home, &cwd).contains("the rest of"));
+    }
+
+    #[test]
+    fn another_agent_gets_the_same_notes_and_is_told_to_keep_no_memory_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let cwd = tmp.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        save(
+            &dir(&home, &cwd, Scope::Global),
+            None,
+            "G",
+            "global one",
+            "user",
+            "",
+        )
+        .unwrap();
+        let shared = shared_section(&home, &cwd);
+        assert!(shared.starts_with(&prompt_section(&home, &cwd)));
+        assert!(shared.contains("not in a memory of your own"));
     }
 }
