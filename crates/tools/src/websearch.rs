@@ -7,6 +7,7 @@ use codezal_protocol::acp::ToolKind;
 use codezal_providers::{ProviderError, SearchSupport, ToolSpec, WebSearch, NO_WEB_SEARCH};
 use serde_json::{json, Value};
 
+use crate::untrusted::{self, Source};
 use crate::{Tool, ToolContext, ToolOutput};
 
 pub const NAME: &str = "web_search";
@@ -70,7 +71,12 @@ impl Tool for WebSearchTool {
             .search_web(&model.model, query, model.session.as_deref());
         tokio::select! {
             r = tokio::time::timeout(TIMEOUT, search) => match r {
-                Ok(Ok(found)) => ToolOutput::ok(text(&found)),
+                // The answer is the provider's model's, but made of what the pages it found say.
+                Ok(Ok(found)) => ToolOutput::ok(untrusted::wrap(
+                    Source::Web,
+                    &format!("a web search for {query}"),
+                    &text(&found),
+                )),
                 // The provider's own words for a search that gave nothing; an HTTP or network failure is named.
                 Ok(Err(ProviderError::Protocol(why))) => ToolOutput::error(why),
                 Ok(Err(e)) => ToolOutput::error(format!("the web search failed: {e}")),
@@ -199,8 +205,19 @@ mod tests {
             .run(json!({"query": " latest rust "}), &ctx(Some(p.clone())))
             .await;
         assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text.starts_with("<<<UNTRUSTED_WEB_CONTENT id=")
+                && out
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .ends_with(" source=a web search for latest rust>>>"),
+            "{}",
+            out.text
+        );
         assert_eq!(
-            out.text,
+            untrusted::unwrap(&out.text),
             "Rust 1.99 is out.\n\nSources:\n- Rust Blog: https://blog.rust-lang.org/ (2 days ago)\n- https://b.example/"
         );
         assert_eq!(

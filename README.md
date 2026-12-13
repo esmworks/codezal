@@ -562,7 +562,11 @@ about focus only with `set -g focus-events on`. Inside GNU screen it is wrapped 
   120) and refuses pictures, PDFs and other files that are not text. Past 50 KB the model gets the start and the
   path of a file with the whole text. It is asked about in every mode but full access, since an address can carry
   what the model has read to another server, and "always allow" covers the site asked about (`docs.rs`, with or
-  without `www.`), not every address.
+  without `www.`), not every address. What a page, a web search or an MCP server gives back reaches the model
+  between markers that say it was written by others and is data, not instructions; each block's markers carry an
+  id of their own, so the text cannot end the block early, and invisible characters (zero-width, direction
+  overrides, Unicode tags), which hide words from a reader but not from the model, are taken out. The terminal UI
+  and editors show the content alone.
 - **Web search.** `web_search` asks the model provider to search the web with its own search, in a request of its
   own to the same model, and gives the model the answer with the pages it came from. Only the Anthropic
   (`anthropic`) and OpenAI Responses (`_openai-responses`) APIs have one, and the tool is offered on their own

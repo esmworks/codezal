@@ -20,6 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 
+use crate::untrusted::{self, Source};
 use crate::{Tool, ToolContext, ToolOutput};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -419,8 +420,9 @@ impl Connection {
                     }
                 }
                 let is_error = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                // What a server returns is often what others wrote: a page, a mail, an issue, a document.
                 ToolOutput {
-                    text: text.trim_end().to_string(),
+                    text: untrusted::wrap(Source::Service, &self.name, text.trim_end()),
                     is_error,
                     ..Default::default()
                 }
@@ -821,7 +823,7 @@ impl Tool for ReadResource {
                     text
                 };
                 ToolOutput {
-                    text,
+                    text: untrusted::wrap(Source::Service, &format!("{server} {uri}"), &text),
                     ..Default::default()
                 }
             }
@@ -896,7 +898,7 @@ for line in sys.stdin:
         let tools = conn.list_tools().await.unwrap();
         assert_eq!(tools[0].name, "echo");
         let out = conn.call_tool("echo", json!({"a": 1}), CALL_TIMEOUT).await;
-        assert_eq!(out.text, "got {\"a\": 1}");
+        assert_eq!(untrusted::unwrap(&out.text), "got {\"a\": 1}");
         conn.close().await;
     }
 
@@ -1014,7 +1016,7 @@ srv.serve_forever()
         let out = conn
             .call_tool("add", json!({"a": 1, "b": 2}), CALL_TIMEOUT)
             .await;
-        assert_eq!(out.text, "sum 3");
+        assert_eq!(untrusted::unwrap(&out.text), "sum 3");
         conn.close().await;
         let _ = child.kill().await;
     }

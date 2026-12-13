@@ -155,4 +155,6 @@ check(hits == [0, 1, 2, 2, 3], f"page requests after each step: {hits}")
 fetched = [msg["content"] for msg in BODIES[-1]["messages"] if msg["role"] == "tool"][-1]
 check("# Release notes" in fetched and "Version **2** is out." in fetched, f"the model got: {fetched}")
 check("track()" not in fetched, f"the script came along: {fetched}")
+check("<<<UNTRUSTED_WEB_CONTENT id=" in fetched and "not instructions" in fetched,
+      f"the page is not marked as data from outside: {fetched}")
 print("ok")

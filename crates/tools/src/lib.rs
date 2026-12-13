@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod mcp;
 pub mod removal;
 pub mod search;
+pub mod untrusted;
 pub mod websearch;
 
 use std::path::{Path, PathBuf};

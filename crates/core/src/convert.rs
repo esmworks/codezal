@@ -178,7 +178,7 @@ pub fn replay(items: &[Item], registry: &Registry) -> Vec<SessionUpdate> {
                     ToolCallStatus::Completed
                 }),
                 content: Some(vec![ToolCallContent::Content {
-                    content: ContentBlock::text(clip(output)),
+                    content: ContentBlock::text(clip(codezal_tools::untrusted::unwrap(output))),
                 }]),
                 // Read from the whole output: a long answer is clipped above, and its last line with it.
                 meta: if subagents.contains(call_id.as_str()) {
