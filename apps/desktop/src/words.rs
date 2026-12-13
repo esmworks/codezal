@@ -366,6 +366,10 @@ pub fn running() -> &'static str {
     pick("Çalışıyor", "Running")
 }
 
+pub fn compacted() -> &'static str {
+    pick("Sohbet özetlendi", "The conversation was summarized")
+}
+
 pub fn finished() -> &'static str {
     pick("Bitti", "Finished")
 }

@@ -392,7 +392,17 @@ impl Fold {
                 } else {
                     crate::goal::typed(&text).unwrap_or(text)
                 };
-                if news {
+                if !news && is_compact_summary(&text) {
+                    // Claude's agent compacts an idle chat on its own and sends the summary it keeps for the model
+                    // as a user message. Shown as the person's, it buried the chat under a page they never wrote,
+                    // and a chat ending on their message read as waiting for an answer that was never coming.
+                    let id = self.id("n");
+                    self.transcript.messages.push(Message::Notice(Notice {
+                        id,
+                        kind: NoticeKind::Text(crate::words::compacted().to_owned()),
+                    }));
+                    self.open = None;
+                } else if news {
                     // News the agent put in for the model (a background command ended): not the person's words.
                     let id = self.id("n");
                     let text = crate::goal::note_line(&text).unwrap_or(text);
@@ -675,6 +685,13 @@ fn block_text(b: &ContentBlock) -> String {
     }
 }
 
+/// Whether a user message is the summary Claude Code keeps after compacting, by the words it always opens with;
+/// Claude's agent marks it no other way.
+fn is_compact_summary(text: &str) -> bool {
+    text.trim_start()
+        .starts_with("This session is being continued from a previous conversation")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +802,39 @@ mod tests {
             p => panic!("{p:?}"),
         }
         assert!(matches!(&a.parts[3], Part::Text { text } if text == "One file."));
+    }
+
+    #[test]
+    fn a_compaction_summary_is_a_note_and_not_the_persons_message() {
+        let mut f = Fold::new("s1");
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi."}}
+        "#,
+        );
+        f.end(Ended::Done, 10);
+        feed(
+            &mut f,
+            r#"
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. Done."}}
+        "#,
+        );
+        assert!(
+            matches!(f.transcript.messages.last(), Some(Message::Notice(Notice { kind: NoticeKind::Text(t), .. })) if t == crate::words::compacted())
+        );
+        assert!(
+            !f.transcript.busy(),
+            "a chat ending on the summary waits for nothing"
+        );
+        let users = f
+            .transcript
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::User { .. }))
+            .count();
+        assert_eq!(users, 1);
     }
 
     #[test]
