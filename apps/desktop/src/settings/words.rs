@@ -405,6 +405,37 @@ pub fn disconnect() -> &'static str {
     pick("Bağlantıyı kes", "Disconnect")
 }
 
+pub fn disconnect_all() -> &'static str {
+    pick("Yedeklerle birlikte kes", "Disconnect with spares")
+}
+
+pub fn add_spare() -> &'static str {
+    pick("Yedek ekle", "Add spare")
+}
+
+pub fn spare_placeholder() -> &'static str {
+    pick(
+        "Yedek anahtar: limit dolunca sırayla denenir",
+        "Spare key, tried in turn when the limit is reached",
+    )
+}
+
+pub fn spare_key(n: usize) -> String {
+    if tr() {
+        format!("Yedek anahtar {n}")
+    } else {
+        format!("Spare key {n}")
+    }
+}
+
+pub fn spares(n: usize) -> String {
+    match (tr(), n) {
+        (true, _) => format!("{n} yedek"),
+        (false, 1) => "1 spare".to_owned(),
+        (false, _) => format!("{n} spares"),
+    }
+}
+
 pub fn save() -> &'static str {
     pick("Kaydet", "Save")
 }

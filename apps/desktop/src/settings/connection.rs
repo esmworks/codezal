@@ -21,6 +21,9 @@ pub struct Provider {
     pub active: bool,
     /// It was added here, at an address of the person's, rather than read from codezal's config file.
     pub added: bool,
+    /// The last characters of its spare keys, in the order they are tried after the first; codezal sends no more
+    /// of them.
+    pub spares: Vec<String>,
 }
 
 #[derive(Default)]
@@ -30,6 +33,8 @@ pub struct State {
     pub loading: bool,
     /// The provider whose key is being typed.
     pub connecting: Option<String>,
+    /// The key being typed joins the provider's keys as a spare rather than taking the first one's place.
+    pub spare: bool,
     pub key: TextEdit,
     /// A key was sent and its check has not come back.
     pub checking: bool,
@@ -40,6 +45,10 @@ pub struct State {
     pub other: super::add_provider::Form,
     /// The added provider whose Remove was pressed once; the second press removes it.
     pub removing: Option<String>,
+    /// The provider with spares whose Disconnect was pressed once: the second press forgets every key it has.
+    pub disconnecting: Option<String>,
+    /// The spare, by provider and place, whose Remove was pressed once.
+    pub removing_spare: Option<(String, usize)>,
     /// The subscriptions and other agents, read as the page opens.
     pub agents: Vec<crate::agents::Choice>,
 }
@@ -65,6 +74,12 @@ pub fn providers(v: &Value) -> Vec<Provider> {
                 .to_owned(),
                 active: p["active"].as_bool().unwrap_or(false),
                 added: p["added"].as_bool().unwrap_or(false),
+                spares: p["spareKeys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect(),
                 id,
             })
         })
@@ -75,6 +90,8 @@ pub fn enter(s: &mut Host) {
     let st = &mut s.settings.connection;
     st.agents = crate::agents::choices();
     st.removing = None;
+    st.disconnecting = None;
+    st.removing_spare = None;
     s.settings.connection.loading = true;
     super::call(s, super::calls::Call::Providers);
 }
@@ -98,6 +115,7 @@ pub fn logged_in(s: &mut Host, provider: String, r: Result<Value, String>) {
     match r {
         Ok(v) => {
             st.connecting = None;
+            st.spare = false;
             st.error = None;
             st.notice = v
                 .get("warning")
@@ -138,25 +156,55 @@ fn send_key(s: &mut Host, tx: &mut Tx) {
     st.checking = true;
     st.error = None;
     st.notice = None;
-    super::call(s, Call::Login { provider, key });
+    let spare = st.spare;
+    super::call(
+        s,
+        Call::Login {
+            provider,
+            key,
+            spare,
+        },
+    );
+    tx.instant();
+}
+
+fn close_key_field(s: &mut Host) {
+    let st = &mut s.settings.connection;
+    st.connecting = None;
+    st.spare = false;
+    st.key = TextEdit::new("");
+}
+
+/// Opens the key field under provider `id`, for its first key or, with `spare`, for one more.
+fn open_key_field(s: &mut Host, id: &str, spare: bool, tx: &mut Tx) {
+    let st = &mut s.settings.connection;
+    st.connecting = Some(id.to_owned());
+    st.spare = spare;
+    st.key = TextEdit::new("");
+    st.error = None;
+    tx.focus("provider-key", false);
     tx.instant();
 }
 
 fn key_field(s: &Host, p: &Pal) -> El {
     let st = &s.settings.connection;
+    let placeholder = if st.spare {
+        words::spare_placeholder()
+    } else {
+        words::key_placeholder()
+    };
     let mut field = row().w_full().px(18.0).pb(14.0).gap(8.0).center_y().child(
         text_input(&st.key, style(13.0, 400.0))
             .key("provider-key")
             .single_line()
             .secure()
-            .label(words::key_placeholder())
-            .placeholder(words::key_placeholder(), p.faint)
+            .label(placeholder)
+            .placeholder(placeholder, p.faint)
             .color(p.text)
             .on_edit(|s: &mut Host| &mut s.settings.connection.key)
             .on_submit(send_key)
             .on_escape(|s: &mut Host, tx: &mut Tx| {
-                s.settings.connection.connecting = None;
-                s.settings.connection.key = TextEdit::new("");
+                close_key_field(s);
                 tx.instant();
             })
             .grow(1.0)
@@ -173,8 +221,7 @@ fn key_field(s: &Host, p: &Pal) -> El {
         field = field
             .child(button(p, "provider-cancel", words::cancel()).on_press_tx(
                 |s: &mut Host, tx: &mut Tx| {
-                    s.settings.connection.connecting = None;
-                    s.settings.connection.key = TextEdit::new("");
+                    close_key_field(s);
                     tx.instant();
                 },
             ))
@@ -183,40 +230,139 @@ fn key_field(s: &Host, p: &Pal) -> El {
     field
 }
 
+/// Disconnect, which asks again when the provider has spares, as it forgets them too.
+fn disconnect_control(s: &Host, p: &Pal, pr: &Provider) -> El {
+    let id = pr.id.clone();
+    let asked = s.settings.connection.disconnecting.as_deref() == Some(pr.id.as_str());
+    let has_spares = !pr.spares.is_empty();
+    let press = button(
+        p,
+        &format!("disconnect-{id}"),
+        if asked {
+            words::disconnect_all()
+        } else {
+            words::disconnect()
+        },
+    )
+    .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+        let st = &mut s.settings.connection;
+        if has_spares && st.disconnecting.as_deref() != Some(id.as_str()) {
+            st.disconnecting = Some(id.clone());
+        } else {
+            st.disconnecting = None;
+            super::call(
+                s,
+                Call::Logout {
+                    provider: id.clone(),
+                    spare: None,
+                },
+            );
+        }
+        tx.instant();
+    });
+    if !asked {
+        return press;
+    }
+    row()
+        .gap(8.0)
+        .child(
+            button(p, &format!("disconnect-cancel-{}", pr.id), words::cancel()).on_press_tx(
+                |s: &mut Host, tx: &mut Tx| {
+                    s.settings.connection.disconnecting = None;
+                    tx.instant();
+                },
+            ),
+        )
+        .child(press)
+}
+
+/// One spare key, by its last characters, with a Remove that asks again.
+fn spare_row(s: &Host, p: &Pal, pr: &Provider, index: usize, hint: &str) -> El {
+    let id = pr.id.clone();
+    let asked = s.settings.connection.removing_spare.as_ref() == Some(&(pr.id.clone(), index));
+    let press = button(
+        p,
+        &format!("spare-remove-{}-{index}", pr.id),
+        if asked {
+            words::remove_confirm()
+        } else {
+            words::remove()
+        },
+    )
+    .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+        let st = &mut s.settings.connection;
+        if st.removing_spare.as_ref() == Some(&(id.clone(), index)) {
+            st.removing_spare = None;
+            super::call(
+                s,
+                Call::Logout {
+                    provider: id.clone(),
+                    spare: Some(index),
+                },
+            );
+        } else {
+            st.removing_spare = Some((id.clone(), index));
+        }
+        tx.instant();
+    });
+    let control = if asked {
+        row()
+            .gap(8.0)
+            .child(
+                button(
+                    p,
+                    &format!("spare-cancel-{}-{index}", pr.id),
+                    words::cancel(),
+                )
+                .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+                    s.settings.connection.removing_spare = None;
+                    tx.instant();
+                }),
+            )
+            .child(press)
+    } else {
+        press
+    };
+    line(
+        p,
+        &format!("spare-{}-{index}", pr.id),
+        &words::spare_key(index + 1),
+        Some(hint),
+        control,
+    )
+}
+
 fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
     let st = &s.settings.connection;
     let mut about = words::key_source(&pr.key, &pr.env);
+    if !pr.spares.is_empty() {
+        about = format!("{about} · {}", words::spares(pr.spares.len()));
+    }
     if pr.active {
         about = format!("{about} · {}", words::active());
     }
     let id = pr.id.clone();
+    let typing = st.connecting.as_deref() == Some(&pr.id);
     let control = match pr.key.as_str() {
         // One added here goes with its key; forgetting the key alone would leave it unusable.
         _ if pr.added => super::add_provider::remove_control(s, p, pr),
-        "saved" => button(p, &format!("disconnect-{id}"), words::disconnect()).on_press_tx(
-            move |s: &mut Host, tx: &mut Tx| {
-                super::call(
-                    s,
-                    Call::Logout {
-                        provider: id.clone(),
-                    },
-                );
-                tx.instant();
-            },
-        ),
-        "none" if st.connecting.as_deref() != Some(&pr.id) => {
-            button(p, &format!("connect-{id}"), words::connect()).on_press_tx(
-                move |s: &mut Host, tx: &mut Tx| {
-                    let st = &mut s.settings.connection;
-                    st.connecting = Some(id.clone());
-                    st.key = TextEdit::new("");
-                    st.error = None;
-                    tx.focus("provider-key", false);
-                    tx.instant();
-                },
-            )
-        }
+        "saved" => disconnect_control(s, p, pr),
+        "none" if !typing => button(p, &format!("connect-{id}"), words::connect())
+            .on_press_tx(move |s: &mut Host, tx: &mut Tx| open_key_field(s, &id, false, tx)),
         _ => rune::el(),
+    };
+    // Spares join a key kept in codezal's key file; one from the environment is not codezal's to add to.
+    let control = if pr.key == "saved" && !typing {
+        let id = pr.id.clone();
+        row()
+            .gap(8.0)
+            .child(
+                button(p, &format!("spare-add-{}", pr.id), words::add_spare())
+                    .on_press_tx(move |s: &mut Host, tx: &mut Tx| open_key_field(s, &id, true, tx)),
+            )
+            .child(control)
+    } else {
+        control
     };
     let head = line(
         p,
@@ -225,11 +371,14 @@ fn provider_row(s: &Host, p: &Pal, pr: &Provider) -> El {
         Some(&about),
         control,
     );
-    if st.connecting.as_deref() == Some(&pr.id) {
-        col().w_full().child(head).child(key_field(s, p))
-    } else {
-        head
+    let mut out = col().w_full().child(head);
+    for (i, hint) in pr.spares.iter().enumerate() {
+        out = out.child(spare_row(s, p, pr, i, hint));
     }
+    if typing {
+        out = out.child(key_field(s, p));
+    }
+    out
 }
 
 pub fn view(s: &Host, p: &Pal) -> Vec<El> {
@@ -284,15 +433,18 @@ mod tests {
             {"providerId": "anthropic", "name": "Anthropic", "envVar": "ANTHROPIC_API_KEY", "key": "env", "active": true},
             {"providerId": "openai", "key": null},
             {"providerId": "lab", "name": "Lab", "key": "none", "added": true},
+            {"providerId": "deepseek", "key": "saved", "spareKeys": ["…0002", "…0003"]},
             {"name": "no id"}
         ], "authFile": "/h/auth.json"});
         let list = super::providers(&v);
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert!(list[0].active && list[0].key == "env" && !list[0].added);
         assert_eq!(
             (list[1].name.as_str(), list[1].key.as_str()),
             ("openai", "none")
         );
         assert!(list[2].added && list[2].key == "free");
+        assert!(list[0].spares.is_empty());
+        assert_eq!(list[3].spares, ["…0002", "…0003"]);
     }
 }

@@ -9,14 +9,17 @@ use serde_json::{Value, json};
 pub enum Call {
     /// The providers codezal knows, each with where its key comes from.
     Providers,
-    /// Checks a key with its provider and keeps it; the key goes nowhere else.
+    /// Checks a key with its provider and keeps it; the key goes nowhere else. A `spare` joins the keys kept,
+    /// to be tried when the ones before it reach their limit; otherwise it takes the first key's place.
     Login {
         provider: String,
         key: String,
+        spare: bool,
     },
-    /// Forgets the key kept for a provider.
+    /// Forgets the keys kept for a provider, spares too, or with `spare` only that one, by its place among them.
     Logout {
         provider: String,
+        spare: Option<usize>,
     },
     /// Adds a provider at an address of the person's, once it answers with its models.
     Add {
@@ -119,11 +122,15 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
         Call::Providers => Answer::Providers(result(
             client.request(method::PROVIDERS_REACHABLE, json!({})).await,
         )),
-        Call::Login { provider, key } => {
+        Call::Login {
+            provider,
+            key,
+            spare,
+        } => {
             let r = client
                 .request(
                     method::PROVIDERS_LOGIN,
-                    json!({ "providerId": provider, "apiKey": key }),
+                    json!({ "providerId": provider, "apiKey": key, "spare": spare }),
                 )
                 .await;
             Answer::LoggedIn {
@@ -131,11 +138,15 @@ pub async fn answer(client: &AcpClient, call: Call) -> Answer {
                 result: result(r),
             }
         }
-        Call::Logout { provider } => Answer::LoggedOut(result(
-            client
-                .request(method::PROVIDERS_LOGOUT, json!({ "providerId": provider }))
-                .await,
-        )),
+        Call::Logout { provider, spare } => {
+            let params = match spare {
+                Some(index) => json!({ "providerId": provider, "spare": index }),
+                None => json!({ "providerId": provider }),
+            };
+            Answer::LoggedOut(result(
+                client.request(method::PROVIDERS_LOGOUT, params).await,
+            ))
+        }
         Call::Add { params } => {
             Answer::Added(result(client.request(method::PROVIDERS_ADD, params).await))
         }
