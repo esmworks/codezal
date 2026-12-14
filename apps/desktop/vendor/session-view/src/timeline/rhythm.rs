@@ -6,13 +6,13 @@
 //!
 //! | above, below                                                    | gap     |
 //! |-----------------------------------------------------------------|---------|
-//! | a different block, or either is the user's, or work reporting back | `L` 32 |
+//! | a different block, or either is the user's, or work reporting back | `L` 20 |
 //! | the agent's words beside its activity, in a block               | `M` 20  |
 //! | two of the same kind (words, or lines of activity), in a block  | `S` 16  |
 //!
 //! Dividers, compactions, Changed files, the running turn's tail and a tool's pictures keep their
 //! own room; a row under one of them stands the room it was built with below it. A finished
-//! turn's footer (`TurnFooter`) holds its own height above the `L` (32 pt) inter-turn gap
+//! turn's footer (`TurnFooter`) holds its own height above the `L` (20 pt) inter-turn gap
 //! (`timeline-next/spacing.ts`, `timeline-next.css:20-22`).
 //!
 //! A row holds the room over what it shows, so a row that arrives brings its own room and the
@@ -29,9 +29,10 @@ use crate::turns::{self, Block};
 pub const S: f32 = 16.0;
 /// The medium gap: between the agent's words and its activity (`--timeline-gap-m`).
 pub const M: f32 = 20.0;
-/// The large gap: around each thing the user did, and wherever a block starts
-/// (`--timeline-gap-l`).
-pub const L: f32 = 32.0;
+/// The large gap: around each thing the user did, and wherever a block starts. Codezal holds it
+/// to the 20 pt a turn's blocks stand apart, as its window reads: at 32 a prompt and the turn
+/// before and after it stood further apart than anything else and the chat read as loose islands.
+pub const L: f32 = 20.0;
 /// A notice's room over it where nothing here spaces it (under a divider or a footer).
 pub const NOTICE_PT: f32 = 12.0;
 

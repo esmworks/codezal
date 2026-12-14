@@ -141,8 +141,8 @@ impl RowSpec {
             row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
         } else if matches!(self.content, RowContent::TurnDiff { .. }) {
             // Changed files open and shut their own height (`turn_diff`), so the row is their
-            // innermost owner and glides on the fold's spring. Shutting, the files past the
-            // first five fold away under its clip while the row springs from N files to five.
+            // innermost owner and glides on the fold's spring. Shutting, the files fold away
+            // under its clip while the row springs back to the card's header.
             let closing = crate::disclosure::is_shutting(s, &self.disclosure());
             let row = if closing { row.clip_soft(0.0) } else { row };
             row.fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))

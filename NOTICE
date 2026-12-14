@@ -16,6 +16,12 @@ Lucide (https://lucide.dev)
   Copyright (c) Cole Bemis 2013-2022 (Feather, MIT) and Lucide Contributors 2022.
   ISC License; the license notice is kept in that file.
 
+session-view (https://github.com/anomalyco/opencode-rune)
+  The chat's timeline view in apps/desktop/vendor/session-view, changed for
+  Codezal's spacing and its list of a turn's changed files.
+  Copyright (c) 2026 Anomaly. MIT License; the notice is kept in that folder's
+  LICENSE.
+
 Service logos
   The logos in apps/desktop/assets/services are trademarks of their owners. They
   are shown only to tell the services in the catalog apart, are not licensed

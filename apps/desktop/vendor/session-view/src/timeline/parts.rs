@@ -240,7 +240,13 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         .child(row().w_full().justify_end().child(row().w_frac(0.82).justify_end().child(face)));
     let _ = (below, steer);
     match status {
-        Some(status) => c.child(row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status)),
+        // The prompt's actions sit just under it and show while the prompt is pointed at or
+        // focused: always in view, a row of icons under every prompt read as part of the chat
+        // and pushed the reply away. Their room stays, so the timeline never moves on hover.
+        Some(status) => c
+            .hover_group_focus()
+            .hover_motion(INSTANT, INSTANT)
+            .child(row().key("actions").w_full().h(20.0).mt(4.0).justify_end().child(crate::style::hover_reveal(status))),
         None => c,
     }
 }

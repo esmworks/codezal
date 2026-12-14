@@ -40,7 +40,7 @@ use crate::style::{HOVER_FADE, TOOL_CODE, UI, arrow, readable};
 
 pub use console::{console_open, follow as shell_follow};
 pub use details::overlay as details_overlay;
-pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_group};
+pub use files::{card_rows as file_card_rows, draws_card as file_draws_card, group as file_group, is_file_tool, shut_group};
 pub use execute::script_output_text;
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;

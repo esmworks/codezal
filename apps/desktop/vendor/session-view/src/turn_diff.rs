@@ -1,15 +1,18 @@
-//! Changed files (Settings › Preferences › Timeline, `session-timeline-row.tsx`'s `TurnDiff`):
-//! once a run ends, the files it changed, under "N Changed files" and the sum of their lines
-//! added and removed, as the patch renderer's card of files, each opening to its diff. The host
-//! loads the run's diff (`TimelineHost::turn_diff`); until then the header shows alone, and a
-//! failure says Diff unavailable beside Retry. Past five files, Show all and Show less.
+//! Changed files (Settings › Preferences › Timeline): once a run ends, the files it changed, as
+//! one bordered card. Its header reads a chevron, "N Changed files" and the sum of their lines
+//! added and removed; pressed, the card opens to a row per file (`tools::file_card_rows`), each
+//! opening to its diff. It starts shut, so a turn that changed many files ends in one line rather
+//! than a list that pushes its reply out of sight. The host loads the run's diff
+//! (`TimelineHost::turn_diff`); until then the header shows alone, and a failure says Diff
+//! unavailable beside Retry.
 
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
 use serde_json::Value;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
+use crate::style::HOVER_FADE;
 
 /// What the host has of a run's diff.
 pub enum State<'a> {
@@ -19,16 +22,18 @@ pub enum State<'a> {
     Failed,
 }
 
-/// How many files show until Show all (`turnDiffFileLimit`).
-const LIMIT: usize = 5;
-/// "N Changed files": 14 at 530, tabular (`text-14-medium`).
-const TITLE: TextStyle = TextStyle::new(14.0, 530.0).lh(21.0);
-/// Retry and Show all: 14 at 440 in the accent.
-const ACTION: TextStyle = TextStyle::new(14.0, 440.0).lh(21.0);
-/// `diff-changes` compact: 11 at 440, 0.05 tracking, on one line.
-const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
-/// Diff unavailable: 13 at 440 on the compact line.
+/// "N Changed files": 14 at 530, tabular.
+const TITLE: TextStyle = TextStyle::new(14.0, 530.0).lh(20.0);
+/// The header's `+N -M`, the size of the title beside it.
+const COUNT: TextStyle = TextStyle::new(14.0, 440.0).lh(20.0);
+/// Retry: 14 at 440 in the accent.
+const ACTION: TextStyle = TextStyle::new(14.0, 440.0).lh(20.0);
+/// Diff unavailable: 13 at 440.
 const NOTE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
+/// The card's corners.
+const RADIUS: f32 = 12.0;
+/// The header's height.
+const HEAD: f32 = 40.0;
 
 /// The run that ended at message `id`, from prompt `from`, which changed `files`, `pt` under
 /// the row above.
@@ -42,50 +47,92 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
     if count == 0 {
         return col();
     }
-    let show_all = format!("turn-diff:{id}");
-    // Owned for the Show all press below: the handler outlives this frame.
+    // The row's own disclosure (`wrap`'s `td-` → `turn-diff:`), so it glides open and shut.
+    let key = format!("turn-diff:{id}");
+    // Owned for the press below: the handler outlives this frame.
     let fold_key = format!("td-{id}");
-    // Shutting, the button says "Show all" at once while the files past the first five stay
-    // listed under the row's clip, their height dropped so the row springs to five from the press.
-    let shutting = crate::disclosure::is_shutting(s, &show_all);
-    let all = s.expanded().contains(&show_all);
+    let shutting = crate::disclosure::is_shutting(s, &key);
+    let open = s.expanded().contains(&key);
     let failed = matches!(state, State::Failed);
     let (adds, dels) = diffs.into_iter().flatten().fold((0, 0), |(a, d), f| (a + f["additions"].as_u64().unwrap_or(0), d + f["deletions"].as_u64().unwrap_or(0)));
-    let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
-        .child(text(opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).font(TITLE.features("'tnum' 1")).color(p.text));
+    let title = opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count);
+    let mut toggle = row()
+        .key("turn-diff-toggle")
+        .h_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, 14.0)
+                .key("chevron")
+                .color(p.icon_muted)
+                .mirror_in_rtl()
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .rotate_motion(rune::Anim::INSTANT),
+        )
+        .child(text(title.clone()).key("title").font(TITLE.features("'tnum' 1")).color(p.text).truncate().shrink().min_w(0.0));
     if adds + dels > 0 {
-        head = head.child(row().key("changes").gap(8.0).center_y()
-            .child(text(format!("+{adds}")).dir(rune::Direction::Ltr).font(COUNT).color(p.success))
-            .child(text(format!("-{dels}")).dir(rune::Direction::Ltr).font(COUNT).color(p.danger)));
+        toggle = toggle.child(
+            row()
+                .key("changes")
+                .dir(rune::Direction::Ltr)
+                .gap(6.0)
+                .center_y()
+                .child(text(format!("+{adds}")).font(COUNT.features("'tnum' 1")).color(p.diff.add_text))
+                .child(text(format!("-{dels}")).font(COUNT.features("'tnum' 1")).color(p.diff.del_text)),
+        );
+    }
+    // Only a loaded list opens: there is nothing under the header before it.
+    let ready = diffs.is_some();
+    if ready {
+        let (key, fold_key) = (key.clone(), fold_key.clone());
+        toggle = toggle.role("button").label(title).expanded(open).focus_default(p).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            crate::disclosure::press_fold(s, tx, &key, &fold_key, &fold_key, 0.0);
+        });
+    }
+    let mut head = row().key("turn-diff-head").w_full().h(HEAD).px(12.0).gap(12.0).center_y().child(toggle);
+    if ready {
+        head = head.hover(p.hover.alpha(p.hover.a * 0.5)).hover_motion(HOVER_FADE, HOVER_FADE);
     }
     if failed {
-        head = head.child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0));
-    }
-    let overflow = count > LIMIT;
-    if failed || overflow {
         let (session, from) = (session.to_owned(), from.to_owned());
-        let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                s.retry_turn_diff(&session, &from);
-            }));
-        let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
-            }));
-        head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
+        head = head
+            .child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0))
+            .child(
+                text(opencode_i18n::t!("ui.sessionTurn.diffs.retry"))
+                    .key("turn-diff-retry")
+                    .role("button")
+                    .label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry"))
+                    .font(ACTION)
+                    .color(p.accent)
+                    .radius(4.0)
+                    .focus_default(p)
+                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                        tx.instant();
+                        s.retry_turn_diff(&session, &from);
+                    }),
+            );
     }
-    let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
-    if let Some(d) = diffs {
-        // The first five files always stand. Shutting, only the ones past them fold away, in a
-        // wrapper of no height under the row's clip: the row springs from N files to five rather
-        // than collapsing to none and springing back.
-        let files: Vec<Value> = if all || shutting { d.to_vec() } else { d.iter().take(LIMIT).cloned().collect() };
-        let metadata = serde_json::json!({ "files": files });
+    let mut card = col()
+        .key("session-turn-diffs")
+        .w_full()
+        .fill(p.bg_base)
+        .border(1.0, p.border)
+        .border_layout()
+        .corners([RADIUS; 4])
+        .clip_corners([RADIUS; 4])
+        .child(head);
+    if let Some(d) = diffs.filter(|_| open || shutting) {
+        // Shutting, the files stay painted under the row's clip in a wrapper of no height while
+        // the row springs back to the header alone.
+        let metadata = serde_json::json!({ "files": d });
         let call_id = format!("turn-diff-{id}");
         let call = crate::tools::Call { id: &call_id, name: "patch", status: &opencode_kit::model::ToolStatus::Completed, input: &Value::Null, metadata: &metadata };
         let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_group(s, p, cx, &[call], LIMIT, shutting && !all));
+        let body = col().key("turn-diff-files").w_full().child(rule(1.0, p.border).key("rule")).child(crate::tools::file_card_rows(s, p, cx, &[call]));
+        card = card.child(crate::disclosure::body_slot(body, shutting && !open));
     }
-    c
+    col().w_full().pt(pt).child(card)
 }

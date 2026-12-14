@@ -234,6 +234,85 @@ fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bo
     card
 }
 
+/// A turn's changed files as the rows of one card: a row per path, flush one under the next, its
+/// name first in full and its folder faint after it, then what changed and a chevron; pressed, the
+/// change opens under it. A card of its own around each file and a gap between them made a long
+/// list of files read as many separate things and pushed the reply far up.
+pub fn card_rows<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
+    let Some(first) = calls.first() else { return col() };
+    let mut items: Vec<Item> = Vec::new();
+    for e in calls.iter().flat_map(entries) {
+        match items.iter_mut().find(|i| i.path == e.path) {
+            Some(i) => i.entries.push(e),
+            None => items.push(Item { path: e.path, entries: vec![e] }),
+        }
+    }
+    col().key("files").w_full().children(items.iter().enumerate().map(|(i, item)| card_row(s, p, cx, first.id, item, i)))
+}
+
+/// A file's name in a changed-files card, and its folder after it.
+const CARD_NAME: rune::TextStyle = rune::TextStyle::new(14.0, 530.0).lh(20.0);
+const CARD_DIR: rune::TextStyle = rune::TextStyle::new(14.0, 440.0).lh(20.0);
+
+fn card_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, i: usize) -> El {
+    let shown = super::session_relative(s, cx.session, item.path);
+    let k = sub_key(group, format!("file:{shown}"));
+    let open = crate::disclosure::is_open(s, &k, false);
+    let (dir, name) = match shown.rfind(['/', '\\']) {
+        Some(at) => (&shown[..at], &shown[at + 1..]),
+        None => ("", shown),
+    };
+    let row_key = format!("file-{group}-{i}");
+    // The name stays whole as long as it can, and the folder gives way first from its start, so
+    // the end of the path nearest the file stays in view.
+    let mut words = row().key("name").dir(rune::Direction::Ltr).gap(6.0).shrink().min_w(0.0).center_y()
+        .child(text(name.to_owned()).key("file").font(CARD_NAME).color(p.text).truncate_fade().shrink().min_w(0.0));
+    if !dir.is_empty() {
+        words = words.child(text(dir.to_owned()).key("dir").font(CARD_DIR).color(p.faint).truncate_head().shrink().min_w(0.0));
+    }
+    let trigger = row()
+        .key(row_key.clone())
+        .role("button")
+        .label(shown.to_owned())
+        .expanded(open)
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .focus_default(p)
+        .hover(p.hover.alpha(p.hover.a * 0.5))
+        .hover_motion(HOVER_FADE, HOVER_FADE)
+        .on_press_tx(crate::disclosure::set_instant::<S>(k.clone(), false, row_key))
+        .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text).a11y_hidden())
+        .child(words)
+        .children(change(p, item))
+        .child(rune::spacer())
+        .child(
+            icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0)
+                .key("chevron")
+                .color(p.icon_muted)
+                .rotate(if open { std::f32::consts::PI } else { 0.0 })
+                .rotate_motion(rune::Anim::INSTANT),
+        );
+    let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full().child(trigger);
+    if open {
+        let plain_add = item.kind() == Kind::Add;
+        let views = col().key("views").w_full().children(item.diffs().into_iter().map(|fd| super::diff::view::<S>(p, fd, plain_add)));
+        out = out.child(
+            col()
+                .key("content")
+                .w_full()
+                .fill(p.layer1)
+                .transition(rune::Transition::none())
+                .child(rule(0.5, p.border_muted).key("over"))
+                .child(readable(p, views))
+                .child(rule(0.5, p.border_muted).key("under")),
+        );
+    }
+    out
+}
+
 /// One file's rounded card, and under it the change while open, and the file's errors.
 fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool) -> El {
     let shown = super::session_relative(s, cx.session, item.path);

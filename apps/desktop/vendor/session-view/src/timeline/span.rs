@@ -202,7 +202,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::Notice(n) if n.kind == model::NoticeKind::Idle => match run.take().filter(|r| inp.turn_diffs && !r.1.is_empty()) {
                 Some((from, files)) => {
                     turn_cache::rows(s, t, &mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
-                    out.push(RowSpec { key: format!("td-{}", n.id), content: RowContent::TurnDiff { idle: mi, from, files: files.into_iter().collect(), pt: 16.0 }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: format!("td-{}", n.id), content: RowContent::TurnDiff { idle: mi, from, files: files.into_iter().collect(), pt: rhythm::M }, streaming: false, under: 0.0, divider: None });
                 }
                 None if !steps.is_empty() => steps.push(Entry::Idle),
                 None => {}
