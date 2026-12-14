@@ -27,8 +27,11 @@ jobs:
           - { runner: macos-latest, target: aarch64-apple-darwin, os: darwin, cpu: arm64 }
           # Cross-built on Apple Silicon: GitHub no longer starts Intel macOS runners.
           - { runner: macos-latest, target: x86_64-apple-darwin, os: darwin, cpu: x64, cross: true }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, os: linux, cpu: arm64 }
-          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os: linux, cpu: x64 }
+          # Static musl binaries: a glibc build asks for the glibc of the runner it was built on or newer (2.39 on
+          # 24.04), so it would not start on Ubuntu 22.04 or Debian 12. The only C it compiles (ring, mimalloc) builds
+          # for musl, and mimalloc is the allocator, so musl's slower malloc is not used.
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, os: linux, cpu: arm64, musl: true }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, os: linux, cpu: x64, musl: true }
           - { runner: windows-latest, target: x86_64-pc-windows-msvc, os: win32, cpu: x64, exe: .exe }
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -39,6 +42,13 @@ jobs:
       - uses: actions/checkout@v4
       # The Rust that rust-toolchain.toml names, which CI tested, and the target it builds for.
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      # musl-gcc compiles the C of ring and mimalloc for musl; named for each target so the cc crate does not look
+      # for a cross compiler by another name.
+      - if: ${{ matrix.musl }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+          echo "CC_aarch64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -47,6 +57,14 @@ jobs:
       - run: node npm/scripts/platform-package.mjs ${{ matrix.os }} ${{ matrix.cpu }} target/${{ matrix.target }}/release/codezal${{ matrix.exe }} dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}
       - run: dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal${{ matrix.exe }} --version
         if: ${{ !matrix.cross }}
+      # The point of musl: the binary needs no C library of the machine, and starts on the oldest supported Linux.
+      - if: ${{ matrix.musl }}
+        run: |
+          bin=dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal
+          file "$bin"
+          file "$bin" | grep -Eq 'static(ally|-pie) linked'
+          docker run --rm -v "$PWD/$bin:/codezal:ro" debian:11-slim /codezal --version
+          docker run --rm -v "$PWD/$bin:/codezal:ro" alpine:3 /codezal --version
       # A binary for another processor may not start on the runner; its architecture is checked instead.
       - run: lipo -archs dist/codezal-${{ matrix.os }}-${{ matrix.cpu }}/bin/codezal | grep -qx x86_64
         if: ${{ matrix.cross }}
