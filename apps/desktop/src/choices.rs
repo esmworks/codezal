@@ -231,8 +231,8 @@ pub fn prepared(
                 s.models.wanted = None;
                 s.choices.ahead = Ahead::Failed { cwd: cwd.clone() };
                 // A subscription's program that is signed out says so here, with how to sign in, before anything
-                // is typed rather than after.
-                if cwd == s.cwd {
+                // is typed rather than after. A chat opened in the folder meanwhile is not what failed.
+                if cwd == s.cwd && s.on_home() {
                     crate::alert::home(s, why);
                 }
             }

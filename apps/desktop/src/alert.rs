@@ -179,6 +179,37 @@ mod tests {
     }
 
     #[test]
+    fn the_home_screen_s_failure_is_tried_again_by_opening_its_session_ahead_anew() {
+        let mut s = Host::for_test("/p");
+        s.choices.ahead = crate::choices::Ahead::Opening { cwd: "/p".into() };
+        crate::choices::prepared(&mut s, None, "/p".into(), Err("sign in first".into()));
+        assert_eq!(
+            s.choices.ahead,
+            crate::choices::Ahead::Failed { cwd: "/p".into() }
+        );
+        assert_eq!(
+            s.alert.shown.as_ref().and_then(|a| a.retry.clone()),
+            Some(Retry::Prepare)
+        );
+        retry(&mut s);
+        assert!(s.alert.shown.is_none());
+        assert_eq!(
+            s.choices.ahead,
+            crate::choices::Ahead::None,
+            "the next frame opens it again"
+        );
+    }
+
+    #[test]
+    fn the_home_screen_s_failure_is_not_said_over_a_chat_opened_meanwhile() {
+        let mut s = Host::for_test("/p");
+        s.choices.ahead = crate::choices::Ahead::Opening { cwd: "/p".into() };
+        s.session = Some("a".into());
+        crate::choices::prepared(&mut s, None, "/p".into(), Err("sign in first".into()));
+        assert!(s.alert.shown.is_none());
+    }
+
+    #[test]
     fn a_failure_with_no_chat_open_has_nothing_to_try_again() {
         let mut s = Host::for_test("/p");
         chat(&mut s, "sign in first".into());
