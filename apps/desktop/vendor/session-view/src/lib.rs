@@ -525,6 +525,15 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Loads that diff again after a failure.
     fn retry_turn_diff(&mut self, _session: &str, _from: &str) {}
+    /// A Changed files row opens its file's diff beside the timeline (`open_turn_file`) instead
+    /// of under the row: a host with room for a pane shows the diff at full width there, and the
+    /// card stays a list of files whatever their size.
+    fn turn_files_aside(&self) -> bool {
+        false
+    }
+    /// Shows the diff of `path`, one of the files the run from prompt `from` changed, beside the
+    /// timeline.
+    fn open_turn_file(&mut self, _session: &str, _from: &str, _path: &str, _tx: &mut Tx) {}
     /// The key of the pane the timeline scrolls in, header and composer included: Desktop's
     /// timeline viewport runs under both, and Jump to latest shows past its height from the end.
     /// Rune measures it as the timeline scrolls, so no view reads it. None: the timeline's own.

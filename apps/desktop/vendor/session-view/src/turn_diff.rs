@@ -131,7 +131,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
         let call_id = format!("turn-diff-{id}");
         let call = crate::tools::Call { id: &call_id, name: "patch", status: &opencode_kit::model::ToolStatus::Completed, input: &Value::Null, metadata: &metadata };
         let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        let body = col().key("turn-diff-files").w_full().child(rule(1.0, p.border).key("rule")).child(crate::tools::file_card_rows(s, p, cx, &[call]));
+        let body = col().key("turn-diff-files").w_full().child(rule(1.0, p.border).key("rule")).child(crate::tools::file_card_rows(s, p, cx, from, &[call]));
         card = card.child(crate::disclosure::body_slot(body, shutting && !open));
     }
     // The turn's footer follows the card (`span::tail_at`) and places its Copy by the reply's last

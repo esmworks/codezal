@@ -9,6 +9,7 @@ pub mod files;
 mod git;
 pub mod shell;
 pub mod terminal;
+pub mod turn_file;
 pub mod work;
 
 use rune::{El, Icon, TextStyle, Tx, Waker, col, el, icon, row, text};
@@ -32,6 +33,8 @@ pub enum Tab {
     Browser,
     /// A terminal by its number; 0 asks for a new one.
     Terminal(u32),
+    /// A file a turn changed, opened from the list under the turn; the "+" menu does not offer it.
+    TurnFile,
 }
 
 impl Tab {
@@ -52,6 +55,7 @@ impl Tab {
             Tab::Browser => words::tab_browser().to_owned(),
             Tab::Terminal(0) => words::tab_terminal().to_owned(),
             Tab::Terminal(n) => words::terminal(n),
+            Tab::TurnFile => words::tab_changes().to_owned(),
         }
     }
 
@@ -62,6 +66,7 @@ impl Tab {
             Tab::Background => &icons::LIST,
             Tab::Browser => &icons::GLOBE,
             Tab::Terminal(_) => &icons::TERMINAL,
+            Tab::TurnFile => &icons::FILE,
         }
     }
 
@@ -73,6 +78,7 @@ impl Tab {
             Tab::Browser => "browser".into(),
             Tab::Terminal(0) => "terminal".into(),
             Tab::Terminal(n) => format!("terminal-{n}"),
+            Tab::TurnFile => "turn-file".into(),
         }
     }
 }
@@ -90,6 +96,7 @@ pub struct Panel {
     pub files: files::Files,
     pub background: background::Background,
     pub browser: browser::Browser,
+    pub turn_file: turn_file::TurnFile,
     pub terms: Vec<terminal::Term>,
     /// The number the next terminal takes.
     next_term: u32,
@@ -108,6 +115,7 @@ impl Default for Panel {
             files: files::Files::default(),
             background: background::Background::default(),
             browser: browser::Browser::default(),
+            turn_file: turn_file::TurnFile::default(),
             terms: Vec::new(),
             next_term: 1,
         }
@@ -147,8 +155,9 @@ impl Panel {
             Tab::Files => self.files.refresh(cwd, wake),
             // The tab's own tick asks the agent; a load only makes it ask now.
             Tab::Background => self.background.ask_now(),
-            // A terminal keeps the folder it started in, and its shell; a page stays on the page.
-            Tab::Terminal(_) | Tab::Browser => {}
+            // A terminal keeps the folder it started in, and its shell; a page stays on the page; a turn's file
+            // is the turn's diff, which the folder changing does not change.
+            Tab::Terminal(_) | Tab::Browser | Tab::TurnFile => {}
         }
     }
 
@@ -201,7 +210,7 @@ impl Panel {
             let shown = match tab {
                 Tab::Changes => self.changes.cwd.as_deref(),
                 Tab::Files => self.files.cwd.as_deref(),
-                Tab::Background | Tab::Terminal(_) | Tab::Browser => Some(cwd),
+                Tab::Background | Tab::Terminal(_) | Tab::Browser | Tab::TurnFile => Some(cwd),
             };
             if shown != Some(cwd) {
                 self.load(tab, cwd, wake);
@@ -253,7 +262,7 @@ fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon, label: &st
         .child(icon(glyph, 14.0).color(p.muted))
 }
 
-fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
+fn tab_chip(p: &Pal, tab: Tab, label: String, active: bool, badge: usize) -> El {
     let mut chip = row()
         .key(format!("tab-{}", tab.key()))
         .h(28.0)
@@ -265,7 +274,7 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
         .hover(p.hover)
         .child(icon(tab.icon(), 13.0).color(if active { p.text } else { p.muted }))
         .child(
-            text(tab.label())
+            text(label.clone())
                 .font(style(12.5, if active { 500.0 } else { 400.0 }))
                 .color(if active { p.text } else { p.muted })
                 .truncate(),
@@ -291,7 +300,7 @@ fn tab_chip(p: &Pal, tab: Tab, active: bool, badge: usize) -> El {
                 p,
                 format!("close-{}", tab.key()),
                 &icons::X,
-                &words::close_tab(&tab.label()),
+                &words::close_tab(&label),
             )
             .size(20.0, 20.0)
             .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
@@ -324,7 +333,12 @@ fn head(s: &Host, p: &Pal) -> El {
         } else {
             0
         };
-        tabs = tabs.child(tab_chip(p, tab, s.panel.active == Some(tab), badge));
+        // A turn's file is named by the file it shows.
+        let label = match tab {
+            Tab::TurnFile => s.panel.turn_file.name().to_owned(),
+            t => t.label(),
+        };
+        tabs = tabs.child(tab_chip(p, tab, label, s.panel.active == Some(tab), badge));
     }
     tabs = tabs.child(
         icon_button(p, "panel-new-tab", &icons::PLUS, words::new_tab()).on_press_tx(
@@ -489,6 +503,7 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         Some(Tab::Background) => background::view(s, p),
         Some(Tab::Terminal(id)) => terminal::view::view(s, p, id),
         Some(Tab::Browser) => browser::view(s, p),
+        Some(Tab::TurnFile) => turn_file::view(s, p),
     };
     let mut panel = col()
         .key("panel")

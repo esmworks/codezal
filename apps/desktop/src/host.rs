@@ -1106,6 +1106,29 @@ impl TimelineHost for Host {
             _ => session_view::turn_diff::State::Loading,
         }
     }
+    /// A changed file opens in the panel, where its diff has the panel's width rather than the card's row.
+    fn turn_files_aside(&self) -> bool {
+        true
+    }
+    fn open_turn_file(&mut self, session: &str, from: &str, path: &str, tx: &mut Tx) {
+        if self.fold.transcript.session != session {
+            return;
+        }
+        let Some(patch) = self.fold.diffs.get(from).and_then(|files| {
+            files
+                .iter()
+                .find(|f| f.get("file").and_then(Value::as_str) == Some(path))
+                .and_then(|f| f.get("patch").and_then(Value::as_str))
+        }) else {
+            return;
+        };
+        let shown = session_view::tools::relative(path, Some(&self.cwd)).to_owned();
+        self.panel.turn_file.set(&shown, patch);
+        let (cwd, wake) = (self.cwd.clone(), self.waker.clone());
+        self.panel
+            .show(crate::panel::Tab::TurnFile, &cwd, wake.as_ref());
+        tx.instant();
+    }
     fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
         crate::prompts::view(self, p, id)
     }

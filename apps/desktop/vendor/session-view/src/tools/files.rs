@@ -236,9 +236,12 @@ fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bo
 
 /// A turn's changed files as the rows of one card: a row per path, flush one under the next, its
 /// name first in full and its folder faint after it, then what changed and a chevron; pressed, the
-/// change opens under it. A card of its own around each file and a gap between them made a long
+/// change opens under it, or beside the timeline where the host shows it there
+/// (`TimelineHost::turn_files_aside`). A card of its own around each file and a gap between them made a long
 /// list of files read as many separate things and pushed the reply far up.
-pub fn card_rows<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
+/// `from` is the prompt the run started at, which the host's `open_turn_file` is told when the
+/// rows open their diffs beside the timeline.
+pub fn card_rows<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, from: &str, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
     let mut items: Vec<Item> = Vec::new();
     for e in calls.iter().flat_map(entries) {
@@ -247,17 +250,18 @@ pub fn card_rows<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El
             None => items.push(Item { path: e.path, entries: vec![e] }),
         }
     }
-    col().key("files").w_full().children(items.iter().enumerate().map(|(i, item)| card_row(s, p, cx, first.id, item, i)))
+    col().key("files").w_full().children(items.iter().enumerate().map(|(i, item)| card_row(s, p, cx, first.id, from, item, i)))
 }
 
 /// A file's name in a changed-files card, and its folder after it.
 const CARD_NAME: rune::TextStyle = rune::TextStyle::new(14.0, 530.0).lh(20.0);
 const CARD_DIR: rune::TextStyle = rune::TextStyle::new(14.0, 440.0).lh(20.0);
 
-fn card_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, i: usize) -> El {
+fn card_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, from: &str, item: &Item, i: usize) -> El {
     let shown = super::session_relative(s, cx.session, item.path);
     let k = sub_key(group, format!("file:{shown}"));
-    let open = crate::disclosure::is_open(s, &k, false);
+    let aside = s.turn_files_aside();
+    let open = !aside && crate::disclosure::is_open(s, &k, false);
     let (dir, name) = match shown.rfind(['/', '\\']) {
         Some(at) => (&shown[..at], &shown[at + 1..]),
         None => ("", shown),
@@ -270,11 +274,10 @@ fn card_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, 
     if !dir.is_empty() {
         words = words.child(text(dir.to_owned()).key("dir").font(CARD_DIR).color(p.faint).truncate_head().shrink().min_w(0.0));
     }
-    let trigger = row()
+    let mut trigger = row()
         .key(row_key.clone())
         .role("button")
         .label(shown.to_owned())
-        .expanded(open)
         .w_full()
         .h(36.0)
         .px(12.0)
@@ -283,18 +286,29 @@ fn card_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, 
         .focus_default(p)
         .hover(p.hover.alpha(p.hover.a * 0.5))
         .hover_motion(HOVER_FADE, HOVER_FADE)
-        .on_press_tx(crate::disclosure::set_instant::<S>(k.clone(), false, row_key))
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text).a11y_hidden())
         .child(words)
         .children(change(p, item))
         .child(rune::spacer())
-        .child(
+        .child(if aside {
+            // The diff opens beside the timeline, so the row points there instead of down.
+            icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, 14.0).key("chevron").color(p.icon_muted).mirror_in_rtl()
+        } else {
             icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0)
                 .key("chevron")
                 .color(p.icon_muted)
                 .rotate(if open { std::f32::consts::PI } else { 0.0 })
-                .rotate_motion(rune::Anim::INSTANT),
-        );
+                .rotate_motion(rune::Anim::INSTANT)
+        });
+    trigger = if aside {
+        let (session, from, path) = (cx.session.to_owned(), from.to_owned(), item.path.to_owned());
+        trigger.on_press_tx(move |s: &mut S, tx: &mut rune::Tx| {
+            tx.instant();
+            s.open_turn_file(&session, &from, &path, tx);
+        })
+    } else {
+        trigger.expanded(open).on_press_tx(crate::disclosure::set_instant::<S>(k.clone(), false, row_key))
+    };
     let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full().child(trigger);
     if open {
         let plain_add = item.kind() == Kind::Add;
