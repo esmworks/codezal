@@ -1,0 +1,143 @@
+//! Where each session's timeline was being read, so switching back lands on it again, as
+//! Desktop keeps a session's detached timeline alive (`session/timeline/cache.ts`).
+//!
+//! The timeline writes where it last drew its viewport and each row, and which rows showed, at
+//! no cost to a scroll (`El::drawn_rect_into`, `El::on_visible_rows`). The place is the first
+//! row showing under the viewport's top and how far above that top it starts, so what lands
+//! below it while you're away doesn't move what you were reading.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rune::{El, Live};
+
+/// Each session's last drawn timeline.
+#[derive(Default)]
+pub struct Recall {
+    marks: RefCell<HashMap<String, Rc<Marks>>>,
+}
+
+/// How many row handles a timeline keeps once it grows past [`ROWS_MAX`]: the newest it drew.
+const ROWS_KEPT: usize = 256;
+/// The row handles a timeline holds before it lets the oldest go.
+const ROWS_MAX: usize = 2 * ROWS_KEPT;
+
+/// Each row's drawn rect, and when it was last built or shown (`touched`).
+type RowMarks = HashMap<String, (Live<[f32; 4]>, u64)>;
+
+/// One timeline's last drawn frame.
+pub struct Marks {
+    view: Live<[f32; 4]>,
+    /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
+    /// virtual list still mounts above and below the viewport keep theirs.
+    rows: RefCell<RowMarks>,
+    touched: Cell<u64>,
+    visible: RefCell<Vec<String>>,
+}
+
+impl Recall {
+    pub fn marks(&self, session: &str) -> Rc<Marks> {
+        self.marks.borrow_mut().entry(session.to_owned()).or_insert_with(|| Rc::new(Marks {
+            view: Live::new([0.0; 4]),
+            rows: RefCell::default(),
+            touched: Cell::new(0),
+            visible: RefCell::default(),
+        })).clone()
+    }
+
+    /// Row `key` and where its top stood below the viewport's top (negative when above it):
+    /// the first row showing on `session`'s last drawn frame.
+    pub fn place(&self, session: &str) -> Option<(String, f32)> {
+        self.drawn_place(session).map(|(key, row_y, view_y)| (key, row_y - view_y))
+    }
+
+    /// The same reading place in window coordinates. When the viewport itself moves, a new
+    /// viewport can put the row back at that y, not merely the same distance below its new top.
+    pub fn screen_place(&self, session: &str) -> Option<(String, f32)> {
+        self.drawn_place(session).map(|(key, row_y, _)| (key, row_y))
+    }
+
+    fn drawn_place(&self, session: &str) -> Option<(String, f32, f32)> {
+        let marks = self.marks.borrow().get(session)?.clone();
+        let [_, top, _, h] = marks.view.get();
+        if h <= 0.0 { return None; }
+        let rows = marks.rows.borrow();
+        marks.visible.borrow().iter().find_map(|key| {
+            let [_, y, _, h] = rows.get(key)?.0.get();
+            (h > 0.0 && y + h > top + 0.5).then(|| (key.clone(), y, top))
+        })
+    }
+
+    pub fn forget(&self, session: &str) {
+        self.marks.borrow_mut().remove(session);
+    }
+
+    /// The sessions with a drawn timeline.
+    pub fn sessions(&self) -> Vec<String> {
+        self.marks.borrow().keys().cloned().collect()
+    }
+
+    pub fn retain(&self, keep: &dyn Fn(&str) -> bool) {
+        self.marks.borrow_mut().retain(|id, _| keep(id));
+    }
+}
+
+impl Marks {
+    pub fn view(&self, el: El) -> El {
+        el.drawn_rect_into(&self.view)
+    }
+
+    /// The height row `key` drew last frame, once it has drawn: live in an event handler,
+    /// where a build's layout is out of reach.
+    pub fn height(&self, key: &str) -> Option<f32> {
+        let rows = self.rows.borrow();
+        let [_, _, _, h] = rows.get(key)?.0.get();
+        (h > 0.0).then_some(h)
+    }
+
+    pub fn row(&self, key: &str, el: El) -> El {
+        let at = self.touch();
+        let mut rows = self.rows.borrow_mut();
+        // A row drawn before keeps its handle; only a new one copies its key.
+        if let Some((live, when)) = rows.get_mut(key) {
+            *when = at;
+            return el.drawn_rect_into(live);
+        }
+        el.drawn_rect_into(&rows.entry(key.to_owned()).or_insert_with(|| (Live::new([0.0; 4]), at)).0)
+    }
+
+    fn touch(&self) -> u64 {
+        let at = self.touched.get() + 1;
+        self.touched.set(at);
+        at
+    }
+
+    /// The keys of the rows the last drawn frame showed.
+    pub fn visible(&self) -> Vec<String> {
+        self.visible.borrow().clone()
+    }
+
+    /// The rows the frame shows, `keys`, in order. The same rows as last time copy nothing.
+    pub fn shown<'a>(&self, keys: impl Iterator<Item = &'a str> + Clone) {
+        let mut visible = self.visible.borrow_mut();
+        if visible.iter().map(String::as_str).eq(keys.clone()) {
+            return;
+        }
+        visible.clear();
+        visible.extend(keys.map(str::to_owned));
+        let at = self.touch();
+        let mut rows = self.rows.borrow_mut();
+        for key in visible.iter() {
+            if let Some((_, when)) = rows.get_mut(key) { *when = at; }
+        }
+        // A long session lets go of the rows it drew longest ago, never one showing or one
+        // mounted since: the newest `ROWS_KEPT` stay, so scrolling into overscan still reads them.
+        if rows.len() > ROWS_MAX {
+            let mut whens: Vec<u64> = rows.values().map(|(_, when)| *when).collect();
+            let cut = whens.len() - ROWS_KEPT;
+            let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
+            let oldest_kept = *oldest_kept;
+            rows.retain(|_, (_, when)| *when >= oldest_kept);
+        }
+    }
+}

@@ -7,8 +7,10 @@ license = "MIT"
 publish = false
 
 # Its own workspace: the UI crates need another toolchain and the patch block below, and their few hundred
-# dependencies must not slow the CLI's build, its CI or its npm package.
+# dependencies must not slow the CLI's build, its CI or its npm package. The crates under vendor/ are taken from
+# elsewhere and keep their own style and lints, so they are not members.
 [workspace]
+exclude = ["vendor"]
 
 [[bin]]
 name = "codezal-desktop"
@@ -50,6 +52,10 @@ rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "4f4f904c15652a0
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "4f4f904c15652a0467d18596cfed140c7d3291d3" }
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
+
+# The timeline view from the copy in vendor/, whose spacing and changed-files list are the window's own.
+[patch."https://github.com/anomalyco/opencode-rune"]
+session-view = { path = "vendor/session-view" }
 
 # Rune's own forks of these crates; every rev stays equal to the `rune` rev.
 [patch.crates-io]
