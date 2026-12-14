@@ -579,8 +579,10 @@ pub struct HistoryParams {
 #[serde(rename_all = "camelCase")]
 pub struct ForkParams {
     pub session_id: String,
-    /// The message's place in the history, as the checkpoints give it.
-    pub index: usize,
+    /// The message's place in the history, as the checkpoints give it; the branch holds what was before it. With
+    /// none it holds the whole history, to go on after the last reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
 }
 
 /// Parameters of [`method::SESSION_RENAME`].

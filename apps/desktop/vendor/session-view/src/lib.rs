@@ -480,6 +480,16 @@ pub trait TimelineHost: Sized + 'static {
     fn message_footer(&self, _p: &palette::Pal, _info: &timeline::MessageFooterInfo<'_>) -> Vec<El> {
         Vec::new()
     }
+    /// Buttons beside a finished reply's Copy, for what the host can do from that reply; `reply` is
+    /// the id of the turn's reply whose footer it is.
+    fn reply_actions(&self, _p: &palette::Pal, _session: &str, _reply: &str) -> Vec<El> {
+        Vec::new()
+    }
+    /// Moves whenever [`Self::reply_actions`] for `reply` may draw something else, so a finished
+    /// turn's footer is built again.
+    fn reply_actions_version(&self, _reply: &str) -> u64 {
+        0
+    }
     /// Memo invalidation stamp for [`Self::message_footer`]. Returning `0` when no plugin registers
     /// `session.message.footer` keeps finished turn footers cached without extra rebuilds.
     fn message_footer_version(&self) -> u64 {

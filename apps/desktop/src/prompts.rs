@@ -42,6 +42,8 @@ struct Branching {
     from: String,
     text: String,
     replaces: bool,
+    /// The branch goes on after a reply, so no message goes into its composer.
+    after_reply: bool,
 }
 
 /// What the rows can do changed: another agent said where a message can be branched at.
@@ -158,7 +160,7 @@ fn rewind(s: &mut Host, id: &str, tx: &mut Tx) {
     };
     let index = match at {
         At::Index(index) => index,
-        cursor @ At::Cursor(_) => return branch(s, session, cursor, id, true, tx),
+        other @ (At::Cursor(_) | At::End) => return branch(s, session, other, id, true, tx),
     };
     // The agent sends what is left of the history before it answers, as it does when a chat opens.
     s.fold = Fold::replay(&session);
@@ -211,6 +213,7 @@ fn branch(s: &mut Host, session: String, at: At, id: &str, replaces: bool, tx: &
         from: session.clone(),
         text: said(s, id).unwrap_or_default(),
         replaces,
+        after_reply: false,
     });
     let cwd = s.cwd.clone();
     s.ask(Ask::Fork { session, at, cwd });
@@ -228,6 +231,10 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
             .and_then(Value::as_str)
             .ok_or("no session")?
             .to_owned();
+        // A branch after a reply holds the message that came after it no more than the reply's own.
+        if asked.as_ref().is_some_and(|b| b.after_reply) {
+            return Ok((id, String::new()));
+        }
         let text = v.get("text").and_then(Value::as_str).map(str::to_owned);
         Ok((
             id,
@@ -252,6 +259,43 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
         }
         Err(why) => s.choices.error = Some(format!("{}: {why}", words::cannot_fork())),
     }
+}
+
+/// Where a chat of Codezal's can be branched to go on after reply `reply`: before the person's next message, or at
+/// the end of the history after the last reply. None while something runs, in a chat on another agent (whose
+/// cursors lie only before the person's messages), or when the next message has no known place.
+pub fn after_reply(s: &Host, reply: &str) -> Option<(String, At)> {
+    if s.foreign() || s.live || s.prompts.busy {
+        return None;
+    }
+    let session = s.session.clone()?;
+    let messages = &s.fold.transcript.messages;
+    let at = messages.iter().position(|m| m.id() == reply)?;
+    match messages.iter().skip(at + 1).find_map(|m| match m {
+        Message::User { id, .. } => Some(id.as_str()),
+        _ => None,
+    }) {
+        Some(next) => place(s, next),
+        None => Some((session, At::End)),
+    }
+}
+
+/// Starts a new chat with the conversation up to and including reply `reply`.
+pub fn branch_after(s: &mut Host, reply: &str, tx: &mut Tx) {
+    let Some((session, at)) = after_reply(s, reply) else {
+        return;
+    };
+    s.prompts.busy = true;
+    s.prompts.version += 1;
+    s.prompts.branching = Some(Branching {
+        from: session.clone(),
+        text: String::new(),
+        replaces: false,
+        after_reply: true,
+    });
+    let cwd = s.cwd.clone();
+    s.ask(Ask::Fork { session, at, cwd });
+    tx.instant();
 }
 
 /// Puts `text` in the composer to send again or change, unless something is typed there already.
@@ -301,6 +345,12 @@ pub fn view(s: &Host, p: &Pal, id: &str) -> Option<El> {
             );
     }
     Some(actions)
+}
+
+/// Moves whenever where the chat can be branched may have changed: its places read, a turn running or ending,
+/// a branch on its way.
+pub fn stamp(s: &Host) -> u64 {
+    (s.prompts.version << 2) | (u64::from(s.live) << 1) | u64::from(s.prompts.busy)
 }
 
 /// What [`view`] shows for message `id` turns on, for the timeline to know when to build it again.

@@ -318,11 +318,11 @@ impl Session {
         })
     }
 
-    /// Starts a branch: a new session whose history is this one's before the user's message at `index`, with
-    /// this one left as it is. No file is changed. The copied messages lose their file snapshots: those were
+    /// Starts a branch: a new session whose history is this one's before the user's message at `index`, or all of
+    /// it with no `index` (a branch after the last reply), with this one left as it is. No file is changed. The copied messages lose their file snapshots: those were
     /// taken under this session's name, and going back to them in the branch could put back files the branch
     /// never had. A subagent session has no branches, since it belongs to its parent's conversation.
-    pub async fn fork(&self, eng: &Engine, index: usize) -> Result<Forked, RpcError> {
+    pub async fn fork(&self, eng: &Engine, index: Option<usize>) -> Result<Forked, RpcError> {
         if self.parent.is_some() {
             return Err(RpcError::invalid_request(
                 "a subagent's session cannot be branched",
@@ -334,12 +334,17 @@ impl Session {
             .map_err(|_| RpcError::invalid_request("stop the running turn before branching"))?;
         let _end = EndTurn(self);
         let st = self.state.lock().await;
-        let Some(Item::User { content, .. }) = st.items.get(index) else {
-            return Err(RpcError::invalid_params(
-                "there is no message of yours at that place in the history",
-            ));
+        let (index, text) = match index {
+            Some(index) => {
+                let Some(Item::User { content, .. }) = st.items.get(index) else {
+                    return Err(RpcError::invalid_params(
+                        "there is no message of yours at that place in the history",
+                    ));
+                };
+                (index, codezal_providers::history::parts_text(content))
+            }
+            None => (st.items.len(), String::new()),
         };
-        let text = codezal_providers::history::parts_text(content);
         let items: Vec<Item> = st
             .items
             .iter()

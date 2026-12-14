@@ -1116,6 +1116,12 @@ impl TimelineHost for Host {
         crate::panel::turn_file::open(self, session, from, path);
         tx.instant();
     }
+    fn reply_actions(&self, p: &Pal, session: &str, reply: &str) -> Vec<El> {
+        crate::replies::view(self, p, session, reply)
+    }
+    fn reply_actions_version(&self, _reply: &str) -> u64 {
+        crate::replies::version(self)
+    }
     fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
         crate::prompts::view(self, p, id)
     }

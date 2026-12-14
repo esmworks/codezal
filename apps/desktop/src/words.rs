@@ -65,6 +65,13 @@ pub fn rewind_here() -> &'static str {
     )
 }
 
+pub fn fork_after_reply() -> &'static str {
+    pick(
+        "Bu yanıttan dallan: bu yanıta kadarki konuşmayla yeni bir sohbet açılır",
+        "Branch from this reply: a new chat opens with the conversation up to this reply",
+    )
+}
+
 pub fn fork_here() -> &'static str {
     pick(
         "Buradan dallan: bu mesajdan önceki konuşmayla yeni bir sohbet açılır",

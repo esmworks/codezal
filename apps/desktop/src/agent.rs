@@ -201,11 +201,12 @@ impl Ask {
 }
 
 /// A message of the person's to branch at: by its place in the history Codezal's agent keeps, or by the cursor
-/// another agent announced before it.
+/// another agent announced before it; or the end of Codezal's history, to branch after the last reply.
 #[derive(Debug, Clone, PartialEq)]
 pub enum At {
     Index(usize),
     Cursor(String),
+    End,
 }
 
 /// What the agent sent back, in the order it came.
@@ -758,6 +759,7 @@ async fn answer(client: &AcpClient, ask: Ask) -> Option<Incoming> {
                     method::SESSION_FORK,
                     json!({ "sessionId": session, "index": index }),
                 ),
+                At::End => (method::SESSION_FORK, json!({ "sessionId": session })),
                 At::Cursor(cursor) => (
                     method::SESSION_FORK_AT_CURSOR,
                     json!({ "sessionId": session, "cursorId": cursor, "cwd": cwd, "mcpServers": [] }),
