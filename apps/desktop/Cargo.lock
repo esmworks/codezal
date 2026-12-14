@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-client"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "anyhow",
  "codezal-exec",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-desktop"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-exec"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-protocol"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-providers"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-snapshot"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "chrono",
  "tokio",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-store"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "codezal-worktree"
-version = "2.10.0"
+version = "2.10.1"
 dependencies = [
  "serde_json",
 ]
