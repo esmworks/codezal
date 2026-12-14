@@ -376,7 +376,7 @@ fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
             // No session could be opened for it here, as when it was signed out: picking tries again.
             None if s.fresh() => {
                 s.models.wanted = (!value.is_empty()).then(|| value.clone());
-                s.choices.error = None;
+                crate::alert::clear(s);
                 s.choices.stale = true;
                 // One that stopped is started again.
                 s.ensure_agent();
@@ -385,7 +385,7 @@ fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
         }
     } else if !s.on_home() {
         if let Err(why) = crate::handoff::start(s, agent.clone(), value.clone()) {
-            s.choices.error = Some(why);
+            crate::notify::problem(s, crate::alert::words::cannot_switch_agent(), &why);
             close(s, tx);
             return;
         }
@@ -393,7 +393,7 @@ fn pick(s: &mut Host, agent: Option<String>, value: String, tx: &mut Tx) {
         if let Some(name) = &agent
             && let Err(why) = crate::agents::launch(name)
         {
-            s.choices.error = Some(why);
+            crate::notify::problem(s, crate::alert::words::cannot_switch_agent(), &why);
             close(s, tx);
             return;
         }

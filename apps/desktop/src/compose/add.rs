@@ -35,7 +35,7 @@ fn files(tx: &mut Tx) {
             tx.instant();
         }
         Ok(None) => {}
-        Err(e) => s.choices.error = Some(e.to_string()),
+        Err(e) => crate::notify::problem(s, crate::alert::words::cannot_add_file(), &e.to_string()),
     });
 }
 
@@ -49,7 +49,9 @@ fn folder(tx: &mut Tx) {
                 tx.instant();
             }
             Ok(None) => {}
-            Err(e) => s.choices.error = Some(e.to_string()),
+            Err(e) => {
+                crate::notify::problem(s, crate::alert::words::cannot_add_file(), &e.to_string())
+            }
         },
     );
 }

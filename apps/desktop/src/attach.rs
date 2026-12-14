@@ -68,10 +68,9 @@ fn taken(s: &Host) -> bool {
 /// paste is taken, so it is not typed as text.
 pub fn add(s: &mut Host, a: Attachment) -> bool {
     if !taken(s) {
-        s.choices.error = Some(crate::words::no_images().to_owned());
+        crate::notify::problem(s, crate::words::no_images(), "");
         return true;
     }
-    s.choices.error = None;
     // A picture from the clipboard is named by how many the composer showed before it, which the composer's own
     // count of them does not tell (see `composer_attachments`).
     let a = match a.name.strip_prefix("pasted-image-") {
@@ -112,7 +111,9 @@ pub fn paste_files(s: &mut Host, paths: &[PathBuf]) -> bool {
                 Ok(a) => {
                     add(s, a);
                 }
-                Err(why) => s.choices.error = Some(why),
+                Err(why) => {
+                    crate::notify::problem(s, crate::alert::words::cannot_add_picture(), &why)
+                }
             }
         } else {
             link(s, path.clone());
@@ -177,7 +178,9 @@ pub fn pick(tx: &mut Tx) {
             tx.instant();
         }
         Ok(None) => {}
-        Err(e) => s.choices.error = Some(e.to_string()),
+        Err(e) => {
+            crate::notify::problem(s, crate::alert::words::cannot_add_picture(), &e.to_string())
+        }
     });
 }
 

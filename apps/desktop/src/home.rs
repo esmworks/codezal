@@ -238,6 +238,7 @@ pub fn view(s: &Host, p: &Pal, hour: u32) -> El {
             .color(p.text)
             .pb(26.0),
         )
+        .children(crate::alert::strip(s, p, 0.0).map(|a| a.max_w(680.0)))
         .child(card)
         .children(crate::welcome::card(s, p))
         .children(s.settings.prefs.cards.then_some(picks))

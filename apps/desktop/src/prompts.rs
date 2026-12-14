@@ -195,7 +195,7 @@ pub fn rewound(s: &mut Host, session: String, result: Result<Value, String>) {
             // The history was cleared for the one the agent would have sent; it is read again as it is.
             let cwd = s.cwd.clone();
             s.open_session(&session, &cwd);
-            s.choices.error = Some(format!("{}: {why}", words::cannot_rewind()));
+            crate::notify::problem(s, words::cannot_rewind(), &why);
         }
     }
 }
@@ -257,7 +257,7 @@ pub fn forked(s: &mut Host, cwd: String, result: Result<Value, String>) {
             put_back(s, &text);
             s.ask(Ask::List);
         }
-        Err(why) => s.choices.error = Some(format!("{}: {why}", words::cannot_fork())),
+        Err(why) => crate::notify::problem(s, words::cannot_fork(), &why),
     }
 }
 

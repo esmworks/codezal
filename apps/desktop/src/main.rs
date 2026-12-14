@@ -17,6 +17,7 @@
 
 mod agent;
 mod agents;
+mod alert;
 mod attach;
 mod away;
 mod cards;
@@ -377,6 +378,7 @@ fn chat(s: &Host, p: &Pal, room: f32, height: f32) -> El {
         None => chat
             .children(review::card(s, p))
             .children(goal::strip(s, p))
+            .children(alert::strip(s, p, 37.0))
             .child(attach::drop_target(composer_dock(s, p))),
     };
     let title = match page {

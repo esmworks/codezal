@@ -39,6 +39,9 @@ pub struct State {
     refused: HashSet<String>,
     /// What the open chat's line under the composer last said, so it is drawn again when time alone changes it.
     told: Option<String>,
+    /// Where the last message the open chat's turn did not take went; said under the composer, which it is about,
+    /// until the next message is sent or the chat is left.
+    pub note: Option<String>,
 }
 
 /// Whether the open chat's line under the composer has to be drawn again at this frame. Time alone changes it (a
@@ -159,13 +162,13 @@ pub fn answered(s: &mut Host, session: &str, h: Held, shown: &str, result: Resul
     if (current && s.live) || crate::away::running(s, session) {
         hold(s, session, h);
         if current {
-            s.choices.error = Some(words::steer_held(&why));
+            s.steer.note = Some(words::steer_held(&why));
             s.steer.refused.insert(session.to_owned());
         }
     } else if current {
         // The turn is over, which is all the agent's refusal says; its wording would only puzzle.
         give_back(s, h);
-        s.choices.error = Some(words::turn_ended_first().to_owned());
+        s.steer.note = Some(words::turn_ended_first().to_owned());
     } else {
         s.steer.back.insert(session.to_owned(), h);
     }
@@ -179,14 +182,14 @@ pub fn after(s: &mut Host, session: &str, how: &Ended, current: bool) -> Option<
     let joined = join(s.steer.held.remove(session)?)?;
     if *how == Ended::Done {
         if refused && current {
-            s.choices.error = None;
+            s.steer.note = None;
         }
         return Some(joined);
     }
     if current {
         give_back(s, joined);
         if refused {
-            s.choices.error = Some(words::turn_ended_first().to_owned());
+            s.steer.note = Some(words::turn_ended_first().to_owned());
         }
     } else {
         s.steer.back.insert(session.to_owned(), joined);
@@ -258,11 +261,28 @@ fn give_back(s: &mut Host, h: Held) {
 }
 
 /// The line under the composer while the open chat holds messages, or has sent some into its turn that wait for a
-/// running step to end.
+/// running step to end, after where the last message the turn did not take went.
 pub fn waiting(s: &Host, p: &Pal) -> Option<El> {
-    if let Some(bar) = held_bar(s, p) {
-        return Some(bar);
+    let note = s.steer.note.as_ref().map(|n| {
+        text(n.clone())
+            .key("composer-note")
+            .font(crate::settings::view::style(12.0, 400.0))
+            .color(p.muted)
+            .wrap()
+            .w_full()
+            .px(14.0)
+            .pb(8.0)
+    });
+    let rest = held_bar(s, p).or_else(|| lines(s, p));
+    match (note, rest) {
+        (Some(note), Some(rest)) => {
+            Some(col().key("composer-notes").w_full().child(note).child(rest))
+        }
+        (note, rest) => note.or(rest),
     }
+}
+
+fn lines(s: &Host, p: &Pal) -> Option<El> {
     let words = line(s, s.now_ms)?;
     let mut column = col()
         .key("composer-held")
@@ -417,7 +437,7 @@ mod tests {
         );
         assert_eq!(s.edit.text, "late");
         assert_eq!(
-            s.choices.error.as_deref(),
+            s.steer.note.as_deref(),
             Some(words::turn_ended_first()),
             "the agent's wording is not shown"
         );
@@ -432,16 +452,10 @@ mod tests {
             images: Vec::new(),
         };
         answered(&mut s, "a", h, &shown, Err("a hook said no".into()));
-        assert!(
-            s.choices
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("a hook said no")
-        );
+        assert!(s.steer.note.as_deref().unwrap().contains("a hook said no"));
         assert!(after(&mut s, "a", &Ended::Stopped, true).is_none());
         assert_eq!(s.edit.text, "late");
-        assert_eq!(s.choices.error.as_deref(), Some(words::turn_ended_first()));
+        assert_eq!(s.steer.note.as_deref(), Some(words::turn_ended_first()));
     }
 
     #[test]

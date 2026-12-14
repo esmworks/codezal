@@ -68,6 +68,8 @@ pub struct Host {
     pub reply_pictures: crate::reply_pictures::State,
     /// The cards saying a chat not shown needs the person.
     pub notify: crate::notify::State,
+    /// What keeps the open chat, or the home screen's next one, from working, said above the composer.
+    pub alert: crate::alert::State,
     /// A newer version of the window, from looking for one to restarting into it.
     pub update: crate::update::State,
     /// The chats' standing goals (`/goal`).
@@ -223,6 +225,7 @@ impl Host {
             open_in: Default::default(),
             reply_pictures: Default::default(),
             notify: Default::default(),
+            alert: Default::default(),
             update: Default::default(),
             goal: Default::default(),
             side: Default::default(),
@@ -368,7 +371,9 @@ impl Host {
         // chat opened.
         self.give_back();
         crate::away::keep_asks(self);
-        self.choices.error = None;
+        // What was said of the chat left is not of the next one.
+        crate::alert::clear(self);
+        self.steer.note = None;
         // What is typed stays with the chat it was typed in.
         crate::compose::drafts::keep(self, &left);
         // A file a turn of this chat changed is that chat's; the next one does not show it.
@@ -585,7 +590,7 @@ impl Host {
                     self.opening = false;
                     self.settled = true;
                     self.give_back();
-                    self.choices.error = Some(why);
+                    crate::alert::chat(self, why);
                     crate::prompts::gone(self);
                 }
             }
@@ -595,7 +600,7 @@ impl Host {
                     self.opening = false;
                     self.settled = true;
                     self.give_back();
-                    self.choices.error = Some(why);
+                    crate::alert::chat(self, why);
                 }
             }
             Incoming::Sessions(_) => {}
@@ -1170,9 +1175,9 @@ impl ComposerHost for Host {
         let labels = crate::attach::take(self);
         let text = crate::attach::joined(&typed, labels);
         crate::compose::history::sent(self, &typed);
-        // What the line under the composer said was about the message before this one; sending says anew what
-        // goes wrong with this one.
-        self.choices.error = None;
+        // What was said was about the message before this one; sending says anew what goes wrong with this one.
+        crate::alert::clear(self);
+        self.steer.note = None;
         // During a turn the message is added to it, or held for its end.
         if self.live {
             crate::steer::send(self, text);
@@ -1244,7 +1249,7 @@ impl ComposerHost for Host {
         crate::choices::toolbar(self, p)
     }
     fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::choices::trouble(self, p).or_else(|| crate::steer::waiting(self, p))
+        crate::steer::waiting(self, p)
     }
 }
 
@@ -1394,7 +1399,11 @@ mod tests {
         s.take_other("claude".into(), Incoming::Failed("sign in first".into()));
         assert!(s.on_home());
         assert_eq!(s.edit.text, "hello");
-        assert_eq!(s.choices.error.as_deref(), Some("sign in first"));
+        assert_eq!(
+            s.alert.shown.as_ref().map(|a| a.why.as_str()),
+            Some("sign in first"),
+            "said above the composer, not in it"
+        );
 
         // A new chat let go of while its message waited gives it back too.
         s.edit = rune::TextEdit::new("");

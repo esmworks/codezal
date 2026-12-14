@@ -4,6 +4,8 @@
 //! opens it; the chat shown says nothing, since its timeline already does. While the window is behind another app,
 //! the system's notification says it, and a click on it brings the window back on that chat. The system takes
 //! notifications only from the bundled app, so a window run straight from its build posts none.
+//!
+//! Something the person did that failed is said in a card of its own too (see [`problem`]), in front or not.
 
 use std::sync::Mutex;
 
@@ -17,12 +19,15 @@ use crate::words;
 
 /// How long a card stays, in milliseconds.
 const SHOWN_FOR: i64 = 8000;
+/// How long a card saying what failed stays: the reason may take longer to read than a chat's news.
+const PROBLEM_FOR: i64 = 12000;
 /// The most cards at once: the oldest go first.
 const MOST: usize = 3;
 
 pub struct Card {
     pub id: u64,
-    pub session: String,
+    /// The chat it is news of, which a press opens; `None` for what failed.
+    pub session: Option<String>,
     pub title: String,
     pub body: String,
     until: i64,
@@ -80,15 +85,33 @@ pub fn tell(s: &mut Host, session: &str, news: News) {
     if s.session.as_deref() == Some(session) && !s.on_home() {
         return;
     }
+    s.notify
+        .cards
+        .retain(|c| c.session.as_deref() != Some(session));
+    push(s, Some(session.to_owned()), title, body, SHOWN_FOR);
+}
+
+/// Says that what the person just did failed (`title`), and why. Neither the setting for news of chats nor the
+/// window being behind another app keeps it from being said: it is drawn in the window, where it is about, and it
+/// is still there to read when the person comes back to it.
+pub fn problem(s: &mut Host, title: &str, why: &str) {
+    let (title, body) = (title.to_owned(), why.trim().to_owned());
+    // The same failure again, as a click repeated, is one card.
+    s.notify
+        .cards
+        .retain(|c| !(c.session.is_none() && c.title == title && c.body == body));
+    push(s, None, title, body, PROBLEM_FOR);
+}
+
+fn push(s: &mut Host, session: Option<String>, title: String, body: String, shown_for: i64) {
     let id = s.notify.next;
     s.notify.next += 1;
-    s.notify.cards.retain(|c| c.session != session);
     s.notify.cards.push(Card {
         id,
-        session: session.to_owned(),
+        session,
         title,
         body,
-        until: s.now_ms + SHOWN_FOR,
+        until: s.now_ms + shown_for,
     });
     let over = s.notify.cards.len().saturating_sub(MOST);
     s.notify.cards.drain(..over);
@@ -149,7 +172,9 @@ fn cwd_of(s: &Host, session: &str) -> Option<String> {
 }
 
 fn open(s: &mut Host, session: &str) {
-    s.notify.cards.retain(|c| c.session != session);
+    s.notify
+        .cards
+        .retain(|c| c.session.as_deref() != Some(session));
     if s.session.as_deref() == Some(session) && !s.on_home() {
         return;
     }
@@ -171,7 +196,7 @@ pub fn overlay(s: &Host, p: &Pal) -> Option<El> {
 }
 
 fn card(p: &Pal, c: &Card) -> El {
-    let (id, session) = (c.id, c.session.clone());
+    let id = c.id;
     let close = el()
         .key(format!("notify-close-{id}"))
         .size(22.0, 22.0)
@@ -185,6 +210,7 @@ fn card(p: &Pal, c: &Card) -> El {
             s.notify.cards.retain(|c| c.id != id);
             tx.instant();
         });
+    let failed = c.session.is_none();
     let words_col = col()
         .grow(1.0)
         .min_w(0.0)
@@ -195,13 +221,20 @@ fn card(p: &Pal, c: &Card) -> El {
                 .color(p.text)
                 .truncate(),
         )
-        .child(
+        .children((!c.body.is_empty()).then(|| {
             text(c.body.clone())
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.muted)
-                .max_lines(2),
-        );
-    row()
+                .wrap()
+                // A reason is read whole; a chat's news is a line or two of it.
+                .max_lines(if failed { 5 } else { 2 })
+        }));
+    let label = if c.body.is_empty() {
+        c.title.clone()
+    } else {
+        format!("{}: {}", c.title, c.body)
+    };
+    let card = row()
         .key(format!("notify-{id}"))
         .w_full()
         .px(12.0)
@@ -212,14 +245,21 @@ fn card(p: &Pal, c: &Card) -> El {
         .fill(p.layer2)
         .border(1.0, p.border)
         .shadow(4.0, 18.0, p.shadow)
-        .role("button")
-        .label(format!("{}: {}", c.title, c.body))
+        .label(label)
+        .children(failed.then(|| icon(&icons::CIRCLE_ALERT, 15.0).color(p.danger).mt(1.0)))
         .child(words_col)
-        .child(close)
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-            open(s, &session);
-            tx.instant();
-        })
+        .child(close);
+    match &c.session {
+        Some(session) => {
+            let session = session.clone();
+            card.role("button")
+                .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+                    open(s, &session);
+                    tx.instant();
+                })
+        }
+        None => card.role("alert"),
+    }
 }
 
 #[cfg(test)]
@@ -265,5 +305,17 @@ mod tests {
         s.settings.prefs.notify = false;
         tell(&mut s, "a", News::Ended(&Ended::Done));
         assert!(s.notify.cards.is_empty());
+    }
+
+    #[test]
+    fn what_failed_is_said_whatever_the_setting_and_once_however_often() {
+        let mut s = Host::for_test("/p");
+        s.settings.prefs.notify = false;
+        problem(&mut s, "Could not go back", "no such message ");
+        problem(&mut s, "Could not go back", "no such message");
+        assert_eq!(s.notify.cards.len(), 1);
+        assert_eq!(s.notify.cards[0].session, None);
+        assert_eq!(s.notify.cards[0].body, "no such message");
+        assert_eq!(expire(&mut s), (false, Some(PROBLEM_FOR as u64)));
     }
 }

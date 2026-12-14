@@ -905,11 +905,11 @@ pub fn open_in_pick() -> &'static str {
     )
 }
 
-pub fn open_in_failed(app: &str, why: &str) -> String {
+pub fn open_in_failed(app: &str) -> String {
     if tr() {
-        format!("{app} açılamadı: {why}")
+        format!("{app} açılamadı")
     } else {
-        format!("Could not open {app}: {why}")
+        format!("Could not open {app}")
     }
 }
 

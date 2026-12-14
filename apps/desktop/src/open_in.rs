@@ -139,7 +139,7 @@ fn current(s: &Host) -> &'static str {
 fn open(s: &mut Host, id: &str) {
     let bundle = APPS.iter().find(|a| a.id == id).map(|a| a.open_with);
     if let Err(why) = launcher().open(&s.cwd, bundle) {
-        s.choices.error = Some(words::open_in_failed(label_of(id), &why));
+        crate::notify::problem(s, &words::open_in_failed(label_of(id)), &why);
     }
 }
 

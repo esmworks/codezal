@@ -396,7 +396,8 @@ pub fn ended(s: &mut Host, session: &str, how: &crate::fold::Ended) -> bool {
     s.handoff.moving = Some(moving);
     s.fold = fold(s, crate::host::DRAFT);
     crate::prompts::put_back(s, &sent);
-    s.choices.error = Some(why.clone());
+    // The message is back in the composer, and sending it again tries anew.
+    crate::alert::said(s, why.clone());
     true
 }
 

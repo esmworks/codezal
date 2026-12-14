@@ -48,7 +48,8 @@ fn queue(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     history::sent(s, &typed);
     let labels = crate::attach::take(s);
     let text = crate::attach::joined(&typed, labels);
-    s.choices.error = None;
+    crate::alert::clear(s);
+    s.steer.note = None;
     crate::steer::queue(s, text);
     s.edit = rune::TextEdit::new("");
     s.edit.focused = true;

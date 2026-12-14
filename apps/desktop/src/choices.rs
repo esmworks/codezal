@@ -5,7 +5,7 @@
 //! first message rather than with it.
 
 use opencode_kit::model::{ModelRef, NoticeKind};
-use rune::{El, PopupAnchor, PopupItem, PopupMenu, Tx, el, icon, row, spacer, text};
+use rune::{El, PopupAnchor, PopupItem, PopupMenu, Tx, icon, row, spacer, text};
 use serde_json::Value;
 use session_view::palette::Pal;
 
@@ -102,8 +102,6 @@ pub struct State {
     held: Option<String>,
     /// Picks sent, by session and option, with the value each had before.
     sent: Vec<(String, String, String)>,
-    /// Why the last pick did not take.
-    pub error: Option<String>,
     /// The settings changed what a session would be offered; the one opened ahead is opened again.
     pub stale: bool,
 }
@@ -200,6 +198,7 @@ pub fn prepared(
     let asked = mine && matches!(&s.choices.ahead, Ahead::Opening { cwd: c } if *c == cwd);
     match result {
         Ok((session, state)) if asked && cwd == s.cwd => {
+            crate::alert::home_ready(s);
             s.choices.ahead = Ahead::Ready {
                 session: session.clone(),
                 cwd,
@@ -234,7 +233,7 @@ pub fn prepared(
                 // A subscription's program that is signed out says so here, with how to sign in, before anything
                 // is typed rather than after.
                 if cwd == s.cwd {
-                    s.choices.error = Some(why);
+                    crate::alert::home(s, why);
                 }
             }
             // A message that waited for it opens its session the usual way, which says what went wrong.
@@ -297,7 +296,6 @@ pub fn configured(
     s.choices.busy = s.choices.busy.saturating_sub(1);
     match result {
         Ok(v) => {
-            s.choices.error = None;
             // The value it had before the pick, which the window shows as soon as it is made.
             let before = s
                 .choices
@@ -325,7 +323,7 @@ pub fn configured(
             s.choices
                 .sent
                 .retain(|(at, c, _)| !(*at == session && *c == config));
-            s.choices.error = Some(why);
+            crate::notify::problem(s, crate::alert::words::pick_failed(), &why);
         }
     }
     if s.choices.busy == 0
@@ -543,20 +541,6 @@ pub fn toolbar(s: &Host, p: &Pal) -> Vec<El> {
     items
 }
 
-/// Why the last pick did not take, under the toolbar.
-pub fn trouble(s: &Host, p: &Pal) -> Option<El> {
-    let why = s.choices.error.as_ref()?;
-    Some(
-        el().key("composer-trouble").px(14.0).pb(8.0).child(
-            text(why.clone())
-                .font(crate::settings::view::style(12.0, 400.0))
-                .color(p.danger)
-                .wrap()
-                .w_full(),
-        ),
-    )
-}
-
 /// The folders to start a chat in: the sidebar's, then a dialog for another.
 pub fn pick_project(s: &mut Host, tx: &mut Tx) {
     let mut menu = PopupMenu::new();
@@ -626,7 +610,7 @@ mod tests {
         prepared(&mut s, None, "/p".into(), Ok(("z1".into(), json!({}))));
         assert_eq!(s.choices.ahead, Ahead::Opening { cwd: "/p".into() });
         prepared(&mut s, None, "/p".into(), Err("no key".into()));
-        assert!(s.choices.error.is_none());
+        assert!(s.alert.shown.is_none());
         prepared(
             &mut s,
             Some("claude"),
