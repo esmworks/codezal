@@ -595,8 +595,20 @@ pub fn relative<'a>(path: &'a str, directory: Option<&str>) -> &'a str {
     let rest = if win { strip_windows_prefix(path, dir) } else { path.strip_prefix(dir) };
     match rest {
         Some("") => "",
-        Some(r) => r.strip_prefix('/').or_else(|| win.then(|| r.strip_prefix('\\')).flatten()).unwrap_or(path),
+        Some(r) => r.strip_prefix('/').or_else(|| win.then(|| r.strip_prefix('\\')).flatten()).map_or(path, in_project),
         None => path,
+    }
+}
+
+/// A path relative to a project, without the folder of the Codezal worktree it was written in:
+/// a chat whose worktree was merged and removed goes on in the project's folder, and its files read
+/// as the project's (`src/a.rs`) rather than as `.codezal/worktrees/<name>/src/a.rs`, a prefix that
+/// took most of each row and no longer names a folder.
+fn in_project(rest: &str) -> &str {
+    let mut parts = rest.splitn(4, ['/', '\\']);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(".codezal"), Some("worktrees"), Some(name), Some(inner)) if !name.is_empty() && !inner.is_empty() => inner,
+        _ => rest,
     }
 }
 

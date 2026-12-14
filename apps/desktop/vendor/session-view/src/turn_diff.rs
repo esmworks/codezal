@@ -134,5 +134,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
         let body = col().key("turn-diff-files").w_full().child(rule(1.0, p.border).key("rule")).child(crate::tools::file_card_rows(s, p, cx, &[call]));
         card = card.child(crate::disclosure::body_slot(body, shutting && !open));
     }
-    col().w_full().pt(pt).child(card)
+    // The turn's footer follows the card (`span::tail_at`) and places its Copy by the reply's last
+    // line's trimmed leading; the 4 under the card keeps Copy off its border.
+    col().w_full().pt(pt).pb(4.0).child(card)
 }

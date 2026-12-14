@@ -311,17 +311,6 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 under: 0.0,
                 divider: None,
             });
-            // Changed files under it: subtract only the surplus room the active lane holds below
-            // its footer so a closing code block never inflates `pt`. The footer is the one the
-            // lane draws (`tail::lane_footer`).
-            if let Some(RowSpec { content: RowContent::TurnDiff { pt, .. }, .. }) = out.get_mut(at + 1) {
-                let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
-                let interrupted = !inp.busy && (inp.stopped || crate::run_state::aborted(&t.messages[last]));
-                let sources = !inp.busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
-                let footer = super::tail::lane_footer(text, open.reply.is_some(), interrupted, sources);
-                let lane_h = (tail + crate::working::LANE).max(footer);
-                *pt = (*pt - (lane_h - footer).max(0.0)).max(0.0);
-            }
         }
         None => {
             seal(s, t, &mut out, &open, &mut shell_gaps);
@@ -392,12 +381,13 @@ fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut Vec<RowSpec>, open: &O
     });
 }
 
-/// Where a turn's tail goes among `out`'s rows, the turn's from `first`: after its work, above
-/// what only spaces it from the next turn (Changed files, a compaction, a divider such as a
-/// switched model), so a reply's footer stays with its words.
+/// Where a turn's tail goes among `out`'s rows, the turn's from `first`: after its work and its
+/// changed files, above what only spaces it from the next turn (a compaction, a divider such as a
+/// switched model). The changed files are what the turn did, so its footer ends the turn under
+/// them: above them it stood between the reply and the files the reply speaks of.
 fn tail_at(t: &Transcript, out: &[RowSpec], first: usize) -> usize {
     let spacer = |r: &RowSpec| match &r.content {
-        RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
+        RowContent::Compaction { .. } => true,
         RowContent::Notice { message, .. } => matches!(&t.messages[*message], Message::Notice(n) if crate::turn_errors::is_divider(n)),
         _ => false,
     };
