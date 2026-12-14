@@ -510,6 +510,8 @@ pub fn view(s: &Host, p: &Pal, width: f32) -> El {
         .h_full()
         .fill(p.bg_base)
         .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
+        // The line takes its own room, so a tab that fills its background (the diffs) does not paint over it.
+        .border_layout()
         .child(head(s, p))
         .child(
             el().key("panel-body")
