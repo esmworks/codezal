@@ -3,10 +3,13 @@
 
 use opencode_code_view::{DiffDocState, DiffViewer};
 use rune::El;
-use rune_kit::diff::FileDiff;
+use rune_kit::diff::{FileDiff, FileStatus};
 use session_view::palette::Pal;
 
+use serde_json::Value;
+
 use crate::host::Host;
+use crate::panel::Tab;
 
 pub struct TurnFile {
     /// The file as the chat lists it, relative to the project.
@@ -24,8 +27,8 @@ impl Default for TurnFile {
 }
 
 impl TurnFile {
-    /// Shows `patch`, the turn's change to the file at `shown`.
-    pub fn set(&mut self, shown: &str, patch: &str) {
+    /// Shows `patch`, the turn's change to the file at `shown`, which the turn made when `added`.
+    pub fn set(&mut self, shown: &str, patch: &str, added: bool) {
         // A patch that holds no hunk still names the file, so the tab reads which one it is.
         let mut f = rune_kit::diff::parse(patch)
             .into_iter()
@@ -36,6 +39,11 @@ impl TurnFile {
         if f.old_path.is_some() {
             f.old_path = Some(shown.to_owned());
         }
+        // The turn's own diff carries no "new file" header, so it would read as a change to a file that was there.
+        if added {
+            f.status = FileStatus::Added;
+            f.old_path = None;
+        }
         self.path = shown.to_owned();
         self.doc.set_files(vec![f]);
     }
@@ -44,6 +52,28 @@ impl TurnFile {
     pub fn name(&self) -> &str {
         self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
     }
+}
+
+/// Opens `path`, one of the files the turn of chat `session` from prompt `from` changed, in the panel.
+pub fn open(s: &mut Host, session: &str, from: &str, path: &str) {
+    if s.fold.transcript.session != session {
+        return;
+    }
+    let Some(file) = s.fold.diffs.get(from).and_then(|files| {
+        files
+            .iter()
+            .find(|f| f.get("file").and_then(Value::as_str) == Some(path))
+    }) else {
+        return;
+    };
+    let Some(patch) = file.get("patch").and_then(Value::as_str) else {
+        return;
+    };
+    let added = file.get("status").and_then(Value::as_str) == Some("added");
+    let shown = session_view::tools::relative(path, Some(&s.cwd)).to_owned();
+    s.panel.turn_file.set(&shown, patch, added);
+    let (cwd, wake) = (s.cwd.clone(), s.waker.clone());
+    s.panel.show(Tab::TurnFile, &cwd, wake.as_ref());
 }
 
 pub fn view(s: &Host, p: &Pal) -> El {

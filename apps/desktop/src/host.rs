@@ -371,6 +371,8 @@ impl Host {
         self.choices.error = None;
         // What is typed stays with the chat it was typed in.
         crate::compose::drafts::keep(self, &left);
+        // A file a turn of this chat changed is that chat's; the next one does not show it.
+        self.panel.close_tab(crate::panel::Tab::TurnFile);
     }
 
     /// Opens the panel, on the Files tab the first time, or closes it.
@@ -1111,22 +1113,7 @@ impl TimelineHost for Host {
         true
     }
     fn open_turn_file(&mut self, session: &str, from: &str, path: &str, tx: &mut Tx) {
-        if self.fold.transcript.session != session {
-            return;
-        }
-        let Some(patch) = self.fold.diffs.get(from).and_then(|files| {
-            files
-                .iter()
-                .find(|f| f.get("file").and_then(Value::as_str) == Some(path))
-                .and_then(|f| f.get("patch").and_then(Value::as_str))
-        }) else {
-            return;
-        };
-        let shown = session_view::tools::relative(path, Some(&self.cwd)).to_owned();
-        self.panel.turn_file.set(&shown, patch);
-        let (cwd, wake) = (self.cwd.clone(), self.waker.clone());
-        self.panel
-            .show(crate::panel::Tab::TurnFile, &cwd, wake.as_ref());
+        crate::panel::turn_file::open(self, session, from, path);
         tx.instant();
     }
     fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
