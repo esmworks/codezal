@@ -59,7 +59,7 @@ A `/` lists the commands.
 |---|---|
 | `/sessions` | finds, opens or deletes an earlier session |
 | `/model` | chooses a model from every connected provider; Tab there (or `/providers`) connects another one by its API key |
-| `/new`, `/mode`, `/help` | do what they say; Shift+Tab goes on to the next mode (full access, ask, plan; see [Modes](permissions.md#modes)) |
+| `/new`, `/mode`, `/help` | do what they say; Shift+Tab goes on to the next of the agent's modes (see [Modes](permissions.md#modes)) |
 | `/rewind` | goes back to one of your earlier messages, as does Esc twice on an empty input (see [Rewind](commands.md#rewind)) |
 | `/branch`, `/branches` | open and switch between branches of the conversation (see [Branches](commands.md#branches)) |
 | `/thinking` | sets how hard the model thinks in this session and in the ones opened after it, until `default` is picked (shown next to the model once set) |
