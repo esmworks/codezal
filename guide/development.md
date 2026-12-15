@@ -1,5 +1,9 @@
 # Development
 
+This page covers running the tests, the toolchain and pre-push hook, the layout of the crates, and how a release is made.
+
+## Tests
+
 ```bash
 cargo test -p codezal-core          # one crate
 cargo test -p codezal --test conformance
@@ -11,10 +15,14 @@ and a recorder that runs fixed scenarios against an ACP agent; `fixtures/` holds
 The conformance test runs the same scenarios against `codezal acp` and checks that the order of messages, tool status
 changes, stop reasons, errors and session replay match what those agents do.
 
+## Toolchain and lint
+
 `rust-toolchain.toml` pins the Rust that builds and lints Codezal, here and in CI, so clippy finds the same things
 in both. `git config core.hooksPath .githooks` turns on a pre-push hook that runs CI's lint before a branch is
 pushed: formatting, clippy, the version check, and clippy for Windows on the crates that build for it on another
 system, once `rustup target add x86_64-pc-windows-msvc` has added that target. The tests stay in CI.
+
+## Layout
 
 | Path | What |
 | --- | --- |
@@ -29,7 +37,7 @@ system, once `rustup target add x86_64-pc-windows-msvc` has added that target. T
 | `apps/codezal` | The `codezal` binary |
 | `npm/` | npm launcher and packaging scripts |
 
-### Releasing
+## Releasing
 
 The command line tool and the desktop app share one version, from 2.2.0 on.
 
@@ -50,8 +58,12 @@ The command line tool and the desktop app share one version, from 2.2.0 on.
    tar.gz and AppImage, each with the agent beside the window, and attaches them to the release. These packages
    are not signed yet, so the workflow adds a line saying so to the release notes.
 
+### Updates in the desktop app
+
 The desktop app looks for a newer release among both `v<version>` tags and the older `desktop-v<version>` tags, and
 offers the package for its own system. A `v*` release without a window package is passed over.
+
+### Releases and tags
 
 Every version has one release, holding the npm notes and every desktop package. 2.2.0 is the one exception to the
 tag: the window up to 2.1.0 looks only at `desktop-v*` tags, so 2.2.0 is released as `desktop-v2.2.0` alone. From

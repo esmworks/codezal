@@ -54,7 +54,7 @@ and before a command sends a file or a command's output off the machine (`curl -
 to `localhost`.
 Commands run with variables that look like secrets removed from their environment. In `ask` mode, "always allow"
 remembers a command's first words, which the question shows, and never covers code handed to an interpreter inline
-(`python3 -c`, `node -e`). [Modes](guide/permissions.md) below has the details; these guards catch mistakes, not
+(`python3 -c`, `node -e`). [Modes](guide/permissions.md#modes) has the details; these guards catch mistakes, not
 a determined script.
 
 ## Install
@@ -126,7 +126,7 @@ The terminal UI's keys and commands, `codezal exec`'s options and the rest are i
 | [Project settings and hooks](guide/configuration.md) | Settings per project, hooks, and Codezal's home folder |
 | [How the agent works](guide/agent.md) | Its tools, prompt caching, reasoning, compaction and sessions |
 | [Commands, rewind and branches](guide/commands.md) | `/init`, `/review`, `/goal`, undoing work and trying another way |
-| [Modes and permissions](guide/permissions.md) | Full access, ask, plan and sandbox, permission rules, and what leaves the machine |
+| [Modes and permissions](guide/permissions.md) | Full access, ask, auto, sandbox and plan, permission rules, and what leaves the machine |
 | [Instructions, skills and memory](guide/context.md) | `AGENTS.md` files, skills and what the agent remembers |
 | [Background commands, the web, subagents and MCP](guide/tools.md) | Commands that keep running, alarms, web pages and search, the advisor, subagents and MCP servers |
 | [ACP](guide/acp.md) | `codezal acp`, its methods and extensions, and driving another ACP agent |
