@@ -193,6 +193,8 @@ pub struct Session {
     pub(crate) warm: StdMutex<Option<CancellationToken>>,
     /// Minutes the coming turn asked its cache kept after it; `None` leaves it to the config.
     pub(crate) warm_for: StdMutex<Option<u64>>,
+    /// The coming turn asked its prompt cached for an hour rather than five minutes ([`keep_warm`]).
+    pub(crate) hour_cache: std::sync::atomic::AtomicBool,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
     /// What subagents used during the current tool run, added to the turn's usage when it ends.
@@ -281,6 +283,7 @@ impl Session {
             last_call: StdMutex::new(None),
             warm: StdMutex::new(None),
             warm_for: StdMutex::new(None),
+            hour_cache: std::sync::atomic::AtomicBool::new(false),
             children: Mutex::new(HashMap::new()),
             child_usage: StdMutex::new(Vec::new()),
             subagent_stops: StdMutex::new(HashMap::new()),
@@ -926,6 +929,7 @@ impl Session {
                 max_tokens: eng.config.max_output_tokens,
                 cache_key: Some(self.id.clone()),
                 effort,
+                cache_hour: self.cache_hour(),
             };
             self.note_call(&provider, provider_id.as_deref(), &req);
             let stream = tokio::select! {
@@ -1029,7 +1033,7 @@ impl Session {
                                 st.context_len = st.items.len();
                                 st.compacted = false;
                             }
-                            let tokens = Tokens { input: input_tokens, output: output_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens };
+                            let tokens = Tokens { input: input_tokens, output: output_tokens, cache_read: cache_read_tokens, cache_write: cache_write_tokens, hour: req.cache_hour };
                             self.charge(eng, provider_id.as_deref(), &model, tokens).await;
                             self.notify(client, SessionUpdate::UsageUpdate { used: input_tokens + output_tokens, size: eng.context_window(model_override.as_deref()), cost: self.cost().await, meta: None });
                         }

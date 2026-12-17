@@ -43,7 +43,15 @@ pub(super) async fn start(
 
 /// The TUI's commands that only Codezal's agent answers, without their `/`.
 const CODEZAL_ONLY: &[&str] = &[
-    "login", "agents", "jobs", "rewind", "redo", "branch", "branches", "rename",
+    "login",
+    "agents",
+    "jobs",
+    "rewind",
+    "redo",
+    "branch",
+    "branches",
+    "rename",
+    "context-limit",
 ];
 
 /// The TUI's own commands `peer` cannot carry out, without their `/`: left out of the list and `/help`.

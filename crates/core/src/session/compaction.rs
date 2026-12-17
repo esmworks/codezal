@@ -250,7 +250,7 @@ impl Session {
             let st = self.state.lock().await;
             (
                 st.items.clone(),
-                compaction_due(&st, &eng.config.compaction, window, overhead.unwrap_or(0)),
+                compaction_due(&st, &eng.compaction(), window, overhead.unwrap_or(0)),
             )
         };
         if why == Why::Full && !due {
@@ -312,6 +312,7 @@ impl Session {
                 max_tokens,
                 cache_key: Some(self.id.clone()),
                 effort: effort.clone(),
+                cache_hour: false,
             };
             let summary = tokio::select! {
                 s = collect_text(provider.as_ref(), &req) => s,
@@ -423,7 +424,7 @@ impl Session {
             |items: &[Item]| overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
         let (before, after) = (size(items), size(&cleared));
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens);
-        if after as u64 + keep > eng.config.compaction.threshold(window) {
+        if after as u64 + keep > eng.compaction().threshold(window) {
             return None;
         }
         if let Err(e) = eng.store.rewrite(&self.id, &cleared) {

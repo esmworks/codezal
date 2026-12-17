@@ -157,6 +157,7 @@ pub fn view(s: &Host, p: &Pal) -> Vec<El> {
         ),
         super::picked::default_mode(s, p),
         super::picked::advisor(s, p),
+        super::picked::context_limit(s, p),
     ];
     let mut out = vec![section(p, "defaults", words::defaults(), rows)];
     let empty = st.model.as_ref().is_some_and(|m| m.options.is_empty());

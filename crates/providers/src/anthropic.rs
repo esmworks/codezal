@@ -141,9 +141,13 @@ pub fn messages(req: &ModelRequest) -> Vec<Value> {
     out
 }
 
-/// Asks the API to cache the prompt up to the block it is put on.
-fn cache_mark() -> Value {
-    json!({"type": "ephemeral"})
+/// Asks the API to cache the prompt up to the block it is put on, for five minutes or an hour.
+fn cache_mark(hour: bool) -> Value {
+    if hour {
+        json!({"type": "ephemeral", "ttl": "1h"})
+    } else {
+        json!({"type": "ephemeral"})
+    }
 }
 
 /// The request body. Two cache breakpoints keep a long session from paying full price for its whole history on
@@ -158,7 +162,7 @@ pub fn body(req: &ModelRequest) -> Value {
         .and_then(|m| m["content"].as_array_mut())
         .and_then(|c| c.last_mut())
     {
-        block["cache_control"] = cache_mark();
+        block["cache_control"] = cache_mark(req.cache_hour);
     }
     let mut b = json!({
         "model": req.model,
@@ -170,7 +174,7 @@ pub fn body(req: &ModelRequest) -> Value {
         crate::set_field(
             &mut b,
             "system",
-            json!([{"type": "text", "text": req.system, "cache_control": cache_mark()}]),
+            json!([{"type": "text", "text": req.system, "cache_control": cache_mark(req.cache_hour)}]),
         );
     }
     if gives_updates(&req.model) {
@@ -784,6 +788,7 @@ mod tests {
             max_tokens: 1000,
             cache_key: Some("ses-1".into()),
             effort: Some("high".into()),
+            cache_hour: false,
         };
         let used = provider(&server.base).keep_warm(&req).await.unwrap();
         assert_eq!(
@@ -896,6 +901,7 @@ mod tests {
             max_tokens: 10,
             cache_key: None,
             effort: effort.map(str::to_string),
+            cache_hour: false,
         };
         let updates = json!({"type": "adaptive", "display": "updates"});
         assert_eq!(body(&req("claude-fable-5-2", None))["thinking"], updates);
@@ -937,6 +943,7 @@ mod tests {
             max_tokens: 10,
             cache_key: None,
             effort: None,
+            cache_hour: false,
         };
         let m = messages(&req);
         assert_eq!(m.len(), 3);
@@ -972,6 +979,7 @@ mod tests {
             max_tokens: 10,
             cache_key: None,
             effort: None,
+            cache_hour: false,
         };
         let content = &messages(&req)[2]["content"][0]["content"];
         assert_eq!(content[0]["text"], "Read image file a.png");
@@ -989,6 +997,7 @@ mod tests {
         };
         ModelRequest {
             model: "m".into(),
+            cache_hour: false,
             system: "s".into(),
             items: vec![
                 Item::User {
@@ -1053,6 +1062,7 @@ mod tests {
             max_tokens: 10,
             cache_key: None,
             effort: None,
+            cache_hour: false,
         };
         let b = body(&req);
         assert_eq!(b["system"][0]["text"], "s");
@@ -1066,6 +1076,28 @@ mod tests {
             .collect();
         assert_eq!(marked.len(), 1);
         assert_eq!(marked[0]["type"], "tool_result");
+        assert!(
+            marked[0]["cache_control"].get("ttl").is_none()
+                && b["system"][0]["cache_control"].get("ttl").is_none()
+        );
+        // Asked for an hour, both marks say so: a longer one may not come after a shorter one.
+        req.cache_hour = true;
+        let hour = body(&req);
+        assert_eq!(
+            hour["system"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        let last = hour["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            last["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        req.cache_hour = false;
         req.system.clear();
         assert!(body(&req).get("system").is_none());
     }
@@ -1103,6 +1135,7 @@ mod tests {
 
         let req = ModelRequest {
             model: "m".into(),
+            cache_hour: false,
             system: String::new(),
             items: vec![
                 Item::user_text("go"),

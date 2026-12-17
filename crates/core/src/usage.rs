@@ -192,6 +192,7 @@ mod tests {
             output: 10,
             cache_read: 5,
             cache_write: 0,
+            hour: false,
         };
         let mut c = Call::new("s", Some("p"), model, t, usd);
         c.at = at;
@@ -236,6 +237,7 @@ mod tests {
             output: 2,
             cache_read: 0,
             cache_write: 0,
+            hour: false,
         };
         record(tmp.path(), &Call::new("s", None, "m", t, None));
         record(tmp.path(), &Call::new("s", None, "m", t, Some(0.1)));

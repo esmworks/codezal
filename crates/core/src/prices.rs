@@ -64,6 +64,8 @@ pub struct Tokens {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The writes were asked kept for an hour, which costs twice the input price rather than a quarter more.
+    pub hour: bool,
 }
 
 impl Price {
@@ -79,7 +81,14 @@ impl Price {
         let per = |n: u64, rate: f64| n as f64 * rate / 1e6;
         per(fresh, rates.input)
             + per(t.cache_read, rates.cache_read.unwrap_or(rates.input))
-            + per(t.cache_write, rates.cache_write.unwrap_or(rates.input))
+            + per(
+                t.cache_write,
+                if t.hour {
+                    rates.input * 2.0
+                } else {
+                    rates.cache_write.unwrap_or(rates.input)
+                },
+            )
             + per(t.output, rates.output)
     }
 }
@@ -393,9 +402,14 @@ mod tests {
             output: 100_000,
             cache_read: 600_000,
             cache_write: 100_000,
+            hour: false,
         };
         let want = 0.3 * 2.0 + 0.6 * 0.1 + 0.1 * 2.5 + 0.1 * 10.0;
         assert!((p.cost(t) - want).abs() < 1e-9, "{}", p.cost(t));
+        // Written for an hour: twice the input price.
+        let hour = Tokens { hour: true, ..t };
+        let want = 0.3 * 2.0 + 0.6 * 0.1 + 0.1 * 4.0 + 0.1 * 10.0;
+        assert!((p.cost(hour) - want).abs() < 1e-9, "{}", p.cost(hour));
         // Cache prices missing: the input price.
         let plain = price(2.0, 10.0, None, None);
         assert!((plain.cost(t) - (0.9 * 2.0 + 0.1 * 2.0 + 1.0)).abs() < 1e-9);

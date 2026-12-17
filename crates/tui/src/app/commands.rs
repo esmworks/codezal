@@ -244,6 +244,7 @@ impl App {
                     | "/export"
                     | "/update"
                     | "/status"
+                    | "/context-limit"
                     | "/diff"
                     | "/quit"
                     | "/exit"
@@ -299,6 +300,7 @@ impl App {
                 self.load(arg);
             }
             "/rename" => self.rename(arg).await,
+            "/context-limit" => self.context_limit(arg).await,
             "/copy" => {
                 let last = self.entries.iter().rev().find_map(|e| match e {
                     Entry::Agent(t) if !t.trim().is_empty() => Some(t.trim().to_string()),

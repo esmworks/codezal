@@ -892,6 +892,7 @@ impl Config {
             advisor_model: file.advisor_model.is_some(),
             search_engine: file.search_engine.is_some(),
             default_mode: file.default_mode.is_some(),
+            context_limit: file_compaction.limit_tokens.is_some(),
         };
         let sandbox = sandbox::read(file.sandbox.take(), &mut config_problems);
         let search_engine =

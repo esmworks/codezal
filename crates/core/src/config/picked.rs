@@ -1,5 +1,6 @@
 //! Settings a client picks for codezal: whether the model titles new sessions, the advisor's model, a SearXNG
-//! instance for web searches, and the permission mode new sessions start in.
+//! instance for web searches, the permission mode new sessions start in, and the most context a conversation lets
+//! build up before it is compacted.
 //!
 //! They are kept in `state.json` under `settings`, beside the model picked last, because `config.json` is the
 //! person's own and is never rewritten: its layout would be lost, and so could the order of its providers, the first
@@ -19,6 +20,9 @@ pub const AUTO_TITLE: &str = "autoTitle";
 pub const ADVISOR_MODEL: &str = "advisorModel";
 pub const SEARXNG_URL: &str = "searxngUrl";
 pub const DEFAULT_MODE: &str = "defaultMode";
+pub const CONTEXT_LIMIT: &str = "contextLimit";
+/// The smallest context limit a pick may set: below it a conversation would be compacted every few turns.
+pub const MIN_CONTEXT_LIMIT: u64 = 20_000;
 /// Where in `state.json` the picks are kept.
 const SETTINGS: &str = "settings";
 
@@ -29,6 +33,8 @@ pub struct InFile {
     pub advisor_model: bool,
     pub search_engine: bool,
     pub default_mode: bool,
+    /// `compaction.limitTokens`.
+    pub context_limit: bool,
 }
 
 impl InFile {
@@ -39,6 +45,7 @@ impl InFile {
             ADVISOR_MODEL => self.advisor_model,
             SEARXNG_URL => self.search_engine,
             DEFAULT_MODE => self.default_mode,
+            CONTEXT_LIMIT => self.context_limit,
             _ => false,
         }
     }
@@ -87,11 +94,17 @@ fn checked(key: &str, value: Value) -> Result<Option<Value>, String> {
             "unknown mode {value}; use {}",
             modes().join(", ")
         )),
+        (CONTEXT_LIMIT, Value::Number(n)) if n.as_u64().is_some_and(|n| n >= MIN_CONTEXT_LIMIT) => {
+            Ok(Some(value))
+        }
+        (CONTEXT_LIMIT, _) => Err(format!(
+            "`{key}` takes a number of tokens, at least {MIN_CONTEXT_LIMIT}, or null for the model's window"
+        )),
         (AUTO_TITLE | ADVISOR_MODEL | SEARXNG_URL, _) => {
             Err(format!("`{key}` does not take {value}"))
         }
         _ => Err(format!(
-            "unknown setting `{key}`; use {AUTO_TITLE}, {ADVISOR_MODEL}, {SEARXNG_URL} or {DEFAULT_MODE}"
+            "unknown setting `{key}`; use {AUTO_TITLE}, {ADVISOR_MODEL}, {SEARXNG_URL}, {DEFAULT_MODE} or {CONTEXT_LIMIT}"
         )),
     }
 }
@@ -162,6 +175,26 @@ impl Engine {
             .unwrap_or_else(|| self.config.default_mode.clone())
     }
 
+    /// The most context compaction lets a conversation build up, whatever the window; none leaves it to the window.
+    pub fn context_limit(&self) -> Option<u64> {
+        if self.config.in_file.context_limit {
+            return self.config.compaction.limit_tokens;
+        }
+        self.picked()
+            .get(CONTEXT_LIMIT)
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= MIN_CONTEXT_LIMIT)
+    }
+
+    /// When compaction comes, with the context limit picked here, read at each check so a pick reaches the
+    /// conversation going on.
+    pub fn compaction(&self) -> super::Compaction {
+        super::Compaction {
+            limit_tokens: self.context_limit(),
+            ..self.config.compaction.clone()
+        }
+    }
+
     /// Each setting with whether the config file fixes it, as `_codezal/settings` gives them.
     pub fn picked_settings(&self) -> Value {
         let fixed = self.config.in_file;
@@ -207,6 +240,13 @@ impl Engine {
         );
         out.insert(SEARXNG_URL.into(), Value::Object(search));
         out.insert(DEFAULT_MODE.into(), Value::Object(mode));
+        out.insert(
+            CONTEXT_LIMIT.into(),
+            Value::Object(row(
+                self.context_limit().map_or(Value::Null, Value::from),
+                fixed.context_limit,
+            )),
+        );
         Value::Object(out)
     }
 }
@@ -243,6 +283,13 @@ mod tests {
         )
         .unwrap();
         save(home.path(), DEFAULT_MODE, json!(MODE_ASK)).unwrap();
+        assert_eq!(e.compaction().threshold(1_000_000), 850_000);
+        save(home.path(), CONTEXT_LIMIT, json!(200_000)).unwrap();
+        assert_eq!(e.context_limit(), Some(200_000));
+        assert_eq!(e.compaction().threshold(1_000_000), 200_000);
+        assert_eq!(e.picked_settings()[CONTEXT_LIMIT]["value"], 200_000);
+        assert!(save(home.path(), CONTEXT_LIMIT, json!(5_000)).is_err());
+        assert!(save(home.path(), CONTEXT_LIMIT, json!("200k")).is_err());
         assert!(!e.auto_title());
         assert_eq!(e.advisor_model().as_deref(), Some("p::big"));
         assert_eq!(
@@ -262,6 +309,8 @@ mod tests {
         // Null and empty text forget a pick; the others stay.
         save(home.path(), ADVISOR_MODEL, Value::Null).unwrap();
         save(home.path(), SEARXNG_URL, json!(" ")).unwrap();
+        save(home.path(), CONTEXT_LIMIT, Value::Null).unwrap();
+        assert_eq!(e.context_limit(), None);
         assert_eq!(e.advisor_model(), None);
         assert_eq!(e.search_engine(), None);
         assert_eq!(e.default_mode(), MODE_ASK);
@@ -274,9 +323,11 @@ mod tests {
         save(home.path(), ADVISOR_MODEL, json!("p::picked")).unwrap();
         save(home.path(), SEARXNG_URL, json!("http://localhost:1")).unwrap();
         save(home.path(), DEFAULT_MODE, json!(MODE_PLAN)).unwrap();
+        save(home.path(), CONTEXT_LIMIT, json!(100_000)).unwrap();
         let e = engine(
             home.path(),
             r#"{"autoTitle": false, "advisorModel": "p::file", "defaultMode": "ask",
+                "compaction": {"limitTokens": 300000},
                 "searchEngine": {"engine": "brave", "apiKeyEnv": "NO_SUCH_KEY"}}"#,
         );
         assert!(!e.auto_title());
@@ -287,7 +338,14 @@ mod tests {
             Some(SearchEngine::Brave { .. })
         ));
         let shown = e.picked_settings();
-        for key in [AUTO_TITLE, ADVISOR_MODEL, SEARXNG_URL, DEFAULT_MODE] {
+        assert_eq!(e.context_limit(), Some(300_000));
+        for key in [
+            AUTO_TITLE,
+            ADVISOR_MODEL,
+            SEARXNG_URL,
+            DEFAULT_MODE,
+            CONTEXT_LIMIT,
+        ] {
             assert_eq!(shown[key]["fixed"], true, "{key}");
         }
         assert_eq!(shown[SEARXNG_URL]["engine"], "brave");

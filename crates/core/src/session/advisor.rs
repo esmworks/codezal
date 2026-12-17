@@ -147,6 +147,7 @@ impl Session {
             max_tokens: eng.config.max_output_tokens.min(ADVICE_MAX_TOKENS),
             cache_key: None,
             effort,
+            cache_hour: false,
         };
         let answer = tokio::select! {
             a = collect_text(provider.as_ref(), &req) => a,

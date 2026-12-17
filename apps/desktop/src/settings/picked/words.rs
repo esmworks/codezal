@@ -39,6 +39,22 @@ pub fn advisor_about() -> &'static str {
     )
 }
 
+pub fn context_limit() -> &'static str {
+    pick("Bağlam sınırı", "Context limit")
+}
+
+pub fn context_limit_about() -> &'static str {
+    pick(
+        "Sohbet bu boyuta gelince özetlenir. Her çağrı bütün bağlamın ücretini öder; küçük sınır çağrıları ucuzlatır.",
+        "A chat is summarised once its context reaches this size. Every call pays for the whole context, so a smaller \
+         limit makes calls cheaper.",
+    )
+}
+
+pub fn model_window() -> &'static str {
+    pick("Modelin penceresi", "The model's window")
+}
+
 pub fn off() -> &'static str {
     pick("Kapalı", "Off")
 }
