@@ -115,6 +115,11 @@ Before a summary, the output of older tool calls is cleared, each replaced by a 
 can run again. When that leaves room enough, no summary is made and no model call is paid for. The latest five
 results, errors and results with pictures or documents stay whole.
 
+The sizes these decisions weigh are estimates corrected by what the last call measured: text in other languages than
+English and long tool definitions take more tokens than their bytes suggest, and clearing or summarising on the bare
+estimate can count on room it does not free, then clear again at the next step, each time writing the provider's
+cache anew.
+
 ### The summary
 
 The summariser gets the old part as a transcript and updates the notes of an earlier compaction rather than

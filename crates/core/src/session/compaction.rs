@@ -62,7 +62,7 @@ impl Compacted {
 /// measurement includes.
 pub(super) fn context_estimate(st: &State, overhead: usize) -> u64 {
     let (base, from) = if st.context_tokens == 0 {
-        (overhead as u64, 0)
+        (scaled(overhead, st.scale), 0)
     } else {
         (st.context_tokens, st.context_len.min(st.items.len()))
     };
@@ -72,7 +72,41 @@ pub(super) fn context_estimate(st: &State, overhead: usize) -> u64 {
         .skip(from)
         .map(crate::compact::estimate)
         .sum();
-    base + added as u64
+    base + scaled(added, st.scale)
+}
+
+/// The bounds of [`State::scale`]. It only ever corrects upwards: an estimate above what was measured makes a
+/// compaction come a little early, never one that frees nothing, and some providers report less than the whole
+/// prompt (what they read from their cache left out). Far above, a measurement says more about the request than
+/// about the estimate.
+const SCALE_BOUNDS: (f64, f64) = (1.0, 8.0);
+
+/// An estimate of `tokens` in measured tokens.
+pub(super) fn scaled(tokens: usize, scale: f64) -> u64 {
+    (tokens as f64 * scale).round() as u64
+}
+
+/// How many tokens the last call measured for each one the estimate gives the request it sent: the system prompt
+/// and tools (`overhead`) and the history it covered. `None` with nothing measured since the history was opened
+/// or replaced.
+pub(super) fn measured_scale(st: &State, overhead: usize) -> Option<f64> {
+    if st.context_tokens == 0 {
+        return None;
+    }
+    let estimate = overhead
+        + st.items
+            .iter()
+            .take(st.context_len)
+            .map(crate::compact::estimate)
+            .sum::<usize>();
+    (estimate > 0)
+        .then(|| (st.context_tokens as f64 / estimate as f64).clamp(SCALE_BOUNDS.0, SCALE_BOUNDS.1))
+}
+
+/// Whether clearing old tool output, leaving about `after` estimated tokens, frees room for as much growth as a
+/// compaction keeps (`keep`) under the line, counted in measured tokens.
+pub(super) fn clearing_leaves_room(after: usize, scale: f64, keep: u64, threshold: u64) -> bool {
+    scaled(after, scale) + keep <= threshold
 }
 
 /// Whether the context is full enough to compact on its own. When a compaction left the context near the line,
@@ -257,10 +291,19 @@ impl Session {
             return Compacted::NotNeeded;
         }
         let overhead = overhead.unwrap_or_else(|| self.overhead(eng, provider.as_ref(), window));
+        // What a call measured against what the estimate gives the same request: what clearing or a summary leaves
+        // is told in measured tokens, so that neither counts on room it does not free.
+        let scale = {
+            let mut st = self.state.lock().await;
+            if let Some(scale) = measured_scale(&st, overhead) {
+                st.scale = scale;
+            }
+            st.scale
+        };
         // Clearing old tool output first, when it frees enough, spares a summary and its model call.
         if why == Why::Full {
             if let Some(done) = self
-                .clear_old_output(eng, client, &items, overhead, window)
+                .clear_old_output(eng, client, &items, overhead, window, scale)
                 .await
             {
                 return done;
@@ -398,6 +441,10 @@ impl Session {
                 .iter()
                 .map(crate::compact::estimate)
                 .sum::<usize>();
+        let (before, after) = (
+            scaled(before, scale) as usize,
+            scaled(after, scale) as usize,
+        );
         let mut st = self.state.lock().await;
         // Items added while the summary was written (none in practice: this runs inside the turn) are kept.
         let start = items.len().min(st.items.len());
@@ -498,15 +545,20 @@ impl Session {
         items: &[Item],
         overhead: usize,
         window: u64,
+        scale: f64,
     ) -> Option<Compacted> {
         let cleared = crate::old_output::clear(items)?;
         let size =
             |items: &[Item]| overhead + items.iter().map(crate::compact::estimate).sum::<usize>();
         let (before, after) = (size(items), size(&cleared));
         let keep = (window / 5).min(eng.config.compaction.keep_recent_tokens);
-        if after as u64 + keep > eng.compaction().threshold(window) {
+        if !clearing_leaves_room(after, scale, keep, eng.compaction().threshold(window)) {
             return None;
         }
+        let (before, after) = (
+            scaled(before, scale) as usize,
+            scaled(after, scale) as usize,
+        );
         if let Err(e) = eng.store.rewrite(&self.id, &cleared) {
             tracing::error!(
                 "session {}: cannot write the cleared output: {e:#}",
@@ -648,6 +700,37 @@ mod tests {
     use crate::config::MODE_ASK;
 
     use super::*;
+
+    #[test]
+    fn what_a_call_measured_corrects_the_estimate() {
+        let mut st = State::new(vec![], None, MODE_ASK.into());
+        // 400 tokens of history by the estimate and 100 of system prompt and tools; the call measured 1000.
+        st.items = vec![
+            Item::user_text("x".repeat(800)),
+            Item::user_text("y".repeat(800)),
+        ];
+        assert_eq!(measured_scale(&st, 100), None, "nothing measured yet");
+        st.context_tokens = 1000;
+        st.context_len = 2;
+        let scale = measured_scale(&st, 100).unwrap();
+        assert!((scale - 2.0).abs() < 1e-9, "{scale}");
+        // Output added after the call counts at the same rate.
+        st.scale = scale;
+        st.items.push(Item::user_text("z".repeat(400)));
+        assert_eq!(context_estimate(&st, 100), 1000 + 200);
+        // A wild measurement is held within bounds.
+        st.context_tokens = 1_000_000;
+        assert_eq!(measured_scale(&st, 100), Some(SCALE_BOUNDS.1));
+    }
+
+    #[test]
+    fn clearing_counts_what_it_leaves_in_measured_tokens() {
+        // Clearing leaves 170K by the estimate: room under a 200K line with 20K kept, until each token turns out
+        // to be two.
+        assert!(clearing_leaves_room(170_000, 1.0, 20_000, 200_000));
+        assert!(!clearing_leaves_room(170_000, 2.0, 20_000, 200_000));
+        assert!(clearing_leaves_room(80_000, 2.0, 20_000, 200_000));
+    }
 
     #[test]
     fn notes_are_told_from_an_answer_to_the_user_by_their_headings() {

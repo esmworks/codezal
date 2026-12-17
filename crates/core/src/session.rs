@@ -101,6 +101,11 @@ pub struct State {
     pub compacted_to: u64,
     /// Automatic compactions that failed in a row; each makes the next wait for more growth.
     pub compaction_failures: u32,
+    /// How many tokens a call measured for each one the estimate gave the same request, as last worked out
+    /// ([`compaction::measured_scale`]); 1 until a compaction is considered after a call. Text in other languages
+    /// than English and long tool definitions take more tokens than their bytes suggest, and decisions taken on
+    /// the bare estimate then free far less than they count on.
+    pub scale: f64,
     /// Instruction files below the working directory already given to the model with a file read.
     pub nested_instructions: HashSet<PathBuf>,
     /// What the last rewind took away, until the next message: [`Session::redo`] puts it back.
@@ -132,6 +137,7 @@ impl State {
             compacted: false,
             compacted_to: 0,
             compaction_failures: 0,
+            scale: 1.0,
             spent: 0.0,
             nested_instructions: HashSet::new(),
             redo: None,
