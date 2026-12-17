@@ -1,5 +1,5 @@
 //! The settings picked for codezal itself rather than for the window: automatic titles, the mode new chats start
-//! in, the advisor's model and a SearXNG instance. Codezal keeps them beside its config file, which wins where it
+//! in, the advisor's model, the context limit and a SearXNG instance. Codezal keeps them beside its config file, which wins where it
 //! names one; such a row shows the value and says where to change it.
 
 pub mod words;
@@ -16,6 +16,9 @@ const AUTO_TITLE: &str = "autoTitle";
 const DEFAULT_MODE: &str = "defaultMode";
 const ADVISOR: &str = "advisorModel";
 const SEARXNG: &str = "searxngUrl";
+const CONTEXT_LIMIT: &str = "contextLimit";
+/// The limits offered besides the model's own window, in tokens.
+const LIMITS: [u64; 4] = [100_000, 200_000, 400_000, 1_000_000];
 
 #[derive(Default)]
 pub struct State {
@@ -234,6 +237,63 @@ pub fn advisor(s: &Host, p: &Pal) -> El {
     )
 }
 
+/// A number of tokens as the row shows it: `200K`, `1M`, or `150.5K` for one picked elsewhere.
+fn tokens(n: u64) -> String {
+    if n >= 1_000_000 && n.is_multiple_of(1_000_000) {
+        format!("{}M", n / 1_000_000)
+    } else if n.is_multiple_of(1_000) {
+        format!("{}K", n / 1_000)
+    } else {
+        format!("{:.1}K", n as f64 / 1_000.0)
+    }
+}
+
+/// The most context a conversation builds up before it is compacted: the model's window, or less, which makes
+/// each call cheaper, as every call pays for the whole context.
+pub fn context_limit(s: &Host, p: &Pal) -> El {
+    let Some((v, fixed)) = get(s, CONTEXT_LIMIT) else {
+        return line(
+            p,
+            "context-limit",
+            words::context_limit(),
+            Some(words::context_limit_about()),
+            placeholder(p, s),
+        );
+    };
+    let current = v.clone();
+    let name = v
+        .as_u64()
+        .map_or_else(|| words::model_window().to_owned(), tokens);
+    let control = if fixed {
+        value(p, name)
+    } else {
+        let mut options = vec![(Value::Null, words::model_window().to_owned())];
+        let mut limits = LIMITS.to_vec();
+        // One picked elsewhere, as in the terminal, stays among the choices.
+        if let Some(n) = v.as_u64().filter(|n| !limits.contains(n)) {
+            limits.push(n);
+            limits.sort_unstable();
+        }
+        options.extend(limits.into_iter().map(|n| (json!(n), tokens(n))));
+        choice(p, "choose-context-limit", &name).on_press_tx(move |_s: &mut Host, tx: &mut Tx| {
+            menu(
+                CONTEXT_LIMIT,
+                "choose-context-limit",
+                &current,
+                options.clone(),
+                tx,
+            );
+        })
+    };
+    line(
+        p,
+        "context-limit",
+        words::context_limit(),
+        Some(&about(words::context_limit_about(), fixed)),
+        control,
+    )
+}
+
 fn send_url(s: &mut Host, tx: &mut Tx) {
     let Some(field) = s.settings.picked.url.take() else {
         return;
@@ -371,5 +431,13 @@ mod tests {
         assert_eq!(super::setting(None, "autoTitle"), None);
         assert_eq!(super::about("x", false), "x");
         assert_ne!(super::about("x", true), "x");
+    }
+
+    #[test]
+    fn a_limit_reads_in_thousands_or_millions_of_tokens() {
+        assert_eq!(super::tokens(200_000), "200K");
+        assert_eq!(super::tokens(1_000_000), "1M");
+        assert_eq!(super::tokens(1_500_000), "1500K");
+        assert_eq!(super::tokens(150_500), "150.5K");
     }
 }

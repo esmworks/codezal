@@ -64,6 +64,7 @@ A `/` lists the commands.
 | `/branch`, `/branches` | open and switch between branches of the conversation (see [Branches](commands.md#branches)) |
 | `/thinking` | sets how hard the model thinks in this session and in the ones opened after it, until `default` is picked (shown next to the model once set) |
 | `/rename <title>` | names the session as `/sessions` lists it |
+| `/context-limit` | shows the most context a conversation builds up before it is summarised; `/context-limit 200k` picks it, `off` leaves it to the model's window |
 | `/copy` | puts the last answer on the clipboard |
 | `/export` | saves the conversation as Markdown, with each edit's change and each command's output, to a new `codezal-<title>.md` in the working folder or to the file named after it (`~/` for the home folder), never over a file that is there |
 | `/status` | shows what the session runs with in one block (see below) |

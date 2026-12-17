@@ -34,6 +34,7 @@ mod agents;
 mod background;
 mod commands;
 mod composer;
+mod context_limit;
 mod entries;
 mod events;
 mod foreign;

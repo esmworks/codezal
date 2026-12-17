@@ -132,7 +132,8 @@ summarising them again. A request still being worked on is kept word for word, a
 `auto` off it still happens when a request is refused as too long).
 
 `limitTokens` compacts by that size at the latest, whatever the window: every call pays for the whole context, so on a
-1M window `{"limitTokens": 200000}` keeps calls cheaper.
+1M window `{"limitTokens": 200000}` keeps calls cheaper. Without it, the limit can be picked in the desktop app's
+model settings or with `/context-limit 200k` in the terminal (`/context-limit off` for the model's window).
 
 ## Answers that stop short
 

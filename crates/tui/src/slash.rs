@@ -128,6 +128,11 @@ pub const BUILT_IN: &[(&str, Option<&str>, &str)] = &[
         Some("[merge|keep|discard|commit|on|off|always|ask|never]"),
         "where this chat works; bring its worktree's work back, keep or drop it",
     ),
+    (
+        "context-limit",
+        None,
+        "the most context before it is summarised; or /context-limit <200k|off>",
+    ),
     ("copy", None, "copy the last answer"),
     (
         "export",
@@ -251,7 +256,7 @@ mod tests {
     fn letters_narrow_the_list_and_a_prefix_comes_first() {
         let agent = vec![AgentCommand::new("skill:model-check", "")];
         assert_eq!(names("/mo", &agent), ["model", "mode", "skill:model-check"]);
-        assert_eq!(names("/cl", &agent), ["clear"]);
+        assert_eq!(names("/cl", &agent), ["clear", "context-limit"]);
         assert_eq!(names("/ne", &agent)[0], "new");
         // Letters in order, not side by side.
         assert_eq!(names("/sss", &[]), ["sessions"]);

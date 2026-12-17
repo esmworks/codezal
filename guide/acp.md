@@ -54,12 +54,15 @@ See [Rewind](commands.md#rewind) and [Branches](commands.md#branches).
 
 ## Settings
 
-- `_codezal/settings` gives four settings a client may pick (`autoTitle`, `advisorModel`, `searxngUrl` and
-  `defaultMode`), each `{value, fixed}`.
+- `_codezal/settings` gives five settings a client may pick (`autoTitle`, `advisorModel`, `searxngUrl`,
+  `defaultMode` and `contextLimit`), each `{value, fixed}`.
 - `_codezal/settings/set` (`{key, value}`, null to forget) picks one.
 - Picks are kept in `~/.codezal/state.json` under `settings`, as `config.json` is never rewritten, and the same
   setting in `config.json` wins (`fixed`).
-- A pick holds for sessions opened after it, and for the advisor and the search engine from the next turn.
+- A pick holds for sessions opened after it, and for the advisor, the search engine and the context limit from the
+  next turn.
+- `contextLimit` is a number of tokens, at least 20000, or null for the model's window; `compaction.limitTokens` in
+  `config.json` fixes it.
 
 ## Goal
 
