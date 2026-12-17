@@ -290,11 +290,16 @@ impl Session {
             st.thinking.clone().or_else(|| eng.config.thinking.clone())
         }
         .map(|_| "low".to_string());
-        // Where the provider caches the conversation, the summary is asked at its end: the request the turn sends,
-        // with the instruction after it, reads the history from the cache at a fraction of its price, where a
-        // transcript under a summariser's own prompt pays for all of it again. A history too long for the model, or
-        // an answer that is not notes, goes the transcript's way.
-        let cached = if why != Why::TooLong && provider.caches_marked_prompt() {
+        // Where the provider holds the conversation's cache, the summary is asked at its end: the request the turn
+        // sends, with the instruction after it, reads the history from the cache at a fraction of its price, where a
+        // transcript under a summariser's own prompt pays for all of it again. With no cache known to be there (the
+        // first call after a pause, a `/compact` between turns), writing one for a history about to be replaced
+        // would cost more than the transcript. A history too long for the model, or an answer that is not notes,
+        // goes the transcript's way.
+        let cached = if why != Why::TooLong
+            && provider.caches_marked_prompt()
+            && self.cache_is_warm(model)
+        {
             match self
                 .summary_from_cache(eng, client, provider, model, cancel, focus, kept)
                 .await
@@ -468,7 +473,7 @@ impl Session {
                 .await;
         }
         match answer {
-            Ok((notes, Some(FinishReason::Stop) | None, _)) if !notes.trim().is_empty() => {
+            Ok((notes, Some(FinishReason::Stop) | None, _)) if looks_like_notes(&notes) => {
                 Ok(Some(notes))
             }
             Ok((_, finish, _)) => {
@@ -593,6 +598,18 @@ fn kept_from(kept: &[Item]) -> Option<String> {
     })
 }
 
+/// Whether an answer is notes in the format asked for, rather than the model answering the user or going on with
+/// the task: it has at least one of the headings.
+fn looks_like_notes(answer: &str) -> bool {
+    answer.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("## ")
+            && crate::compact::NOTES_FORMAT
+                .lines()
+                .any(|h| h.trim() == line)
+    })
+}
+
 /// How much of the first kept message the instruction quotes.
 const KEPT_QUOTE_CHARS: usize = 160;
 
@@ -631,6 +648,19 @@ mod tests {
     use crate::config::MODE_ASK;
 
     use super::*;
+
+    #[test]
+    fn notes_are_told_from_an_answer_to_the_user_by_their_headings() {
+        assert!(looks_like_notes(
+            "## Task\n- move the parser\n\n## Next steps\n1. run the tests"
+        ));
+        assert!(looks_like_notes(
+            "Here you go.\n\n## State of the work\n- Finished: the parser"
+        ));
+        assert!(!looks_like_notes("Done."));
+        assert!(!looks_like_notes("## Plan\nI'll read the file next."));
+        assert!(!looks_like_notes(""));
+    }
 
     #[test]
     fn reads_the_compact_command_and_its_focus() {

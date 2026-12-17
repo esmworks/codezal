@@ -6,7 +6,8 @@ With a small context window, a large file read in the middle of a turn makes the
 provider that caches the marked prompt, the summary is asked at the end of the conversation as the turn sent it:
 the same system prompt and tools, the history the last call sent unchanged, and the instruction as the last
 message, so the provider reads all but the instruction from its cache. The turn then goes on from the notes. When
-the answer to that is not notes (here a tool call, on `/compact`), the summary is asked again the transcript's way.
+the answer to that is not notes (here the model answering the user), the summary is asked again the transcript's way;
+and with no cache known to be there, as for `/compact` between turns, the transcript's way is taken at once.
 """
 
 import json
@@ -51,8 +52,8 @@ class Provider(BaseHTTPRequestHandler):
             return self.reply([("text", "## Task\n- notes from the transcript")], "end_turn")
         if k == "cached":
             if cached == 1:
-                return self.reply([("text", "## Task\n- notes from the cache")], "end_turn")
-            return self.reply([("tool", "read", {"path": "big.txt"})], "tool_use")
+                return self.reply([("text", "Done.")], "end_turn")
+            return self.reply([("text", "## Task\n- notes from the cache")], "end_turn")
         last = body["messages"][-1]
         if isinstance(last["content"], list) and any(p.get("type") == "tool_result" for p in last["content"]):
             return self.reply([("text", "read done")], "end_turn")
@@ -66,7 +67,9 @@ class Provider(BaseHTTPRequestHandler):
         def event(v):
             self.wfile.write(f"event: {v['type']}\ndata: {json.dumps(v)}\n\n".encode())
 
-        event({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 0}}})
+        event({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 0,
+                                                              "cache_creation_input_tokens": 50,
+                                                              "cache_read_input_tokens": 50}}})
         for i, b in enumerate(blocks):
             if b[0] == "text":
                 event({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}})
@@ -106,6 +109,7 @@ os.makedirs(project)
 # About 3000 tokens, well over the 2000 from which a 4000-token window compacts.
 open(os.path.join(project, "big.txt"), "w").write("line of the big file\n" * 600)
 json.dump({"model": "claude-test", "defaultMode": "full-access", "contextWindow": 4000, "maxOutputTokens": 1000,
+           "thinking": "high",
            "compaction": {"keepRecentTokens": 300},
            "provider": {"id": "fake", "apiType": "anthropic", "baseUrl": f"http://127.0.0.1:{server.server_port}"}},
           open(os.path.join(home, "config.json"), "w"))
@@ -142,9 +146,12 @@ for line in agent.stdout:
         prompt(3, "read the big file")
     elif m.get("id") == 3:
         results[3] = m.get("result") or m.get("error")
-        prompt(4, "/compact")
+        prompt(4, "read it again")
     elif m.get("id") == 4:
         results[4] = m.get("result") or m.get("error")
+        prompt(5, "/compact")
+    elif m.get("id") == 5:
+        results[5] = m.get("result") or m.get("error")
         break
 timer.cancel()
 agent.terminate()
@@ -152,22 +159,39 @@ agent.wait()
 
 kinds = [r["kind"] for r in REQUESTS]
 check(results[3].get("stopReason") == "end_turn", f"the first turn ended with {results[3]}")
-check(kinds == ["turn", "cached", "turn", "cached", "transcript"], f"requests: {kinds}")
+check(results[4].get("stopReason") == "end_turn", f"the second turn ended with {results[4]}")
+cached = [i for i, k in enumerate(kinds) if k == "cached"]
+check(len(cached) == 2, f"requests: {kinds}")
 
-# The automatic one: what the first call sent, unchanged, then what came after it, then the instruction.
-first, summary, after = (REQUESTS[i]["body"] for i in range(3))
-check(strip(summary["system"]) == strip(first["system"]), "the summary's system prompt is not the turn's")
-check(strip(summary.get("tools")) == strip(first.get("tools")), "the summary's tools are not the turn's")
-check(summary.get("thinking") == first.get("thinking"), "the summary's reasoning is not the turn's")
-sent = strip(first["messages"])
-check(strip(summary["messages"][:len(sent)]) == sent, "the summary changed what the first call sent")
+# The first answered the user instead of writing notes: the transcript's way followed it.
+check(kinds[cached[0] + 1] == "transcript", f"requests: {kinds}")
+
+# The second: what the call before it sent, unchanged, then what came after it, then the instruction; the turn
+# goes on from its notes.
+summary = REQUESTS[cached[1]]["body"]
+before = REQUESTS[cached[1] - 1]
+check(before["kind"] == "turn", f"requests: {kinds}")
+before = before["body"]
+check(strip(summary["system"]) == strip(before["system"]), "the summary's system prompt is not the turn's")
+check(strip(summary.get("tools")) == strip(before.get("tools")), "the summary's tools are not the turn's")
+check(before.get("output_config") and summary.get("output_config") == before.get("output_config"),
+      f"the summary's reasoning level: {summary.get('output_config')} after {before.get('output_config')}")
+check(summary.get("thinking") == before.get("thinking"), "the summary's reasoning is not the turn's")
+sent = strip(before["messages"])
+check(strip(summary["messages"][:len(sent)]) == sent, "the summary changed what the call before it sent")
+check(len(summary["messages"]) > len(sent), "the summary added nothing")
 instruction = text(summary["messages"][-1]["content"])
 check(instruction.count(INSTRUCTION) == 1 and "## Next steps" in instruction, instruction[:400])
+check("read it again" in instruction or "read the big file" in instruction or "newest exchanges" in instruction,
+      instruction[:600])
 check(summary["messages"][-1]["content"][-1].get("cache_control"), "the instruction carries no cache mark")
-check("notes from the cache" in text(after["messages"][0]["content"]), text(after["messages"][0]["content"])[:300])
+after = REQUESTS[cached[1] + 1]
+check(after["kind"] == "turn" and "notes from the cache" in text(after["body"]["messages"][0]["content"]),
+      f"after the summary: {after['kind']}")
 
-# The one asked for answered with a tool call, so the transcript's way was taken, and the notes are its.
-check(results[4].get("stopReason") == "end_turn", f"/compact ended with {results[4]}")
+# `/compact` between turns knows of no cache: the transcript's way at once.
+check(results[5].get("stopReason") == "end_turn", f"/compact ended with {results[5]}")
+check(kinds[-1] == "transcript" and kinds[-2] != "cached", f"requests: {kinds}")
 session = open(os.path.join(home, "sessions", sid + ".jsonl")).read()
 items = [json.loads(l) for l in session.splitlines() if l.strip()]
 notes = [i.get("item", i) for i in items if i.get("type") == "summary" or (i.get("item") or {}).get("type") == "summary"]

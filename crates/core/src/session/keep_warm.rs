@@ -33,6 +33,8 @@ use crate::Engine;
 /// How often the cache is kept alive: under its five minutes, with room for a request that starts late.
 pub const EVERY: Duration = Duration::from_secs(4 * 60);
 
+/// How long before a cache would go it is no longer counted on: a request takes a while to reach the provider.
+const WARM_MARGIN: Duration = Duration::from_secs(30);
 /// The longest a turn's tools are waited on with the cache kept alive.
 const WHILE_TOOLS_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -44,6 +46,8 @@ pub(crate) struct LastCall {
     pub req: ModelRequest,
     /// When it was sent: the cache's five minutes count from the start of a request.
     pub sent: Instant,
+    /// Whether its usage said the provider wrote or read a cache for it.
+    pub cached: bool,
 }
 
 impl Session {
@@ -92,8 +96,28 @@ impl Session {
                 provider_id: provider_id.map(str::to_string),
                 req: req.clone(),
                 sent: Instant::now(),
+                cached: false,
             });
         }
+    }
+
+    /// Notes that the last call's usage reported a cache written or read for it.
+    pub(crate) fn note_cache_used(&self) {
+        if let Ok(mut last) = self.last_call.lock() {
+            if let Some(last) = last.as_mut() {
+                last.cached = true;
+            }
+        }
+    }
+
+    /// Whether the provider is known to hold `model`'s cache of this turn's last call: the call reported a cache
+    /// and was sent well within the cache's lifetime. Between turns nothing is known, as the last call is let go.
+    pub(crate) fn cache_is_warm(&self, model: &str) -> bool {
+        let Some(last) = self.last_call.lock().ok().and_then(|l| l.clone()) else {
+            return false;
+        };
+        let lifetime = Duration::from_secs(if last.req.cache_hour { 3600 } else { 300 });
+        last.cached && last.req.model == model && last.sent.elapsed() + WARM_MARGIN < lifetime
     }
 
     /// Stops keeping the cache alive: a turn starts, or the session closes.

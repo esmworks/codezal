@@ -986,6 +986,9 @@ impl Session {
                             if cache_write_tokens > 0 || usage.cached_write_tokens.is_some() {
                                 *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
                             }
+                            if cache_read_tokens + cache_write_tokens > 0 {
+                                self.note_cache_used();
+                            }
                             usage.total_tokens = usage.input_tokens + usage.output_tokens;
                             measured = true;
                             {
