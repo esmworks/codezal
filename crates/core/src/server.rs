@@ -246,17 +246,20 @@ where
                 let started = if method == method::SESSION_PROMPT {
                     parse::<PromptRequest>(params).and_then(|req| {
                         let warm = keep_cache_warm(req.meta.as_ref())?;
-                        let hour = cache_hour(req.meta.as_ref())?;
+                        let hour = Some(cache_hour(req.meta.as_ref())?);
                         Ok((req.session_id, Some(req.prompt), warm, hour))
                     })
                 } else {
-                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None, None, false))
+                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None, None, None))
                 }
                 .and_then(|(sid, prompt, warm, hour)| {
                     let s = session(&engine, &sid)?;
                     let start = s.begin_turn()?;
                     s.keep_warm_for(warm);
-                    s.cache_hour_for(hour);
+                    // A wake keeps the lifetime the last prompt asked: another would write the context again.
+                    if let Some(hour) = hour {
+                        s.cache_hour_for(hour);
+                    }
                     Ok((s, start, prompt))
                 });
                 match started {

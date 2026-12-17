@@ -10,9 +10,10 @@
 //! the next turn starts, when the time is up, at the first request that fails, and at the first that did not read
 //! the cache: one that wrote it again costs as much as the turn would, and the next would too.
 //!
-//! A turn may instead ask its prompt cached for an hour (`_meta.codezal.cacheTtl` of `session/prompt`, `"1h"`): it
-//! costs twice the price of reading to write, against a quarter more for five minutes, and pays when the person
-//! comes back after five minutes to an hour; such a turn needs no keeping after it.
+//! A turn may instead ask its prompt cached for an hour (`_meta.codezal.cacheTtl` of `session/prompt`, `"1h"`): writing
+//! it costs twice the input price, against a quarter more for five minutes, and pays when the person comes back after
+//! five minutes to an hour; such a turn needs no keeping after it. A session's turns keep one lifetime, as a wake
+//! does the prompt's before it.
 //!
 //! Inside a turn the same goes on while its tools run, whatever the turn asked: a tool that waits on a person, on
 //! another agent or on a long command can outlast the five minutes, and the call after it is certain to come. A
@@ -162,6 +163,7 @@ impl Session {
                             output: 0,
                             cache_read: u.cache_read_tokens,
                             cache_write: u.cache_write_tokens,
+                            hour: last.req.cache_hour,
                         };
                         s.charge(&eng, last.provider_id.as_deref(), &last.req.model, t)
                             .await;
