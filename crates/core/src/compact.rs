@@ -543,7 +543,7 @@ pub const SUMMARISER_SYSTEM: &str = "You turn transcripts of coding sessions int
 assistant that will continue the session with nothing but those notes. Reply with the notes only. Do not \
 answer the user, carry on with the task, or call tools.";
 
-const NOTES_FORMAT: &str = "Write the notes under these headings, in this order, as short bullet points; leave a \
+pub(crate) const NOTES_FORMAT: &str = "Write the notes under these headings, in this order, as short bullet points; leave a \
 heading out when there is nothing under it:
 
 ## Task

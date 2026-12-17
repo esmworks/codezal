@@ -18,9 +18,7 @@ use codezal_protocol::{
     ContentBlock, Cost, PromptResponse, RpcError, SessionNotification, SessionUpdate, StopReason,
     Usage,
 };
-use codezal_providers::{
-    FinishReason, Item, ModelEvent, ModelRequest, Part, Provider, ProviderError, ToolSpec,
-};
+use codezal_providers::{FinishReason, Item, ModelEvent, Part, Provider, ProviderError, ToolSpec};
 use codezal_store::Record;
 use codezal_tools::command::Rule;
 use codezal_tools::{Registry, Tool};
@@ -46,6 +44,7 @@ pub(crate) mod keep_warm;
 mod mcp_prompts;
 pub(crate) mod on_demand;
 mod permission;
+mod request;
 mod title;
 pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
@@ -890,47 +889,9 @@ impl Session {
                 .await;
 
             let registry = self.registry();
-            // Read on its own: the history below is read under the same lock, held to the end of the statement.
-            let effort = self
-                .state
-                .lock()
-                .await
-                .thinking
-                .clone()
-                .or_else(|| eng.config.thinking.clone());
-            let planning = self.state.lock().await.mode == MODE_PLAN;
-            let mut items = self.state.lock().await.items.clone();
-            // A tool called in the history is declared, though its call may come from before it was held back.
-            self.note_called(&items);
-            let tools = self.declared_tools(
-                eng,
-                offered(
-                    &registry,
-                    provider.as_ref(),
-                    eng.config.web_search,
-                    eng.search_engine().as_ref(),
-                    eng.advisor_model().is_some(),
-                ),
-                eng.context_window(model_override.as_deref()),
-            );
-            codezal_providers::documents::fit_documents(
-                &mut items,
-                crate::pictures::pdf_input(eng, provider_id.as_deref(), &model, provider.as_ref()),
-            );
-            codezal_providers::images::fit_images(
-                &mut items,
-                crate::pictures::max_images(provider_id.as_deref(), &model),
-            );
-            let req = ModelRequest {
-                model: model.clone(),
-                system: self.system_prompt(eng, planning, client.wakes(), client.shows_pictures()),
-                items,
-                tools,
-                max_tokens: eng.config.max_output_tokens,
-                cache_key: Some(self.id.clone()),
-                effort,
-                cache_hour: self.cache_hour(),
-            };
+            let req = self
+                .turn_request(eng, client, &provider, provider_id.as_deref(), &model)
+                .await;
             self.note_call(&provider, provider_id.as_deref(), &req);
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,

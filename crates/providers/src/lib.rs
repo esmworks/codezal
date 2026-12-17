@@ -376,6 +376,12 @@ pub trait Provider: Send + Sync {
         Err(ProviderError::Protocol(NO_WEB_SEARCH.into()))
     }
 
+    /// Whether the provider caches the prompt up to the marks a request carries and bills reading it at a fraction
+    /// of its input: then a request that adds to the last one costs little for what they share.
+    fn caches_marked_prompt(&self) -> bool {
+        false
+    }
+
     /// Sends `req` again for nothing but its prompt, so the provider's cache of it lives on; `None` when the
     /// provider has no such request, as a cache it keeps by itself needs none.
     async fn keep_warm(&self, _req: &ModelRequest) -> Result<Option<CacheUse>, ProviderError> {

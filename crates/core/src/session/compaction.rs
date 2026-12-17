@@ -290,65 +290,86 @@ impl Session {
             st.thinking.clone().or_else(|| eng.config.thinking.clone())
         }
         .map(|_| "low".to_string());
+        // Where the provider caches the conversation, the summary is asked at its end: the request the turn sends,
+        // with the instruction after it, reads the history from the cache at a fraction of its price, where a
+        // transcript under a summariser's own prompt pays for all of it again. A history too long for the model, or
+        // an answer that is not notes, goes the transcript's way.
+        let cached = if why != Why::TooLong && provider.caches_marked_prompt() {
+            match self
+                .summary_from_cache(eng, client, provider, model, cancel, focus, kept)
+                .await
+            {
+                Ok(notes) => notes,
+                Err(cancelled) => return cancelled,
+            }
+        } else {
+            None
+        };
         let mut max_tokens = eng.config.max_output_tokens.min(SUMMARY_MAX_TOKENS);
         let mut widened = false;
         let mut attempt = 0;
-        let notes = loop {
-            let Some(percent) = SUMMARY_ROOM_PERCENT.get(attempt) else {
-                return Compacted::Failed("the summary request stayed too long".into());
-            };
-            let budget = room * percent / 100;
-            attempt += 1;
-            let transcript = crate::compact::transcript(summarised, budget);
-            let req = ModelRequest {
-                model: model.into(),
-                system: crate::compact::SUMMARISER_SYSTEM.into(),
-                items: vec![Item::user_text(crate::compact::summary_request(
-                    previous,
-                    &transcript,
-                    focus,
-                ))],
-                tools: Vec::new(),
-                max_tokens,
-                cache_key: Some(self.id.clone()),
-                effort: effort.clone(),
-                cache_hour: false,
-            };
-            let summary = tokio::select! {
-                s = collect_text(provider.as_ref(), &req) => s,
-                _ = cancel.cancelled() => return Compacted::Failed("cancelled".into()),
-            };
-            // The summary is paid for whether or not it is used.
-            if let Ok((_, _, tokens)) = &summary {
-                let model_override = self.state.lock().await.model.clone();
-                let provider_id = eng.provider_id(model_override.as_deref());
-                self.charge(eng, provider_id.as_deref(), model, *tokens)
-                    .await;
-            }
-            match summary {
-                // Notes cut off by the length limit lose their last sections, the next steps among them. Reasoning
-                // may have taken the limit: it is asked again once with more room, the transcript as it was.
-                Ok((_, Some(FinishReason::Length), _)) if !widened => {
-                    widened = true;
-                    max_tokens = max_tokens.saturating_mul(SUMMARY_WIDEN);
-                    attempt -= 1;
-                    tracing::warn!(
-                        "the summary was cut off at its length limit; asking with more room"
-                    );
+        let notes = if let Some(notes) = cached {
+            notes
+        } else {
+            loop {
+                let Some(percent) = SUMMARY_ROOM_PERCENT.get(attempt) else {
+                    return Compacted::Failed("the summary request stayed too long".into());
+                };
+                let budget = room * percent / 100;
+                attempt += 1;
+                let transcript = crate::compact::transcript(summarised, budget);
+                let req = ModelRequest {
+                    model: model.into(),
+                    system: crate::compact::SUMMARISER_SYSTEM.into(),
+                    items: vec![Item::user_text(crate::compact::summary_request(
+                        previous,
+                        &transcript,
+                        focus,
+                    ))],
+                    tools: Vec::new(),
+                    max_tokens,
+                    cache_key: Some(self.id.clone()),
+                    effort: effort.clone(),
+                    cache_hour: false,
+                };
+                let summary = tokio::select! {
+                    s = collect_text(provider.as_ref(), &req) => s,
+                    _ = cancel.cancelled() => return Compacted::Failed("cancelled".into()),
+                };
+                // The summary is paid for whether or not it is used.
+                if let Ok((_, _, tokens)) = &summary {
+                    let model_override = self.state.lock().await.model.clone();
+                    let provider_id = eng.provider_id(model_override.as_deref());
+                    self.charge(eng, provider_id.as_deref(), model, *tokens)
+                        .await;
                 }
-                Ok((_, Some(FinishReason::Length), _)) => {
-                    return Compacted::Failed("the summary was cut off at its length limit".into())
-                }
-                Ok((s, _, _)) if !s.trim().is_empty() => break s,
-                Ok(_) => return Compacted::Failed("the summary came back empty".into()),
-                Err(e) if e.is_context_overflow() && attempt < SUMMARY_ROOM_PERCENT.len() => {
-                    tracing::warn!(
-                        "the summary request was too long; retrying with less of the history"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!("compaction failed: {e}");
-                    return Compacted::Failed(e.to_string());
+                match summary {
+                    // Notes cut off by the length limit lose their last sections, the next steps among them. Reasoning
+                    // may have taken the limit: it is asked again once with more room, the transcript as it was.
+                    Ok((_, Some(FinishReason::Length), _)) if !widened => {
+                        widened = true;
+                        max_tokens = max_tokens.saturating_mul(SUMMARY_WIDEN);
+                        attempt -= 1;
+                        tracing::warn!(
+                            "the summary was cut off at its length limit; asking with more room"
+                        );
+                    }
+                    Ok((_, Some(FinishReason::Length), _)) => {
+                        return Compacted::Failed(
+                            "the summary was cut off at its length limit".into(),
+                        )
+                    }
+                    Ok((s, _, _)) if !s.trim().is_empty() => break s,
+                    Ok(_) => return Compacted::Failed("the summary came back empty".into()),
+                    Err(e) if e.is_context_overflow() && attempt < SUMMARY_ROOM_PERCENT.len() => {
+                        tracing::warn!(
+                            "the summary request was too long; retrying with less of the history"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("compaction failed: {e}");
+                        return Compacted::Failed(e.to_string());
+                    }
                 }
             }
         };
@@ -407,6 +428,60 @@ impl Session {
             );
         }
         Compacted::Done { before, after }
+    }
+
+    /// Notes asked at the end of the conversation as the turn sends it, so that the provider reads it from its
+    /// cache: the same system prompt, tools, reasoning level and history, and the instruction as one more message.
+    /// `None` when they did not come back whole, for the transcript's way to try; `Err` when cancelled.
+    #[allow(clippy::too_many_arguments)]
+    async fn summary_from_cache(
+        &self,
+        eng: &Arc<Engine>,
+        client: &Arc<dyn Client>,
+        provider: &Arc<dyn Provider>,
+        model: &str,
+        cancel: &CancellationToken,
+        focus: Option<&str>,
+        kept: &[Item],
+    ) -> Result<Option<String>, Compacted> {
+        let model_override = self.state.lock().await.model.clone();
+        let provider_id = eng.provider_id(model_override.as_deref());
+        let mut req = self
+            .turn_request(eng, client, provider, provider_id.as_deref(), model)
+            .await;
+        req.items.push(Item::user_text(cached_summary_request(
+            focus,
+            kept_from(kept),
+        )));
+        // The reasoning level stays the turn's, as another one would not read the cache; the limit leaves it room.
+        req.max_tokens = eng
+            .config
+            .max_output_tokens
+            .min(SUMMARY_MAX_TOKENS * SUMMARY_WIDEN);
+        let answer = tokio::select! {
+            a = collect_text(provider.as_ref(), &req) => a,
+            _ = cancel.cancelled() => return Err(Compacted::Failed("cancelled".into())),
+        };
+        if let Ok((_, _, mut tokens)) = &answer {
+            tokens.hour = req.cache_hour;
+            self.charge(eng, provider_id.as_deref(), model, tokens)
+                .await;
+        }
+        match answer {
+            Ok((notes, Some(FinishReason::Stop) | None, _)) if !notes.trim().is_empty() => {
+                Ok(Some(notes))
+            }
+            Ok((_, finish, _)) => {
+                tracing::warn!("the summary at the conversation's end came back as {finish:?}; sending the transcript");
+                Ok(None)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "the summary at the conversation's end failed ({e}); sending the transcript"
+                );
+                Ok(None)
+            }
+        }
     }
 
     /// Clears the output of older tool calls ([`crate::old_output`]) when that leaves room for as much growth as a
@@ -502,6 +577,51 @@ impl Session {
         st.items = items;
         true
     }
+}
+
+/// The start of the first message of the user's that compaction keeps word for word, to point the notes at where
+/// the kept part begins.
+fn kept_from(kept: &[Item]) -> Option<String> {
+    kept.iter().find_map(|item| match item {
+        Item::User { content, .. } => content.iter().find_map(|p| match p {
+            Part::Text { text } if !text.trim().is_empty() => {
+                Some(text.trim().chars().take(KEPT_QUOTE_CHARS).collect())
+            }
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// How much of the first kept message the instruction quotes.
+const KEPT_QUOTE_CHARS: usize = 160;
+
+/// The instruction added at the end of the conversation for notes on it ([`Session::summary_from_cache`]).
+fn cached_summary_request(focus: Option<&str>, kept_from: Option<String>) -> String {
+    let mut out = String::from(
+        "Stop the task here. The conversation above is about to be replaced by working notes, for you to \
+continue with nothing but them and the newest part of the conversation. Do not answer the user, carry on with the \
+task, or call tools: reply with the notes only.\n\n\
+Where the conversation starts with a summary of the earlier conversation, write one new set of notes that covers \
+both: keep what still holds, move work that is now done to Finished, replace the next steps, and drop what no \
+longer matters.\n\n",
+    );
+    match kept_from {
+        Some(start) => {
+            out.push_str("The part of the conversation from the user's message that begins \"");
+            out.push_str(&start);
+            out.push_str("\" onward stays after the notes word for word: the notes need not retell it.\n\n");
+        }
+        None => out.push_str(
+            "The newest exchanges stay after the notes word for word: the notes need not retell them.\n\n",
+        ),
+    }
+    out.push_str(crate::compact::NOTES_FORMAT);
+    if let Some(focus) = focus.map(str::trim).filter(|f| !f.is_empty()) {
+        out.push_str("\n\nThe user asked the notes to concentrate on this: ");
+        out.push_str(focus);
+    }
+    out
 }
 
 #[cfg(test)]

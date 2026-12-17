@@ -121,6 +121,12 @@ The summariser gets the old part as a transcript and updates the notes of an ear
 summarising them again. A request still being worked on is kept word for word, and the files read and changed with
 `read`, `write` and `edit` are listed after the notes, carried from one compaction to the next.
 
+On a provider that caches the marked prompt (Anthropic's API), the notes are asked at the end of the conversation
+instead: the request the turn sends, with the instruction as one more message, so the provider reads the history from
+its cache rather than charging the whole of it again. A summary of a 200K-token conversation then costs about a tenth
+of its input or less. When the answer is not notes, or the history is too long for the model, the transcript is sent
+as above.
+
 ### `/compact`
 
 `/compact` compacts at once; words after it tell the summariser what to concentrate on

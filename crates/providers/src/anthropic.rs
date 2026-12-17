@@ -613,6 +613,10 @@ impl Provider for AnthropicProvider {
         crate::search_support(crate::is_anthropic(&self.cfg.base_url))
     }
 
+    fn caches_marked_prompt(&self) -> bool {
+        true
+    }
+
     fn takes_pdf(&self) -> bool {
         crate::is_anthropic(&self.cfg.base_url)
     }
