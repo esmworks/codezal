@@ -164,7 +164,9 @@ check(after["roles"] == ["system", "user", "assistant", "tool"], f"history after
 check(after["users"][0].startswith("Summary of the earlier conversation:\n## Task\n- notes 1"), after["users"][0])
 check("The user's request being worked on, as they wrote it:\nread the big file" in after["users"][0],
       after["users"][0])
-check(any("summarised to free context" in t for t in thoughts), f"no notice of the compaction: {thoughts}")
+# Clients tell a summary from this opening (the OpenRustBot server among them): it is kept word for word.
+check(any(t.startswith("[Earlier conversation summarised to free context") for t in thoughts),
+      f"no notice of the compaction: {thoughts}")
 
 # The one asked for updates the notes, takes the focus, and starts no turn.
 second = summaries[1]["users"][0]
