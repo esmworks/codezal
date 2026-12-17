@@ -151,6 +151,9 @@ pub struct ModelRequest {
     /// How hard the model should think: `low`, `medium`, `high`, `xhigh` or `max`. `None` leaves it to the
     /// provider's default.
     pub effort: Option<String>,
+    /// Asks a provider that caches by marks to keep the prompt for an hour rather than five minutes: it costs more
+    /// to write, and pays when the next call comes after a pause of five minutes to an hour.
+    pub cache_hour: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -246,15 +246,17 @@ where
                 let started = if method == method::SESSION_PROMPT {
                     parse::<PromptRequest>(params).and_then(|req| {
                         let warm = keep_cache_warm(req.meta.as_ref())?;
-                        Ok((req.session_id, Some(req.prompt), warm))
+                        let hour = cache_hour(req.meta.as_ref())?;
+                        Ok((req.session_id, Some(req.prompt), warm, hour))
                     })
                 } else {
-                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None, None))
+                    parse::<SessionIdParams>(params).map(|p| (p.session_id, None, None, false))
                 }
-                .and_then(|(sid, prompt, warm)| {
+                .and_then(|(sid, prompt, warm, hour)| {
                     let s = session(&engine, &sid)?;
                     let start = s.begin_turn()?;
                     s.keep_warm_for(warm);
+                    s.cache_hour_for(hour);
                     Ok((s, start, prompt))
                 });
                 match started {
@@ -925,6 +927,22 @@ fn keep_cache_warm(meta: Option<&Value>) -> Result<Option<u64>, RpcError> {
     }
 }
 
+/// Whether a client wants the turn's prompt cached for an hour, `_meta.codezal.cacheTtl` of `session/prompt`: `"1h"`,
+/// or `"5m"` (the default) for five minutes ([`crate::session::keep_warm`]).
+fn cache_hour(meta: Option<&Value>) -> Result<bool, RpcError> {
+    match meta
+        .and_then(|m| m.get("codezal"))
+        .and_then(|c| c.get("cacheTtl"))
+    {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(ttl)) if ttl == "5m" => Ok(false),
+        Some(Value::String(ttl)) if ttl == "1h" => Ok(true),
+        Some(_) => Err(RpcError::invalid_params(
+            "_meta.codezal.cacheTtl must be \"5m\" or \"1h\"",
+        )),
+    }
+}
+
 /// The MCP tools a client wants declared in every request, in `_meta.codezal.directTools`: names or patterns (`*`
 /// for any text) of full tool names, `mcp__<server>__<tool>`. The others may be held back until the model loads
 /// them ([`crate::session::on_demand`]); a client knows which of its tools nearly every turn uses.
@@ -1342,6 +1360,16 @@ async fn session_state(engine: &Engine, s: &Session) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_asks_for_an_hour_of_cache_by_its_meta() {
+        let meta = |ttl: Value| Some(json!({ "codezal": { "cacheTtl": ttl } }));
+        assert!(!cache_hour(None).unwrap());
+        assert!(!cache_hour(meta(json!("5m")).as_ref()).unwrap());
+        assert!(cache_hour(meta(json!("1h")).as_ref()).unwrap());
+        assert!(cache_hour(meta(json!("2h")).as_ref()).is_err());
+        assert!(cache_hour(meta(json!(60)).as_ref()).is_err());
+    }
 
     #[tokio::test]
     async fn a_request_that_panics_still_gets_an_answer() {

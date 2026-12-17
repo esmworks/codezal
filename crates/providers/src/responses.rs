@@ -502,6 +502,7 @@ mod tests {
             max_tokens: 10,
             cache_key: None,
             effort: None,
+            cache_hour: false,
         };
         let i = input(&req);
         assert_eq!(i.len(), 3);
@@ -532,6 +533,7 @@ mod tests {
         };
         ModelRequest {
             model: "m".into(),
+            cache_hour: false,
             system: "s".into(),
             items: vec![
                 Item::User {

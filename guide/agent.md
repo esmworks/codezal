@@ -78,6 +78,13 @@ stops at the next turn, and at the first such request that fails or finds the ca
 An ACP client can ask per turn in `_meta.codezal.keepCacheWarm` of `session/prompt` (minutes, `0` for none), say for a
 turn it scheduled itself (see [ACP](acp.md)).
 
+### An hour of cache
+
+An ACP client can instead ask for the entry to live an hour, in `_meta.codezal.cacheTtl` of `session/prompt` (`"1h"`,
+or `"5m"`, the default), on Anthropic's API. Writing it costs twice the input price, against a quarter more for five
+minutes, so it pays when the next turn comes after five minutes to an hour; such a turn needs no `keepCacheWarm`.
+Subagents keep five minutes, as their calls follow each other.
+
 ### Long tool calls
 
 Inside a turn the cache is kept the same way while a tool runs longer than four minutes (waiting on a person, another

@@ -312,6 +312,7 @@ impl Session {
                 max_tokens,
                 cache_key: Some(self.id.clone()),
                 effort: effort.clone(),
+                cache_hour: false,
             };
             let summary = tokio::select! {
                 s = collect_text(provider.as_ref(), &req) => s,

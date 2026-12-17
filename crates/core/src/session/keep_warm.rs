@@ -10,6 +10,10 @@
 //! the next turn starts, when the time is up, at the first request that fails, and at the first that did not read
 //! the cache: one that wrote it again costs as much as the turn would, and the next would too.
 //!
+//! A turn may instead ask its prompt cached for an hour (`_meta.codezal.cacheTtl` of `session/prompt`, `"1h"`): it
+//! costs twice the price of reading to write, against a quarter more for five minutes, and pays when the person
+//! comes back after five minutes to an hour; such a turn needs no keeping after it.
+//!
 //! Inside a turn the same goes on while its tools run, whatever the turn asked: a tool that waits on a person, on
 //! another agent or on a long command can outlast the five minutes, and the call after it is certain to come. A
 //! request is sent only once a wait has lasted [`EVERY`], so most tool calls send none.
@@ -47,6 +51,18 @@ impl Session {
         if let Ok(mut m) = self.warm_for.lock() {
             *m = minutes;
         }
+    }
+
+    /// Sets whether the coming turn's prompt is cached for an hour rather than five minutes.
+    pub fn cache_hour_for(&self, hour: bool) {
+        self.hour_cache
+            .store(hour, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the current turn's prompt is cached for an hour; a subagent's is cached for five minutes, as its
+    /// calls follow each other.
+    pub(crate) fn cache_hour(&self) -> bool {
+        self.parent.is_none() && self.hour_cache.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Minutes the current turn's cache is to be kept alive after it; a subagent's never is.

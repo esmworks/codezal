@@ -124,6 +124,7 @@ impl Session {
             cache_key: None,
             // A title needs little thought; where the session reasons at a level, it is asked at the lowest.
             effort: effort.map(|_| "low".to_string()),
+            cache_hour: false,
         };
         // Given up when the session closes meanwhile, so nothing is written for a session that is gone.
         let closing = self.wake.closing();

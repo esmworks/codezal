@@ -399,6 +399,7 @@ mod tests {
             max_tokens: 100,
             cache_key: None,
             effort: None,
+            cache_hour: false,
         }
     }
 
