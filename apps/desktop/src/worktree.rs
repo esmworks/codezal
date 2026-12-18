@@ -3,10 +3,10 @@
 //! made off the window's thread, the session opened ahead is let go of, and the chat's session opens in the
 //! worktree with the picks made on the one let go of. Any agent then works there without knowing.
 //!
-//! In a chat that works in a worktree the composer shows its branch; its menu brings the work back to the branch it
-//! came from, keeps the branch without the folder, throws both away, or asks the agent to commit what it left, since
-//! a merge needs commits whose message says what the work was. A worktree that changed nothing is removed when its
-//! chat is left. Whether new chats get one is the setting every Codezal front end shares (see
+//! In a chat that works in a worktree the environment card shows its branch; its menu brings the work back to the
+//! branch it came from, keeps the branch without the folder, throws both away, or asks the agent to commit what it
+//! left, since a merge needs commits whose message says what the work was. A worktree that changed nothing is
+//! removed when its chat is left. Whether new chats get one is the setting every Codezal front end shares (see
 //! [`codezal_worktree::Use`]); asked each time, the home screen has a box for it.
 
 use codezal_worktree::{Made, Refused, Use};
@@ -315,51 +315,6 @@ fn read(s: &mut Host) -> bool {
     changed
 }
 
-/// The composer's chip naming the open chat's worktree branch, with what it holds; its menu finishes it.
-pub fn chip(s: &Host, p: &Pal) -> Option<El> {
-    let (_, st) = s.worktree.here.as_ref()?;
-    let mut label = st.info.branch.clone();
-    if st.ahead > 0 || !st.uncommitted.is_empty() {
-        label = format!("{label} · {}", summary(st));
-    }
-    Some(
-        row()
-            .key("composer-worktree")
-            .h(28.0)
-            .px(8.0)
-            .gap(6.0)
-            .radius(7.0)
-            .center_y()
-            .hover(p.hover)
-            .child(icon(&icons::BRANCH, 14.0).color(p.muted))
-            .child(
-                text(label)
-                    .font(crate::settings::view::style(13.0, 400.0))
-                    .color(p.muted)
-                    .truncate()
-                    .max_w(240.0)
-                    .min_w(0.0),
-            )
-            .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
-            .on_press_tx(menu),
-    )
-}
-
-fn summary(st: &codezal_worktree::State) -> String {
-    let mut parts = Vec::new();
-    if st.ahead > 0 {
-        parts.push(format!("{} commit", st.ahead));
-    }
-    if !st.uncommitted.is_empty() {
-        parts.push(format!(
-            "{} {}",
-            st.uncommitted.len(),
-            pick("dosya commit'lenmemiş", "files uncommitted")
-        ));
-    }
-    parts.join(", ")
-}
-
 #[derive(Clone, Copy)]
 enum Finish {
     Merge,
@@ -367,14 +322,16 @@ enum Finish {
     Discard,
 }
 
-fn menu(s: &mut Host, tx: &mut Tx) {
+pub(crate) fn menu(s: &mut Host, tx: &mut Tx) {
     let Some((_, st)) = s.worktree.here.as_ref() else {
         return;
     };
+    let branch = st.info.branch.clone();
     let busy = s.live || s.worktree.finishing.is_some();
     let uncommitted = !st.uncommitted.is_empty();
     let mut m = PopupMenu::new()
-        .item(PopupItem::new("about", st.info.root.display().to_string()).enabled(false))
+        .item(PopupItem::new("copy", crate::words::copy_branch_name()))
+        .item(PopupItem::new("terminal", crate::words::open_in_terminal()))
         .separator()
         .item(
             PopupItem::new(
@@ -409,8 +366,10 @@ fn menu(s: &mut Host, tx: &mut Tx) {
         .item(PopupItem::new("discard", pick("At…", "Throw away…")).enabled(!busy));
     tx.popup_menu(
         m,
-        PopupAnchor::Key("composer-worktree".into()),
-        |s: &mut Host, picked, tx: &mut Tx| match picked {
+        PopupAnchor::Key("env-branch".into()),
+        move |s: &mut Host, picked, tx: &mut Tx| match picked {
+            Some("copy") => tx.copy(branch.clone()),
+            Some("terminal") => crate::panel::toggle_terminal(s, tx),
             Some("merge") => finish(s, Finish::Merge),
             Some("keep") => finish(s, Finish::Keep),
             Some("commit") => s.send(
@@ -446,7 +405,7 @@ fn confirm_discard(tx: &mut Tx) {
         ));
     tx.popup_menu(
         m,
-        PopupAnchor::Key("composer-worktree".into()),
+        PopupAnchor::Key("env-branch".into()),
         |s: &mut Host, picked, _tx: &mut Tx| {
             if picked == Some("yes") {
                 finish(s, Finish::Discard);

@@ -1,6 +1,7 @@
-//! The plan's card: how much of each limit window the chat's provider has used, for the providers that report it.
-//! It is asked for when a chat opens or its model moves to another provider, and again after a turn, at most once
-//! a minute; a provider without a report, a codezal too old to ask, or a failed answer leaves no card.
+//! The plan's card: how much of each limit window the chat's provider has used and when it starts over, for the
+//! providers that report it. It is asked for when a chat opens or its model moves to another provider, and again
+//! after a turn, at most once a minute; a provider without a report, a codezal too old to ask, or a failed answer
+//! leaves no card.
 //!
 //! Another agent is not asked. What its subscription tells of its plan (see [`super::plans`]), in its usage news
 //! or from the vendor's own program, read as the chat opens and after a turn at most once a minute, is kept on
@@ -266,24 +267,16 @@ pub fn view(s: &Host, p: &Pal) -> Option<El> {
     if !s.cards.quota_shut {
         let mut list = col().w_full().px(14.0).pt(8.0).pb(10.0).gap(6.0);
         for w in &report.windows {
-            list = list.child(line(p, w));
+            list = list.child(line(p, w, s.now_ms));
         }
         for w in report.windows.iter().filter(|w| w.exceeded) {
-            if let Some(at) = w
-                .resets_at
-                .and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single())
-            {
-                list = list.child(
-                    text(words::quota_full(
-                        &window_name(w),
-                        &at.format("%d.%m %H:%M").to_string(),
-                    ))
+            list = list.child(
+                text(words::quota_full(&window_name(w)))
                     .font(style(13.0, 400.0))
                     .color(p.danger)
                     .wrap()
                     .w_full(),
-                );
-            }
+            );
         }
         body.push(rule(p));
         body.push(list);
@@ -311,8 +304,17 @@ fn window_name(w: &Window) -> String {
     .to_owned()
 }
 
-/// A window: its name, a bar filled to its share, and the share.
-fn line(p: &Pal, w: &Window) -> El {
+/// When a window starts over, or none once it already has or the provider did not say.
+fn reset_at(w: &Window, now: i64) -> Option<String> {
+    let at = w.resets_at.filter(|ms| *ms > now)?;
+    let local = chrono::Local.timestamp_millis_opt(at).single()?;
+    Some(words::quota_resets(
+        &local.format("%d.%m %H:%M").to_string(),
+    ))
+}
+
+/// A window: its name, a bar filled to its share, the share, and when it starts over.
+fn line(p: &Pal, w: &Window, now: i64) -> El {
     let tone = if w.percent >= 80.0 {
         p.danger
     } else if w.percent >= 50.0 {
@@ -330,26 +332,35 @@ fn line(p: &Pal, w: &Window) -> El {
         .clip_rounded(3.0)
         .child(el().grow(used).h_full().radius(3.0).fill(tone))
         .child(el().grow(100.0 - used).h_full());
-    row()
+    let mut cell = col()
         .key(format!("quota-{}", w.id))
         .w_full()
-        .gap(10.0)
-        .center_y()
+        .gap(4.0)
         .child(
-            text(window_name(w))
-                .font(style(14.0, 400.0))
-                .color(p.muted)
-                .truncate()
-                .w(64.0),
-        )
-        .child(bar)
-        .child(
-            row().w(40.0).child(el().grow(1.0)).child(
-                text(words::percent(w.percent.round() as u32))
-                    .font(style(14.0, 400.0))
-                    .color(p.text),
-            ),
-        )
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    text(window_name(w))
+                        .font(style(14.0, 400.0))
+                        .color(p.muted)
+                        .truncate()
+                        .w(64.0),
+                )
+                .child(bar)
+                .child(
+                    row().w(40.0).child(el().grow(1.0)).child(
+                        text(words::percent(w.percent.round() as u32))
+                            .font(style(14.0, 400.0))
+                            .color(p.text),
+                    ),
+                ),
+        );
+    if let Some(at) = reset_at(w, now) {
+        cell = cell.child(text(at).font(style(12.0, 400.0)).color(p.faint).w_full());
+    }
+    cell
 }
 
 #[cfg(test)]
@@ -371,6 +382,29 @@ mod tests {
         assert_eq!(r.windows.len(), 2);
         assert_eq!(r.windows[1].percent, 100.0);
         assert_eq!(r.windows[1].resets_at, Some(1_765_000_000_000));
+    }
+
+    #[test]
+    fn a_window_tells_when_it_starts_over_while_ahead() {
+        let w = Window {
+            id: "fiveHour".into(),
+            label: None,
+            percent: 0.0,
+            resets_at: Some(1_765_000_000_000),
+            exceeded: false,
+        };
+        assert!(reset_at(&w, 1_764_999_000_000).is_some());
+        assert!(reset_at(&w, 1_765_000_000_000).is_none());
+        assert!(
+            reset_at(
+                &Window {
+                    resets_at: None,
+                    ..w
+                },
+                0
+            )
+            .is_none()
+        );
     }
 
     #[test]

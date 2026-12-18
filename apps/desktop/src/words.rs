@@ -125,12 +125,30 @@ pub fn percent(n: u32) -> String {
 }
 
 /// A limit window that is full, and when it opens again.
-pub fn quota_full(window: &str, at: &str) -> String {
+pub fn quota_full(window: &str) -> String {
     if tr() {
-        format!("{window} doldu · açılış {at}")
+        format!("{window} doldu")
     } else {
-        format!("{window} is used up · opens {at}")
+        format!("{window} is used up")
     }
+}
+
+/// When a quota window starts over, beside the window's use.
+pub fn quota_resets(at: &str) -> String {
+    if tr() {
+        format!("Sıfırlanma: {at}")
+    } else {
+        format!("Resets {at}")
+    }
+}
+
+/// The mark beside a branch that belongs to a chat's own worktree.
+pub fn worktree_badge() -> &'static str {
+    pick("Çalışma ağacı", "Worktree")
+}
+
+pub fn copy_branch_name() -> &'static str {
+    pick("Dal adını kopyala", "Copy branch name")
 }
 
 pub fn search() -> &'static str {
@@ -918,6 +936,15 @@ pub fn context_used(used: &str, size: &str, percent: u64) -> String {
         format!("Bağlam: {used} / {size} token (%{percent})")
     } else {
         format!("Context: {used} / {size} tokens ({percent}%)")
+    }
+}
+
+/// The composer's context reading, beside its ring.
+pub fn context_percent(percent: u32) -> String {
+    if tr() {
+        format!("Bağlam {}", self::percent(percent))
+    } else {
+        format!("Context {}", self::percent(percent))
     }
 }
 

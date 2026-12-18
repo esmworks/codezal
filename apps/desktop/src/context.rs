@@ -1,13 +1,14 @@
-//! How full the chat's context window is: a ring in the composer's toolbar, filled as far as the last
-//! `usage_update` said, amber past 80 % and red past 95 %, with the token counts on hover.
+//! How full the chat's context window is: a ring and its percentage in the composer's toolbar, filled as far
+//! as the last `usage_update` said, amber past 80 % and red past 95 %, with the token counts on hover.
 //!
 //! Rune draws icons from static SVG, so the ring is a track under one of twelve arcs, the nearest step to the
 //! share used.
 
-use rune::{El, Icon, el, icon};
+use rune::{El, Icon, el, icon, text};
 use session_view::palette::Pal;
 
 use crate::host::Host;
+use crate::settings::view::style;
 use crate::words;
 
 macro_rules! ring {
@@ -89,10 +90,11 @@ fn trim(s: String) -> String {
     s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
 }
 
-/// The ring for the open chat, once its agent has said how full it is.
+/// The ring and percentage for the open chat, once its agent has said how full it is.
 pub fn ring(s: &Host, p: &Pal) -> Option<El> {
     let (used, size) = s.fold.context?;
     let share = percent(used, size)?;
+    let rounded = share.round();
     let tint = if share >= 95.0 {
         p.danger
     } else if share >= 80.0 {
@@ -102,17 +104,29 @@ pub fn ring(s: &Host, p: &Pal) -> Option<El> {
     };
     let size_pt = 16.0;
     let arc = step(share).map(|i| icon(i, size_pt).color(tint).absolute(0.0, 0.0));
+    let dial = el()
+        .w(size_pt)
+        .h(size_pt)
+        .child(icon(&TRACK, size_pt).color(p.hover).absolute(0.0, 0.0))
+        .children(arc);
     Some(
-        el().key("composer-context")
-            .w(size_pt)
-            .h(size_pt)
-            .child(icon(&TRACK, size_pt).color(p.hover).absolute(0.0, 0.0))
-            .children(arc)
+        rune::row()
+            .key("composer-context")
+            .h(28.0)
+            .px(4.0)
+            .gap(6.0)
+            .center_y()
             .help(words::context_used(
                 &tokens(used),
                 &tokens(size),
-                share.round() as u64,
-            )),
+                rounded as u64,
+            ))
+            .child(dial)
+            .child(
+                text(words::context_percent(rounded.clamp(0.0, 100.0) as u32))
+                    .font(style(13.0, 400.0))
+                    .color(tint),
+            ),
     )
 }
 

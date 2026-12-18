@@ -19,7 +19,9 @@ pub fn view(s: &Host, p: &Pal) -> El {
     } else {
         String::new()
     };
-    let place = row()
+    let worktree = s.worktree.here.is_some();
+    let mut place = row()
+        .key("env-branch")
         .w_full()
         .px(14.0)
         .pb(10.0)
@@ -31,12 +33,25 @@ pub fn view(s: &Host, p: &Pal) -> El {
             p.faint
         }))
         .child(
-            text(branch)
+            text(short_branch(&branch))
                 .font(style(14.0, 400.0))
                 .color(p.faint)
                 .truncate()
+                .grow(1.0)
                 .min_w(0.0),
         );
+    // In a worktree the branch opens the menu that finishes it (merge, keep, throw away, ask to commit).
+    if worktree {
+        place = place
+            .child(
+                text(words::worktree_badge())
+                    .font(style(12.0, 400.0))
+                    .color(p.faint),
+            )
+            .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.faint))
+            .hover(p.hover)
+            .on_press_tx(crate::worktree::menu);
+    }
     let mut body = Vec::new();
     if !s.cards.env_shut {
         let mut actions = col().w_full().py(6.0);
@@ -98,6 +113,18 @@ pub fn view(s: &Host, p: &Pal) -> El {
         |c: &mut State| c.env_shut = !c.env_shut,
         body,
     )
+}
+
+/// A branch name for the card: a long one keeps its start and its ending.
+fn short_branch(name: &str) -> String {
+    const MAX: usize = 22;
+    let len = name.chars().count();
+    if len <= MAX {
+        return name.to_owned();
+    }
+    let head: String = name.chars().take(12).collect();
+    let tail: String = name.chars().skip(len - 6).collect();
+    format!("{head}…{tail}")
 }
 
 fn show_changes(s: &mut Host) {
