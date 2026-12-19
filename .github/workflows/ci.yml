@@ -19,6 +19,8 @@ jobs:
       # The Rust that rust-toolchain.toml names, with its components; the pre-push hook lints with the same one.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # A file past about 1000 lines of code gets no new work (CLAUDE.md); held by a check rather than by memory.
+      - run: python3 scripts/file_sizes.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: node npm/scripts/check-versions.mjs
