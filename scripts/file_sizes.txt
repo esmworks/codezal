@@ -3,5 +3,5 @@ apps/desktop/src/host.rs 1341
 apps/desktop/src/words.rs 1146
 crates/core/src/config.rs 1228
 crates/core/src/server.rs 1362
-crates/core/src/session.rs 1275
+crates/core/src/session.rs 1242
 crates/tui/src/app.rs 1156
