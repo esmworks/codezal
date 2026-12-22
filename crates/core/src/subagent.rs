@@ -538,6 +538,7 @@ impl Session {
         let result = run_child(&child, eng, &client, start, prompt).await;
         let spent = child.state.lock().await.spent;
         self.add_spent(eng, spent).await;
+        self.used_by_child(&result);
         self.children.lock().await.remove(&child.id);
         let answer = final_answer(&child.state.lock().await.items);
         match result {
@@ -648,8 +649,11 @@ impl Session {
                 let client: Arc<dyn Client> = Arc::new(background::Behind);
                 let result = run_child(&child, &eng, &client, start, prompt).await;
                 let spent = child.state.lock().await.spent - spent_before;
-                let out = outcome(&eng, &cwd, &child, result, before).await;
                 // A session closed meanwhile is told nothing; the answer stays in the subagent's session.
+                if let Some(parent) = parent.upgrade() {
+                    parent.used_by_child(&result);
+                }
+                let out = outcome(&eng, &cwd, &child, result, before).await;
                 let Some(parent) = parent.upgrade() else {
                     return;
                 };
@@ -690,9 +694,7 @@ impl Session {
         // What the subagent's calls cost is the parent's too; a continued subagent adds only this run's.
         let spent = child.state.lock().await.spent - spent_before;
         self.add_spent(eng, spent).await;
-        if let (Ok(r), Ok(mut all)) = (&result, self.child_usage.lock()) {
-            all.extend(r.usage.clone());
-        }
+        self.used_by_child(&result);
         outcome(eng, &self.cwd, &child, result, before).await
     }
 }

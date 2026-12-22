@@ -46,6 +46,7 @@ pub(crate) mod on_demand;
 mod permission;
 mod request;
 mod title;
+pub(crate) mod turn_usage;
 pub(crate) mod wake;
 pub use checkpoints::{Checkpoint, Forked, Redo, Rewound};
 use compaction::{context_estimate, Why};
@@ -202,7 +203,7 @@ pub struct Session {
     pub(crate) hour_cache: std::sync::atomic::AtomicBool,
     /// Subagent sessions this one started, by id, so the model can continue them.
     pub(crate) children: Mutex<HashMap<String, Arc<Session>>>,
-    /// What subagents used during the current tool run, added to the turn's usage when it ends.
+    /// What subagents used, added to the usage of the turn that ends next ([`turn_usage`]).
     pub(crate) child_usage: StdMutex<Vec<Usage>>,
     /// What stops each `subagent` call of the current tool run on its own, by call id, those waiting to start
     /// included: the user may stop one subagent and let the turn and the others go on.
@@ -809,7 +810,11 @@ impl Session {
             }],
         )
         .await;
-        let result = self.turn_loop(eng, client, cancel, steer_rx).await;
+        let mut used = Usage::default();
+        let result = self
+            .turn_loop(eng, client, cancel, steer_rx, &mut used)
+            .await;
+        let result = self.with_usage(result, used);
         if let Some(start) = &checkpoint {
             self.turn_ended(eng, start).await;
         }
@@ -840,19 +845,8 @@ impl Session {
         client: &Arc<dyn Client>,
         cancel: &CancellationToken,
         steer_rx: &mut mpsc::UnboundedReceiver<Steer>,
-    ) -> Result<PromptResponse, RpcError> {
-        let mut usage = Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-        };
-        let done = |reason: StopReason, usage: &Usage| PromptResponse {
-            stop_reason: reason,
-            usage: Some(usage.clone()),
-            meta: None,
-        };
+        usage: &mut Usage,
+    ) -> Result<StopReason, RpcError> {
         let mut calls_made = 0u32;
         let limit = self.step_limit(eng);
         // A subagent is told on its last call to answer now, once.
@@ -867,11 +861,11 @@ impl Session {
         let mut checked = guard::Sent::default();
         loop {
             if cancel.is_cancelled() {
-                return Ok(done(StopReason::Cancelled, &usage));
+                return Ok(StopReason::Cancelled);
             }
             calls_made += 1;
             if calls_made > limit {
-                return Ok(done(StopReason::MaxTurnRequests, &usage));
+                return Ok(StopReason::MaxTurnRequests);
             }
             // A subagent's last call goes to its answer, so stopping it at its limit still gives the turn that
             // waits for it what it found rather than nothing.
@@ -901,7 +895,7 @@ impl Session {
             self.note_call(&provider, provider_id.as_deref(), &req);
             let stream = tokio::select! {
                 r = provider.stream(&req) => r,
-                _ = cancel.cancelled() => return Ok(done(StopReason::Cancelled, &usage)),
+                _ = cancel.cancelled() => return Ok(StopReason::Cancelled),
             };
             let mut stream = match stream {
                 Ok(s) => s,
@@ -983,19 +977,12 @@ impl Session {
                             calls.push(ToolCallItem { call_id, name, arguments });
                         }
                         Some(Ok(ModelEvent::Usage { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens })) => {
-                            usage.input_tokens += input_tokens;
-                            usage.output_tokens += output_tokens;
-                            // Reported only once a provider has said anything about its cache.
-                            if cache_read_tokens > 0 || usage.cached_read_tokens.is_some() {
-                                *usage.cached_read_tokens.get_or_insert(0) += cache_read_tokens;
-                            }
-                            if cache_write_tokens > 0 || usage.cached_write_tokens.is_some() {
-                                *usage.cached_write_tokens.get_or_insert(0) += cache_write_tokens;
-                            }
+                            // The cache is reported only once a provider has said anything about it.
+                            let of_cache = |n: u64| (n > 0).then_some(n);
+                            turn_usage::add(usage, &Usage { input_tokens, output_tokens, total_tokens: 0, cached_read_tokens: of_cache(cache_read_tokens), cached_write_tokens: of_cache(cache_write_tokens) });
                             if cache_read_tokens + cache_write_tokens > 0 {
                                 self.note_cache_used();
                             }
-                            usage.total_tokens = usage.input_tokens + usage.output_tokens;
                             measured = true;
                             {
                                 let mut st = self.state.lock().await;
@@ -1019,7 +1006,7 @@ impl Session {
                 StreamEnd::Cancelled => {
                     self.push(eng, partial.into_iter().collect()).await;
                     self.drop_calls(client, &calls, CANCELLED_RESULT);
-                    return Ok(done(StopReason::Cancelled, &usage));
+                    return Ok(StopReason::Cancelled);
                 }
                 StreamEnd::Cut(s) => {
                     self.push(eng, partial.into_iter().collect()).await;
@@ -1075,7 +1062,7 @@ impl Session {
                             })
                             .collect();
                         self.push(eng, results).await;
-                        return Ok(done(StopReason::MaxTurnRequests, &usage));
+                        return Ok(StopReason::MaxTurnRequests);
                     }
                     if calls.is_empty() {
                         if let Ok(s) = steer_rx.try_recv() {
@@ -1137,7 +1124,7 @@ impl Session {
                                 continue;
                             }
                         }
-                        return Ok(done(reason, &usage));
+                        return Ok(reason);
                     }
                 }
             }
@@ -1146,16 +1133,8 @@ impl Session {
             let results = self.run_tools(eng, client, &registry, &calls, cancel).await;
             self.stop_keeping_warm();
             self.push(eng, results).await;
-            let children: Vec<Usage> = self
-                .child_usage
-                .lock()
-                .map(|mut u| u.drain(..).collect())
-                .unwrap_or_default();
-            for u in &children {
-                add_usage(&mut usage, u);
-            }
             if cancel.is_cancelled() {
-                return Ok(done(StopReason::Cancelled, &usage));
+                return Ok(StopReason::Cancelled);
             }
             while let Ok(s) = steer_rx.try_recv() {
                 self.inject(eng, s).await;
@@ -1237,18 +1216,6 @@ pub(crate) fn base_tools() -> Registry {
 }
 
 /// Adds a subagent's usage to the turn's.
-fn add_usage(total: &mut Usage, u: &Usage) {
-    total.input_tokens += u.input_tokens;
-    total.output_tokens += u.output_tokens;
-    total.total_tokens = total.input_tokens + total.output_tokens;
-    if let Some(r) = u.cached_read_tokens {
-        *total.cached_read_tokens.get_or_insert(0) += r;
-    }
-    if let Some(w) = u.cached_write_tokens {
-        *total.cached_write_tokens.get_or_insert(0) += w;
-    }
-}
-
 fn provider_error(e: ProviderError) -> RpcError {
     match e {
         ProviderError::Auth { status, message } => RpcError::auth_required(
