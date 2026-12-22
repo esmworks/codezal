@@ -146,8 +146,9 @@ pub const INTERRUPTED_RESULT: &str =
     "The tool call was interrupted before it finished; its result is unknown.";
 
 /// Gives every tool call that has no result one, placed right after the run of calls and results it belongs
-/// to: providers reject a history where a call is followed by anything but results. Returns the ids that got
-/// one.
+/// to: providers reject a history where a call is followed by anything but results. They reject a result whose
+/// call is not before it too, which a record lost from the session's file leaves, so such a result is taken out.
+/// Returns the ids of the calls and results this was done for.
 pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
     let answered: std::collections::HashSet<String> = items
         .iter()
@@ -159,6 +160,7 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
     let mut closed = Vec::new();
     let mut out = Vec::with_capacity(items.len());
     let mut pending: Vec<String> = Vec::new();
+    let mut called = std::collections::HashSet::new();
     let flush = |out: &mut Vec<Item>, pending: &mut Vec<String>| {
         for id in pending.drain(..) {
             out.push(Item::ToolResult {
@@ -174,7 +176,14 @@ pub fn close_dangling_calls(items: &mut Vec<Item>) -> Vec<String> {
         if !in_tool_run {
             flush(&mut out, &mut pending);
         }
+        if let Item::ToolResult { call_id, .. } = &item {
+            if !called.contains(call_id) {
+                closed.push(call_id.clone());
+                continue;
+            }
+        }
         if let Item::ToolCall { call_id, .. } = &item {
+            called.insert(call_id.clone());
             if !answered.contains(call_id) {
                 pending.push(call_id.clone());
                 closed.push(call_id.clone());
@@ -261,6 +270,29 @@ mod tests {
             matches!(items.last(), Some(Item::ToolResult { call_id, is_error: true, .. }) if call_id == "b")
         );
         assert!(close_dangling_calls(&mut items).is_empty());
+    }
+
+    #[test]
+    fn takes_out_a_result_whose_call_was_lost() {
+        let result = |id: &str| Item::ToolResult {
+            call_id: id.into(),
+            output: "ok".into(),
+            is_error: false,
+            images: vec![],
+        };
+        let call = Item::ToolCall {
+            call_id: "b".into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+        };
+        let mut items = vec![
+            Item::user_text("hi"),
+            result("a"),
+            call.clone(),
+            result("b"),
+        ];
+        assert_eq!(close_dangling_calls(&mut items), ["a"]);
+        assert_eq!(items, [Item::user_text("hi"), call, result("b")]);
     }
 
     #[test]

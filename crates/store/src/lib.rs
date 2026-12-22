@@ -14,7 +14,7 @@ mod summaries;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -359,7 +359,7 @@ impl Store {
     ) -> Result<()> {
         let path = self.path(id)?;
         let mut opts = OpenOptions::new();
-        opts.create(first).append(true);
+        opts.create(first).append(true).read(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -369,6 +369,10 @@ impl Store {
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
         let mut buf = Vec::new();
+        // A line a crash cut short has no end: written right after it, the next record would be lost with it.
+        if !ends_a_line(&mut f)? {
+            buf.push(b'\n');
+        }
         for r in records {
             serde_json::to_writer(&mut buf, r)?;
             buf.push(b'\n');
@@ -669,6 +673,17 @@ fn header(file: File) -> Header {
     h
 }
 
+/// Whether what `file` holds ends with a whole line, as an empty one does.
+fn ends_a_line(file: &mut File) -> std::io::Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    Ok(last == *b"\n")
+}
+
 /// A name in `dir` to write `name` anew under, its own for every write, so two writes at once, in this process or
 /// another, never share one. A dot name ending in `.tmp` is never taken for a session.
 fn tmp_path(dir: &Path, name: &str) -> PathBuf {
@@ -830,6 +845,28 @@ mod tests {
         assert_eq!(d.items.len(), 1);
         // Line 1 is the meta record, line 2 the item, line 3 the broken one.
         assert_eq!(d.skipped_lines, [3]);
+    }
+
+    #[test]
+    fn a_record_written_after_a_line_cut_short_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.create("s1", Path::new("/w"), None, None).unwrap();
+        store.append_items("s1", &[Item::user_text("one")]).unwrap();
+        let path = store.path("s1").unwrap();
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(br#"{"type":"item","item":{"type":"user"#)
+            .unwrap();
+        store.append_items("s1", &[Item::user_text("two")]).unwrap();
+        store
+            .append_items("s1", &[Item::user_text("three")])
+            .unwrap();
+        let d = store.load("s1").unwrap().unwrap();
+        assert_eq!(
+            d.items,
+            ["one", "two", "three"].map(Item::user_text).to_vec()
+        );
+        assert_eq!(d.skipped_lines.len(), 1);
     }
 
     #[test]
