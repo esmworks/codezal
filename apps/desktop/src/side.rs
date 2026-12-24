@@ -243,7 +243,7 @@ pub fn intercept(s: &mut Host, m: Incoming) -> Option<Incoming> {
                     option_id: o.option_id.clone(),
                 })
                 .unwrap_or(PermissionOutcome::Cancelled);
-            let _ = reply.send(RequestPermissionResponse { outcome });
+            let _ = reply.send(RequestPermissionResponse::from(outcome));
             None
         }
         Incoming::Question { request, reply } => {

@@ -738,6 +738,27 @@ pub enum PermissionOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct RequestPermissionResponse {
     pub outcome: PermissionOutcome,
+    /// Beside a refusal, `codezal.rejectReason`: why, when the client decides by a rule or passes on what the person
+    /// said, for the model to be told.
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl RequestPermissionResponse {
+    /// Why the call was refused, when the client said so.
+    pub fn reject_reason(&self) -> Option<&str> {
+        let reason = self.meta.as_ref()?.pointer("/codezal/rejectReason")?;
+        reason.as_str().map(str::trim).filter(|r| !r.is_empty())
+    }
+}
+
+impl From<PermissionOutcome> for RequestPermissionResponse {
+    fn from(outcome: PermissionOutcome) -> Self {
+        Self {
+            outcome,
+            meta: None,
+        }
+    }
 }
 
 /// A choice offered with a [`Question`].
@@ -898,5 +919,30 @@ mod tests {
                 option_id: "once".into()
             }
         );
+        assert_eq!(r.reject_reason(), None);
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            json!({"outcome":{"outcome":"selected","optionId":"once"}})
+        );
+    }
+
+    #[test]
+    fn a_refusal_may_say_why() {
+        let refused = |meta: Value| -> RequestPermissionResponse {
+            serde_json::from_value(json!({
+                "outcome": {"outcome": "selected", "optionId": "reject"},
+                "_meta": meta,
+            }))
+            .unwrap()
+        };
+        let why = refused(json!({"codezal": {"rejectReason": " it leaves the project "}}));
+        assert_eq!(why.reject_reason(), Some("it leaves the project"));
+        for meta in [
+            json!({}),
+            json!({"codezal": {"rejectReason": "  "}}),
+            json!({"codezal": {"rejectReason": 3}}),
+        ] {
+            assert_eq!(refused(meta).reject_reason(), None);
+        }
     }
 }

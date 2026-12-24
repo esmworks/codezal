@@ -215,7 +215,7 @@ pub async fn run(o: Options) -> Result<()> {
                         Some(option_id) => PermissionOutcome::Selected { option_id },
                         None => PermissionOutcome::Cancelled,
                     };
-                    let _ = reply.send(RequestPermissionResponse { outcome });
+                    let _ = reply.send(RequestPermissionResponse::from(outcome));
                 }
                 // Not sent to a client that said it runs unattended; dismissed should one come anyway.
                 Some(Event::Question { reply, .. }) => drop(reply),

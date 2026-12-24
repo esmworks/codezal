@@ -148,7 +148,7 @@ impl App {
             return;
         };
         if let Some(p) = self.permission.take() {
-            let _ = p.reply.send(RequestPermissionResponse { outcome });
+            let _ = p.reply.send(RequestPermissionResponse::from(outcome));
         }
     }
 }
