@@ -177,6 +177,12 @@ A provider that rejects the key ends the prompt with error `-32000` and `data.re
 - `available_commands_update` announces `compact`, `init`, `review`, the skills and the MCP servers' prompts, each
   with a description and an input hint.
 
+## Refusals
+
+A client that answers `session/request_permission` with a reject option (or `cancelled`) may say why in the result's
+`_meta.codezal.rejectReason`, a text: the model is told the call was refused for that reason. Without it the model is
+told that the user declined, which misleads it when a rule of the client's refused the call.
+
 ## The question tool
 
 The `question` tool asks a client that says `_meta.codezal.question: true` in `initialize`'s `clientCapabilities` with

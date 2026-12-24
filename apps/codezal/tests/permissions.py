@@ -4,7 +4,8 @@ Usage: permissions.py <codezal binary> <scratch dir>. Exits non-zero with a mess
 
 The config file refuses `git push`; the project's `.codezal/config.json` refuses `ls` and tries to allow `rm`, which
 a project may not. "Never" to an edit refuses later edits unasked; "always" to `echo` lets it run unasked in the
-next codezal too. Each prompt names the call the model makes.
+next codezal too. A refusal that comes with a reason tells the model that reason instead of blaming the user. Each
+prompt names the call the model makes.
 """
 
 import json
@@ -80,7 +81,8 @@ env = dict(os.environ, CODEZAL_HOME=codezal_home, HOME=user_home)
 
 
 def run(prompts, answers):
-    """Runs one codezal over `prompts`, answering questions in turn from `answers`; returns the titles asked."""
+    """Runs one codezal over `prompts`, answering questions in turn from `answers` (an option's kind, or that and the
+    client's reason); returns the titles asked."""
     agent = subprocess.Popen([EXE, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              text=True, bufsize=1, env=env)
     timer = threading.Timer(60, agent.kill)
@@ -105,10 +107,13 @@ def run(prompts, answers):
             call = m["params"]["toolCall"]
             options = {o["kind"]: o for o in m["params"]["options"]}
             asked.append((call.get("title"), sorted(options)))
-            kind = answers.pop(0)
+            answer = answers.pop(0)
+            kind, reason = (answer, None) if isinstance(answer, str) else answer
             check(kind in options, f"{kind} was not offered for {call.get('title')}: {sorted(options)}")
-            send({"jsonrpc": "2.0", "id": m["id"],
-                  "result": {"outcome": {"outcome": "selected", "optionId": options[kind]["optionId"]}}})
+            result = {"outcome": {"outcome": "selected", "optionId": options[kind]["optionId"]}}
+            if reason:
+                result["_meta"] = {"codezal": {"rejectReason": reason}}
+            send({"jsonrpc": "2.0", "id": m["id"], "result": result})
             continue
         if method:
             continue
@@ -150,4 +155,8 @@ check(asked == [], f"asked again: {asked}")
 check("hello there" in RESULTS[6], f"echo again: {RESULTS[6]}")
 check("rules refuse" in RESULTS[7], f"the edit again: {RESULTS[7]}")
 check(open(os.path.join(project, "a.txt")).read() == "one\n", "a refused edit changed the file")
+
+# A client that refuses by a rule of its own says so, and the model is told that, not that the user declined.
+run(["rm"], [("reject_once", "This routine only looks.")])
+check("This routine only looks." in RESULTS[8] and "declined" not in RESULTS[8], f"rm with a reason: {RESULTS[8]}")
 print("ok")

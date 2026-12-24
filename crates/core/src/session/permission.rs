@@ -229,9 +229,25 @@ const EVERY_MODE_UNDECIDED: &str =
 enum Permission {
     Allow,
     AllowAlways,
-    Reject,
-    RejectAlways,
+    /// Refused, with why when the client said so.
+    Reject(Option<String>),
+    RejectAlways(Option<String>),
     Cancelled,
+}
+
+/// The most characters of a client's reason for a refusal the model is told.
+const MAX_REASON: usize = 2000;
+
+/// A refused call's result. A client may refuse by a rule of its own or pass on what the person said; told only that
+/// the user declined, the model asks the person about a refusal they never made, or tries the same again.
+fn rejected(reason: Option<&str>) -> ToolOutput {
+    ToolOutput::error(match reason {
+        Some(r) => format!(
+            "This tool call was refused: {}",
+            r.chars().take(MAX_REASON).collect::<String>()
+        ),
+        None => REJECTED_RESULT.into(),
+    })
 }
 
 impl Session {
@@ -441,7 +457,7 @@ impl Session {
                         }
                     }
                 }
-                Permission::RejectAlways => {
+                Permission::RejectAlways(reason) => {
                     if let Some(rule) = refusal {
                         if let Err(e) =
                             crate::permissions::remember(eng.home(), &self.cwd, &[], &[rule])
@@ -449,9 +465,9 @@ impl Session {
                             tracing::warn!("the refusal could not be kept: {e:#}");
                         }
                     }
-                    return Err(Box::new(ToolOutput::error(REJECTED_RESULT)));
+                    return Err(Box::new(rejected(reason.as_deref())));
                 }
-                Permission::Reject => return Err(Box::new(ToolOutput::error(REJECTED_RESULT))),
+                Permission::Reject(reason) => return Err(Box::new(rejected(reason.as_deref()))),
                 Permission::Cancelled => return Err(Box::new(ToolOutput::error(CANCELLED_RESULT))),
             }
         }
@@ -623,19 +639,22 @@ impl Session {
             _ = cancel.cancelled() => return Permission::Cancelled,
         };
         match resp {
-            Ok(r) => match r.outcome {
-                PermissionOutcome::Selected { option_id } => match option_id.as_str() {
-                    "allow" => Permission::Allow,
-                    "allow-always" => Permission::AllowAlways,
-                    "reject-always" => Permission::RejectAlways,
-                    _ => Permission::Reject,
-                },
-                PermissionOutcome::Cancelled if cancel.is_cancelled() => Permission::Cancelled,
-                PermissionOutcome::Cancelled => Permission::Reject,
-            },
+            Ok(r) => {
+                let reason = r.reject_reason().map(str::to_owned);
+                match r.outcome {
+                    PermissionOutcome::Selected { option_id } => match option_id.as_str() {
+                        "allow" => Permission::Allow,
+                        "allow-always" => Permission::AllowAlways,
+                        "reject-always" => Permission::RejectAlways(reason),
+                        _ => Permission::Reject(reason),
+                    },
+                    PermissionOutcome::Cancelled if cancel.is_cancelled() => Permission::Cancelled,
+                    PermissionOutcome::Cancelled => Permission::Reject(reason),
+                }
+            }
             Err(e) => {
                 tracing::warn!("permission request failed: {e}");
-                Permission::Reject
+                Permission::Reject(None)
             }
         }
     }
