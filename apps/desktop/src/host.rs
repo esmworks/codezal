@@ -1291,7 +1291,7 @@ impl DockHost for Host {
             },
             None => PermissionOutcome::Cancelled,
         };
-        let _ = reply.send(RequestPermissionResponse { outcome });
+        let _ = reply.send(RequestPermissionResponse::from(outcome));
     }
     fn dock_submit_form(&mut self, id: &str) {
         self.pending.retain(|p| p.id() != id);
