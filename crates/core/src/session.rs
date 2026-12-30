@@ -1215,7 +1215,6 @@ pub(crate) fn base_tools() -> Registry {
     r
 }
 
-/// Adds a subagent's usage to the turn's.
 fn provider_error(e: ProviderError) -> RpcError {
     match e {
         ProviderError::Auth { status, message } => RpcError::auth_required(
